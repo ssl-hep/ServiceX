@@ -358,14 +358,16 @@ docs = ["autodoc-pydantic (==2.2.0)", "enum-tools[sphinx] (>=0.12.0)", "func-adl
 test = ["astunparse", "black", "coverage", "flake8", "hatch", "isort", "numpy", "pytest", "pytest-asyncio", "pytest-cov", "twine", "wheel"]
 
 [[package]]
-name = "func_adl_xAOD"
-version = "0.0.1a2"
+name = "func-adl-xaod"
+version = "2.3.0b5"
 description = "Functional Analysis Description Language backend for accessing ATLAS xAOD files."
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
-files = []
-develop = false
+files = [
+    {file = "func_adl_xaod-2.3.0b5-py3-none-any.whl", hash = "sha256:c9a70dcfa32c7e6573a829f39457949b4956aaa089fb3cbf64af159a8fcc7d4f"},
+    {file = "func_adl_xaod-2.3.0b5.tar.gz", hash = "sha256:10e27a3a97d1153fb2d34173ae7ea0446df9e902ad36b58e721e6af41ff9b9d6"},
+]
 
 [package.dependencies]
 func-adl = ">=4.0.0b3"
@@ -377,12 +379,6 @@ retry = "*"
 [package.extras]
 local = ["python-on-whales"]
 test = ["asyncmock", "autopep8", "awkward", "black", "coverage", "flake8", "pandas", "pytest (>=3.9)", "pytest-asyncio", "pytest-cov", "pytest-mock", "testfixtures", "twine", "uproot", "wheel"]
-
-[package.source]
-type = "git"
-url = "https://github.com/iris-hep/func_adl_xAOD.git"
-reference = "022d039824c2cb1a5f744eeb249bd3f6167cca26"
-resolved_reference = "022d039824c2cb1a5f744eeb249bd3f6167cca26"
 
 [[package]]
 name = "idna"
@@ -887,4 +883,4 @@ email = ["email-validator (>=2.0)"]
 [metadata]
 lock-version = "2.1"
 python-versions = "~3.11"
-content-hash = "230dabd5a6f1a85c6b04fa9c7b99e91e265eae8f0c13f956cc54ee8820a48696"
+content-hash = "993b0a34400a68f70f3fb0f3c6bcbcbc15c734c9a5bc19748a7e06a1262921c8"
