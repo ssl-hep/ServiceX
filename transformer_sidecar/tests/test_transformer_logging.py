@@ -27,7 +27,7 @@ LOG_MESSAGE_COLUMNS = {
 
 def _record(**extra):
     record = logging.LogRecord(
-        name="transformer_sidecar.transformer",
+        name="transformer_sidecar.pilot",
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
@@ -195,8 +195,7 @@ def test_initialize_logging_is_idempotent(vector_env):
 
 def test_initialize_logging_shares_one_listener_across_loggers(vector_env):
     """
-    The real call sites use two different loggers: the root logger at import,
-    then Celery's from after_setup_logger. Both must feed the same live queue --
+    Each logger initialize_logging() is called on must feed the same live queue --
     a per-call listener would leave the first logger writing into a dead one.
     """
     first_log = logging.getLogger("test-first")
@@ -218,7 +217,7 @@ def test_initialize_logging_shares_one_listener_across_loggers(vector_env):
 
 
 def test_request_id_filter_stamps_records_that_lack_one(monkeypatch):
-    """The celery.* loggers never pass extra={"request_id": ...}."""
+    """Library loggers never pass extra={"request_id": ...}."""
     monkeypatch.setattr(transformer_logging, "request_id", "abc-123")
     record = _record()
 
@@ -236,7 +235,7 @@ def test_request_id_filter_leaves_an_explicit_request_id_alone(monkeypatch):
 
 
 def test_request_id_filter_is_a_noop_before_init(monkeypatch):
-    """Nothing to stamp until init() parses the args - leave the column null."""
+    """Nothing to stamp until the pilot sets the id - leave the column null."""
     monkeypatch.setattr(transformer_logging, "request_id", None)
     record = _record()
 
@@ -246,8 +245,8 @@ def test_request_id_filter_is_a_noop_before_init(monkeypatch):
 
 def test_set_request_id_reaches_a_filter_built_earlier(monkeypatch):
     """
-    The handlers are built at import, before --request-id has been parsed. The
-    filter has to read the id when it runs, not capture it at construction.
+    The handlers can be built before the pilot knows its request id. The filter
+    has to read the id when it runs, not capture it at construction.
     """
     monkeypatch.setattr(transformer_logging, "request_id", None)
     request_filter = transformer_logging.RequestIdFilter()

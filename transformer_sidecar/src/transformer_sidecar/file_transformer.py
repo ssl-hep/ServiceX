@@ -28,12 +28,11 @@
 """Transform one file: the core of the Temporal pilot's transform_file activity.
 
 Plain Python, with no Temporal in it: pilot.py wraps it with heartbeats and turns the
-outcome into the activity's result or error. It does what the Celery task in
-transformer.py does, except that
+outcome into the activity's result or error.
 
-- the output is named from the file's identity (file_key), not the replica read;
-- it reports nothing to the app: the outcome goes back through Temporal;
-- the science container always writes into the pod's scratch dir. The output is then
+- The output is named from the file's identity (file_key), not the replica read.
+- It reports nothing to the app: the outcome goes back through Temporal.
+- The science container always writes into the pod's scratch dir. The output is then
   uploaded to the object store, or copied into the output volume under a temporary
   name and renamed, so a reader of the volume never sees a partial file.
 """

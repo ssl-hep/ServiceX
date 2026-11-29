@@ -25,9 +25,9 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-"""Helpers shared by the Celery transformer (transformer.py) and the Temporal pilot.
+"""Helpers for the transformer pilot's file transforms.
 
-Nothing here knows about Celery or Temporal. Log records get the pod's request id
+Nothing here knows about Temporal. Log records get the pod's request id
 from transformer_logging.RequestIdFilter, so call sites don't pass it.
 """
 

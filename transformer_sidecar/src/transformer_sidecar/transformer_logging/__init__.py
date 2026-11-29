@@ -39,14 +39,13 @@ from transformer_sidecar.transformer_logging.vector_formatter import VectorForma
 
 instance = os.environ.get("INSTANCE_NAME", "Unknown")
 
-# A transformer pod is created to serve a single request, so the id is a property
-# of the process rather than of any one call site. transformer.init() sets this
-# from --request-id as soon as the args are parsed.
+# A transformer pilot serves a single request, so the id is a property of the
+# process rather than of any one call site. The pilot sets it at startup.
 request_id = None
 
 
 def set_request_id(value):
-    """Called once at startup, before the celery worker configures logging."""
+    """Called once at startup, before the pilot configures logging."""
     global request_id
     request_id = value
 
@@ -56,17 +55,17 @@ class RequestIdFilter(logging.Filter):
     Stamp the pod's request id onto every record that doesn't already carry one.
 
     Call sites inside the sidecar pass extra={"request_id": ...} by hand, but
-    anything logged by a library cannot: celery.*, kombu, amqp, and the stdout
-    the worker redirects. Those records reach the log_messages table with a null
-    request_id, which hides them from the request page's log grid.
+    anything logged by a library cannot (temporalio, minio, urllib3). Those records
+    reach the log_messages table with a null request_id, which hides them from the
+    request page's log grid.
 
     Records logged before set_request_id() runs keep a null request_id. That is
-    only the handful emitted while this module is being imported, which happens
-    before the args carrying the id have been parsed.
+    only the handful emitted while this module is being imported, before the
+    pilot has read its request id.
 
     This has to be attached to handlers, not to loggers. A filter on a logger
     only sees records logged directly through that logger, not the ones
-    propagating up from celery's children.
+    propagating up from library children.
     """
 
     def filter(self, record):
@@ -91,11 +90,10 @@ class _DirectQueueHandler(QueueHandler):
         return record
 
 
-# initialize_logging() is called more than once, and on different loggers: once
-# at import against the root logger, and again from Celery's after_setup_logger
-# hook against Celery's. One queue and one listener are shared across all of
-# them, so repeat calls just attach another QueueHandler to the same live queue
-# rather than orphaning a listener thread and its socket.
+# initialize_logging() may be called more than once, and on different loggers. One
+# queue and one listener are shared across all of them, so repeat calls just
+# attach another QueueHandler to the same live queue rather than orphaning a
+# listener thread and its socket.
 _vector_queue = None
 _vector_listener = None
 

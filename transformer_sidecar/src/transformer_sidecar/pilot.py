@@ -339,8 +339,8 @@ async def connect(settings: PilotSettings, stop: asyncio.Event) -> Optional[Clie
 
 
 def start_transformer(settings: PilotSettings) -> FileTransformer:
-    """Get the pod ready, as transformer.init does for Celery: share the scripts with
-    the science container, wait for its capabilities file, and accept its connection.
+    """Get the pod ready: share the scripts with the science container, wait for its
+    capabilities file, and accept its connection.
     Blocks until the science container connects."""
     os.makedirs(settings.shared_dir, exist_ok=True)
     scripts_path = os.path.join(settings.shared_dir, "scripts")
@@ -405,7 +405,6 @@ def init_logging(request_id: str) -> None:
     root = initialize_logging()
     # initialize_logging's basicConfig leaves a plain stdout handler on the root
     # logger next to its own formatted one, which would print every line twice.
-    # (Celery replaces the root handlers itself; the pilot has to.)
     for handler in list(root.handlers):
         if type(handler) is logging.StreamHandler and not isinstance(
             handler.formatter, StreamFormatter

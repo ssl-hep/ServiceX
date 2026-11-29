@@ -16,9 +16,9 @@ RUN poetry config virtualenvs.create false && \
 
 RUN useradd -ms /bin/bash output -G sudo && passwd -d output
 RUN chgrp -R 0 /home/output && chmod -R g+rwX /home/output
-RUN useradd -g 0 -ms /bin/bash celery
+RUN useradd -g 0 -ms /bin/bash servicex
 
-USER celery
+USER servicex
 
 # Turn this on so that stdout isn't buffered - otherwise logs in kubectl don't
 # show up until much later!

@@ -4,20 +4,14 @@ The ServiceX sidecar transformer runs alongside a science image to execute gener
 code to read and transform data. The sidecar communicates with the science image through a shared
 volume and a simple tcp/ip protocol.
 
-The sidecar runs in one of two modes, chosen by the app's `ORCHESTRATOR` setting:
-
-- **Celery** (`transformer.py`): a Celery worker on the `transformer-<request_id>` queue, run by
-  the app's per-request Deployment. It reports each file to the app over HTTP.
-- **Temporal pilot** (`pilot.py`): a Temporal worker, run as a Kubernetes Job by the
-  orchestrator's pool manager. See [The Temporal pilot](#the-temporal-pilot).
-
-For transformer development, the Celery `transform_file` method can be called directly.
+The sidecar runs as a Temporal pilot (`pilot.py`): a Temporal worker, run as a Kubernetes Job by
+the orchestrator's pool manager. See [The Temporal pilot](#the-temporal-pilot).
 
 ## The Temporal pilot
 `pilot.py` polls the request's `transform-<request_id>` task queue for the `transform_file`
 activity that the orchestrator's `FileBatchWorkflow` schedules, one file at a time
-(`max_concurrent_activities=1`). It talks to the science container exactly as the Celery worker
-does (`watch.sh` is unchanged), but:
+(`max_concurrent_activities=1`). It talks to the science container over the `watch.sh`
+protocol below, and:
 
 - **The result goes back through Temporal**, as the activity's return value (`FileResult` in
   `temporal_models.py`). The pilot makes no calls to the ServiceX app; it needs only Temporal and
@@ -42,7 +36,7 @@ Its settings come from the environment the orchestrator's `KubernetesJobBackend`
 `RESULT_DESTINATION`, `RESULT_FORMAT`, `SHARED_DIR`, `OUTPUT_DIR`, `WORKER_IDLE_TIMEOUT_SECONDS`,
 and the `MINIO_*` settings.
 
-The code is split so the Celery and Temporal paths share it:
+The code is split so the transform itself has no Temporal in it:
 
 | Module | Role |
 |---|---|
@@ -86,9 +80,7 @@ the `$3` argument (usually `$path/abc.log`).
 
 
 ### Sidecar Container
-The sidecar container is a celery application that serves up the transform_file method.
-
-
+The sidecar container runs the pilot, which serves the `transform_file` activity.
 
 # Testing
 This service is designed for a couple of different testing and development scenarios. In both
@@ -118,15 +110,8 @@ There is a stub version of this directory in this repo with some `.gitignore` se
 it generic.
 
 
-### 1. Testing the Celery application in the sidecar container.
-There is a script in the [tests/sandbox](tests/sandbox/transform_file.py) that connects to the
-celery application and sends a request to transform a file. This can be used to test the sidecar.
-
-### 2. Testing the sidecar from the Command Line
-You can run the transfomer.py script with the following arguments to transoform a single file:
-```shell
-python transformer_sidecar/transform.py --result-destination output-dir \\
-      --output-dir /servicex/output \
-      --path /servicex/output/sample_files/ggH125_ZZ4lep.4lep.root
-```
-Where the `--path` argument is the path to the file on your local drive you want to transform.
+### Testing the transform path without Temporal
+`FileTransformer` (`file_transformer.py`) is plain Python: `tests/test_file_transformer.py` drives
+it against `tests/fake_science.py`, a stand-in for the science container's `watch.sh` side of the
+socket protocol. `tests/test_pilot.py` covers the activity wrapper with Temporal's test
+environment.
