@@ -69,6 +69,18 @@ jobs:
           CONTRACT_PG_ADMIN_PASSWORD: contract-admin
         run: servicex_orchestrator/scripts/schema-contract-test.sh -r sx
 
+      # The orchestrator's DB activities are only exercised here (the test job has no
+      # Postgres and skips them); Codecov merges this with the test job's report.
+      - name: Coverage report for the contract and DB tests
+        working-directory: servicex_orchestrator
+        run: PYTHONPATH=src poetry run coverage xml
+
+      - name: Report coverage with Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./servicex_orchestrator/coverage.xml
+
   test:
     needs: build-matrix
     strategy:

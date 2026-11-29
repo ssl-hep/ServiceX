@@ -33,4 +33,4 @@ done
 echo "--- contract and DB activity tests"
 cd "$ROOT/servicex_orchestrator"
 CONTRACT_ADMIN_URL="$ADMIN_URL" CONTRACT_ORCHESTRATOR_URL="$ORCH_URL" \
-  PYTHONPATH=src poetry run pytest -m "contract or db" tests/contract tests/db "$@"
+  PYTHONPATH=src poetry run python -m coverage run -m pytest -m "contract or db" tests/contract tests/db "$@"

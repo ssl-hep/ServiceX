@@ -151,6 +151,13 @@ async def test_mark_complete_with_no_files(datasets, seed):
     assert tuple(row) == (LOOKUP_COMPLETE, 0, 0, 0)
 
 
+async def test_mark_complete_missing_dataset_is_not_retried(datasets):
+    with pytest.raises(ApplicationError) as err:
+        await run(datasets.mark_dataset_complete, MISSING_ID, LookupSummary(0, 0))
+    assert err.value.type == DATASET_MISSING
+    assert err.value.non_retryable
+
+
 @pytest.mark.parametrize("status", LOOKUP_FAILURE_STATUSES)
 async def test_mark_failed(datasets, seed, status):
     dataset_id = await seed.dataset("looking")
@@ -188,6 +195,14 @@ async def test_record_request_workflow(requests_, seed):
         r=request_id,
     )
     assert tuple(row) == (f"transform-{request_id}", "run-1")
+
+
+async def test_record_request_workflow_for_missing_request(requests_):
+    # Logged, not raised: there is nothing to retry against.
+    await run(
+        requests_.record_request_workflow,
+        RecordWorkflowInput("no-such-request", "transform-no-such-request", "run-1"),
+    )
 
 
 @pytest.mark.parametrize("before", ["submitted", "pending_lookup", "lookup", "running"])
