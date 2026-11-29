@@ -16,16 +16,9 @@ app:
   validateTransformerImage: false
 
 transformer:
-  autoscalerEnabled: false
   sidecarTag: sidecar-monorepo
   sidecarPullPolicy: IfNotPresent
 
-#  language: python
-#  exec: /generated/transform_single_file.py
-#  defaultScienceContainerImage: sslhep/servicex_func_adl_uproot_transformer
-
-  language: bash
-  exec: /generated/transform_single_file.sh
   scienceContainerPullPolicy: IfNotPresent
 
 codeGen:
@@ -40,16 +33,6 @@ objectStore:
   enabled: true
   publicURL: localhost:9000
   publicClientUseTLS: false
-
-
-rabbitmq:
-  auth:
-    erlangCookie: mmmmmmmcoookie
-  persistence:
-    enabled: false
-  service:
-    type: NodePort
-    nodePort: 30672
 
 
 postgres:

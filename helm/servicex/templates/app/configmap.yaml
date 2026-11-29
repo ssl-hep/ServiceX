@@ -72,101 +72,23 @@ data:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SECRET_KEY = 'some-secret-string'
     JWT_SECRET_KEY = 'jwt-secret-string'
-    RABBIT_MQ_URL= 'amqp://user:{{ .Values.rabbitmq.auth.password }}@{{ .Release.Name }}-rabbitmq:5672/%2F'
-    TRANSFORMER_RABBIT_MQ_URL= 'amqp://user:{{ .Values.rabbitmq.auth.password }}@{{ .Release.Name }}-rabbitmq:5672/%2F?heartbeat=9000'
-
-    # Keep retrying to connect to Rabbit if its not yet up
-    RABBIT_RETRIES = {{ .Values.app.rabbitmq.retries }}
-    RABBIT_RETRY_INTERVAL = {{ .Values.app.rabbitmq.retry_interval }}
-
-    ADVERTISED_HOSTNAME= '{{ .Release.Name }}-servicex-app:8000'
-
-    {{ if .Values.hostMount }}
-    # This will be mounted into the transformer pod's /data directory
-    TRANSFORMER_LOCAL_PATH="{{ .Values.hostMount }}"
-    {{ end }}
 
     TRANSFORMER_NAMESPACE="{{ .Release.Namespace }}"
 
-    {{ if .Values.transformer.priorityClassName }}
-    TRANSFORMER_PRIORITY_CLASS="{{ .Values.transformer.priorityClassName }}"
-    {{ end }}
-
+    # The app's own Kubernetes client creates each request's generated-code
+    # ConfigMap and counts its pilots; the orchestrator launches the pilots.
     TRANSFORMER_MANAGER_ENABLED = True
+    TRANSFORMER_MANAGER_MODE = 'internal-kubernetes'
 
-    # 'temporal' starts each request as a workflow on the orchestrator; 'celery'
-    # launches transformer Deployments the old way.
-    ORCHESTRATOR = '{{ ternary "temporal" "celery" .Values.orchestrator.enabled }}'
+    # Each request runs as a TransformRequestWorkflow on the orchestrator
     TEMPORAL_ADDRESS = '{{ include "servicex.temporal.address" . }}'
     TEMPORAL_NAMESPACE = '{{ .Values.orchestrator.temporal.namespace }}'
     TEMPORAL_TASK_QUEUE = '{{ .Values.orchestrator.temporal.taskQueue }}'
+    # Most transformer pilots the orchestrator runs at once for one request
+    TRANSFORMER_MAX_WORKERS = {{ .Values.transformer.maxWorkers }}
 
-    {{- if .Values.transformer.cachePrefix }}
-    TRANSFORMER_CACHE_PREFIX = {{ .Values.transformer.cachePrefix }}
-    {{- else }}
-    TRANSFORMER_CACHE_PREFIX = ""
-    {{- end }}
-    {{- if .Values.transformer.cacheVPSSite }}
-    TRANSFORMER_CACHE_VPS_SITE = "{{ .Values.transformer.cacheVPSSite }}"
-    TRANSFORMER_CACHE_VPS_INTERVAL = {{ .Values.transformer.cacheVPSCheckInterval }}
-    TRANSFORMER_CACHE_VPS_LIVENESS_URL = "{{ .Values.transformer.cacheVPSLivenessURL }}"
-    {{- end }}
-    TRANSFORMER_AUTOSCALE_ENABLED = {{- ternary "True" "False" .Values.transformer.autoscaler.enabled }}
-    TRANSFORMER_CPU_LIMIT = {{ .Values.transformer.cpuLimit }}
-    TRANSFORMER_MEMORY_LIMIT = "{{ .Values.transformer.memoryLimit }}"
-    TRANSFORMER_CPU_REQUEST = "{{ .Values.transformer.cpuRequest }}"
-    TRANSFORMER_MEMORY_REQUEST = "{{ .Values.transformer.memoryRequest }}"
-    TRANSFORMER_CPU_SCALE_THRESHOLD = {{ .Values.transformer.autoscaler.cpuScaleThreshold }}
-    TRANSFORMER_MIN_REPLICAS = {{ .Values.transformer.autoscaler.minReplicas }}
-    TRANSFORMER_MAX_REPLICAS = {{ .Values.transformer.autoscaler.maxReplicas }}
-    TRANSFORMER_MANAGER_MODE = 'internal-kubernetes'
-    {{- if not .Values.noCerts }}
-    TRANSFORMER_X509_SECRET="x509-proxy"
-    {{- else }}
-    TRANSFORMER_X509_SECRET=None
-    {{- end }}
     TRANSFORMER_VALIDATE_DOCKER_IMAGE = {{- ternary "True" "False" .Values.app.validateTransformerImage }}
-    TRANSFORMER_MESSAGING = 'none'
-
-    TRANSFORMER_SIDECAR_IMAGE = "{{ .Values.transformer.sidecarImage }}:{{ .Values.transformer.sidecarTag }}"
-    TRANSFORMER_SIDECAR_PULL_POLICY = '{{ .Values.transformer.sidecarPullPolicy }}'
-
-    TRANSFORMER_SCIENCE_IMAGE_PULL_POLICY = '{{ .Values.transformer.scienceContainerPullPolicy }}'
-
-
-    TRANSFORMER_SIDECAR_VOLUME_PATH = "{{ .Values.transformer.outputDir }}"
-    TRANSFORMER_LANGUAGE = "{{ .Values.transformer.language }}"
-    TRANSFORMER_EXEC = "{{ .Values.transformer.exec }}"
-
     TRANSFORMER_PERSISTENCE_PROVIDED_CLAIM = "{{ .Values.transformer.persistence.existingClaim }}"
-    TRANSFORMER_PERSISTENCE_SUBDIR = "{{ .Values.transformer.persistence.subdir}}"
-
-    TRANSFORMER_NODE_SELECTOR = {{ .Values.transformer.nodeSelector | toJson }}
-    TRANSFORMER_TOLERATIONS = {{ .Values.transformer.tolerations | toJson }}
-    TRANSFORMER_AFFINITY = {{ .Values.transformer.affinity | toJson }}
-    TRANSFORMER_POD_ANNOTATIONS = {{ .Values.transformer.podAnnotations | toJson }}
-
-    {{- if .Values.transformer.cvmfsVolume }}
-    # This will be mounted into the transformer pod's /data directory
-    TRANSFORMER_CVMFS_VOLUME = {{ .Values.transformer.cvmfsVolume | toJson }}
-    {{- else }}
-    TRANSFORMER_CVMFS_VOLUME = None
-    {{- end }}
-
-    {{- if and .Values.logging.vector.enabled .Values.logging.vector.transformer.enabled }}
-    # Vector sidecar for transformer worker pods. It only forwards to the release's
-    # vector aggregator, so no postgres connection details are needed here.
-    TRANSFORMER_VECTOR_ENABLED = True
-    TRANSFORMER_VECTOR_IMAGE = "{{ .Values.logging.vector.image }}:{{ .Values.logging.vector.tag }}"
-    TRANSFORMER_VECTOR_PULL_POLICY = '{{ .Values.app.pullPolicy }}'
-    TRANSFORMER_VECTOR_PORT = {{ .Values.logging.vector.transformer.port }}
-    TRANSFORMER_VECTOR_LOG_LEVEL = '{{ .Values.logging.vector.logLevel }}'
-    TRANSFORMER_VECTOR_THREADS = {{ .Values.logging.vector.transformer.threads }}
-    TRANSFORMER_VECTOR_CONFIG_MAP = "{{ .Release.Name }}-transformer-vector-config"
-    TRANSFORMER_VECTOR_RESOURCES = {{ .Values.logging.vector.transformer.resources | toJson }}
-    {{- else }}
-    TRANSFORMER_VECTOR_ENABLED = False
-    {{- end }}
 
     {{ if .Values.objectStore.enabled }}
     OBJECT_STORE_ENABLED = True
@@ -180,13 +102,11 @@ data:
       {{ if not .Values.objectStore.internal }}
     # using external minio
     MINIO_URL = '{{ .Values.objectStore.publicURL }}'
-    MINIO_URL_TRANSFORMER = '{{ .Values.objectStore.publicURL }}'
     MINIO_PUBLIC_URL = '{{ .Values.objectStore.publicURL }}'
     MINIO_ENCRYPT = {{ ternary "True" "False" .Values.objectStore.useTLS }}
       {{ else }}
     # using internal minio
     MINIO_URL = '{{ .Release.Name }}-minio:{{ .Values.minio.service.ports.api }}'
-    MINIO_URL_TRANSFORMER = '{{ .Release.Name }}-minio:{{ .Values.minio.service.ports.api }}'
         {{ if .Values.minio.apiIngress.enabled }}
     # Using minio ingress
     MINIO_PUBLIC_URL = '{{ .Values.objectStore.publicURL | default .Values.minio.apiIngress.hostname }}'

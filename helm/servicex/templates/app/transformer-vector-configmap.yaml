@@ -9,8 +9,8 @@ metadata:
     chart: {{ .Chart.Name }}-{{ .Chart.Version }}
     app: {{ .Release.Name }}
 data:
-  # Mounted into the `vector` container of every transformer worker pod by
-  # servicex_app/servicex_app/transformer_manager.py. Two sources feed one sink:
+  # Mounted into the `vector` container of every transformer pilot pod by the
+  # orchestrator (servicex_orchestrator/backends/kubernetes_job.py). Two sources feed one sink:
   #   sidecar_logs  - JSON over a localhost socket from the python transformer sidecar
   #   science_logs  - the science container's stdout, tee'd to the shared volume by watch.sh
   # Both are forwarded to the release's vector aggregator, which owns the only
@@ -18,7 +18,7 @@ data:
   # never see the postgres credentials.
   # Release-static values are templated in directly. Only the per-pod values are
   # left as ${VAR}s; Vector refuses to start if any of them is unset, so each is
-  # either injected by transformer_manager or given a default here.
+  # either injected by the orchestrator or given a default here.
   vector.yaml: |
     data_dir: /vector-data-dir
     sources:

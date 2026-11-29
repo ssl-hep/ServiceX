@@ -1,4 +1,3 @@
-{{- if .Values.orchestrator.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -104,4 +103,3 @@ spec:
         - name: transformer-config
           configMap:
             name: {{ .Release.Name }}-orchestrator-transformer
-{{- end }}

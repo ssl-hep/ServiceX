@@ -37,9 +37,6 @@ app:
   mailgunApiKey: null
   mailgunDomain: null
   pullPolicy: Always
-  rabbitmq:
-    retries: 12
-    retry_interval: 10
   replicas: 1
   tag: develop
   tokenExpires: false
@@ -388,9 +385,6 @@ logging:
     transformer:
       enabled: false
       port: 9000              # localhost TCP port: transformer sidecar -> vector
-      # This MUST carry a cpu request. The transformer HPA is autoscaling/v1 and
-      # averages CPU utilization over every container in the pod, so a container
-      # with no cpu request makes utilization unknown and stops autoscaling.
       resources:
         requests:
           cpu: 50m
@@ -448,23 +442,8 @@ postgresql:
         cpu: 250m
     persistence:
       enabled: false
-rabbitmq:
-  image:
-    repository: bitnamilegacy/rabbitmq
-  auth:
-    password: leftfoot1
-  persistence:
-    enabled: false
-  volumePermissions:
-    enabled: true
-    image:
-      repository: bitnamilegacy/os-shell
-      tag: 12-debian-12-r51
-  extraConfiguration: |-
-    consumer_timeout = 3600000
-
 # Temporal server, Web UI and admin tools, from the temporalio/temporal subchart.
-# This will replace RabbitMQ/Celery; see docs/development/temporal-migration-plan.md.
+# It runs every request; see docs/development/temporal-migration-plan.md.
 #
 # Persistence defaults to the ServiceX Postgres (needs postgres.enabled=true), in two
 # extra databases, `temporal` and `temporal_visibility`. ServiceX's own
@@ -552,7 +531,6 @@ temporal:
 # The ServiceX orchestrator: a Temporal worker that hosts the transform request
 # workflows and the activities that touch Postgres, Kubernetes and the object store.
 orchestrator:
-  enabled: true
   image: sslhep/servicex-orchestrator
   tag: develop
   pullPolicy: Always
@@ -618,17 +596,13 @@ transformer:
   # Do not put root:// in these values.
   cachePrefix: null
   # Alternatively, provide the virtual placement service site name to look up
-  # xCache servers from
+  # xCache servers from. Not yet supported by the orchestrator: these are ignored.
   cacheVPSSite: null
   cacheVPSCheckInterval: 1800
   cacheVPSLivenessURL: https://vps.cern.ch/liveness
 
-
-  autoscaler:
-    cpuScaleThreshold: 30
-    enabled: true
-    maxReplicas: 20
-    minReplicas: 1
+  # Most transformer pilots the orchestrator runs at once for one request
+  maxWorkers: 20
   cpuLimit: 1
   memoryLimit: 2Gi
   cpuRequest: 500m
@@ -639,8 +613,6 @@ transformer:
   sidecarPullPolicy: IfNotPresent
   scienceContainerPullPolicy: IfNotPresent
 
-  language: python
-  exec:           # replace me
   outputDir: /servicex/output
 
   persistence:

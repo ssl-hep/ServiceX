@@ -1,4 +1,3 @@
-{{- if .Values.orchestrator.enabled }}
 {{- /*
 Transformer pilot pod settings for the orchestrator's KubernetesJobBackend
 (servicex_orchestrator/backends/pod_config.py). Rendered from the same values as the
@@ -71,4 +70,3 @@ metadata:
 data:
   transformer.json: |
 {{ toPrettyJson $cfg | indent 4 }}
-{{- end }}

@@ -1,4 +1,4 @@
-{{- if and .Values.orchestrator.enabled .Values.rbacEnabled }}
+{{- if .Values.rbacEnabled }}
 # The orchestrator launches transformer pilots as Jobs (orchestrator.workerBackend:
 # kubernetes) and cleans up after each request. It needs no Deployments or HPAs.
 apiVersion: v1
