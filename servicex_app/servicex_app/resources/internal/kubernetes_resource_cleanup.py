@@ -25,12 +25,11 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-from flask import request, current_app
 from datetime import datetime, timedelta, timezone
 
+from flask import request, current_app
 
 from servicex_app.resources.servicex_resource import ServiceXResource
-
 from servicex_app.transformer_manager import TransformerManager
 
 
@@ -41,51 +40,23 @@ class CleanupKubernetesResources(ServiceXResource):
         return cls
 
     def post(self):
-        # We first consider transformer deployments and reap those that are too old.
-        # We then look at remaining configmaps and hpas, and if those are too old
-        # delete the corresponding transform ID and hope that cleans up everything,
-        # including lingering RabbitMQ queues.
+        """Delete generated-code ConfigMaps older than maxAge hours. The orchestrator
+        deletes a request's pilot Jobs and ConfigMap when the request finishes; this
+        catches ConfigMaps whose request never got that far, e.g. a submit that
+        created the ConfigMap but failed to start the workflow."""
         maxage = float(request.get_json().get("maxAge", 24))
 
         namespace = current_app.config["TRANSFORMER_NAMESPACE"]
-
-        deleted: set[str] = set()  # list of request IDs we have tried to delete
-        deployments = self.transformer_manager.get_all_transformer_deployments()
-        configmaps = self.transformer_manager.get_all_transformer_configmaps()
-        hpas = self.transformer_manager.get_all_transformer_hpas()
         now = datetime.now(tz=timezone.utc)
         delta = timedelta(hours=maxage)
         logging_message = ["Kubernetes reaper report"]
         try:
-            for deployment in deployments:
-                age = now - deployment.metadata.creation_timestamp
+            for config_map in self.transformer_manager.get_all_transformer_configmaps():
+                age = now - config_map.metadata.creation_timestamp
                 if age > delta:
-                    id = deployment.metadata.name.replace("transformer-", "")
-                    logging_message.append(f"Shutting down {id}, age {age}")
-                    self.transformer_manager.shutdown_transformer_job(
-                        id, namespace, True
-                    )
-                    deleted.add(id)
-            for map in configmaps:
-                age = now - map.metadata.creation_timestamp
-                if age > delta:
-                    id = map.metadata.name.replace("-generated-source", "")
-                    if id not in deleted:
-                        logging_message.append(f"Shutting down {id}, age {age}")
-                        self.transformer_manager.shutdown_transformer_job(
-                            id, namespace, True
-                        )
-                        deleted.add(id)
-            for hpa in hpas:
-                age = now - hpa.metadata.creation_timestamp
-                if age > delta:
-                    id = hpa.metadata.name.replace("transformer-", "")
-                    if id not in deleted:
-                        logging_message.append(f"Shutting down {id}, age {age}")
-                        self.transformer_manager.shutdown_transformer_job(
-                            id, namespace, True
-                        )
-                        deleted.add(id)
+                    name = config_map.metadata.name
+                    logging_message.append(f"Deleting {name}, age {age}")
+                    self.transformer_manager.delete_configmap(name, namespace)
         except Exception as e:
             logging_message.append(str(e))
             current_app.logger.warning("\n".join(logging_message))

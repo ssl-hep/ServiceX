@@ -30,13 +30,11 @@ from datetime import datetime, timezone
 from logging import Logger
 from typing import List
 
-from celery import Celery
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.dialects.postgresql import insert
 from servicex_app.did_parser import DIDParser
-from servicex_app.lookup_result_processor import LookupResultProcessor
-from servicex_app.models import Dataset, DatasetFile, TransformRequest, DatasetStatus
+from servicex_app.models import Dataset, DatasetFile, DatasetStatus
 
 
 class DatasetManager:
@@ -192,29 +190,10 @@ class DatasetManager:
     def refresh(self):
         self.db.session.refresh(self.dataset)
 
-    def submit_lookup_request(self, advertised_endpoint, celery_app: Celery):
-        task_id = celery_app.send_task(
-            f"{self.did.microservice_queue}.lookup_dataset",
-            args=[self.did.did, self.dataset.id, advertised_endpoint],
-        )
-
-        self.logger.debug(
-            f"Submitted lookup request for {self.did.did} taskID {task_id} "
-        )
-        self.mark_lookup_started()
-
     def mark_lookup_started(self) -> None:
         """Record that a DID finder lookup is under way, so later requests for this
         dataset wait for it instead of starting another."""
         self.dataset.lookup_status = DatasetStatus.looking
-
-    def publish_files(
-        self, request: TransformRequest, lookup_result_processor: LookupResultProcessor
-    ) -> None:
-        request.files = len(self.dataset.files)
-        lookup_result_processor.add_files_to_processing_queue(
-            request, files=[file for file in self.dataset.files]
-        )
 
     def upsert_files(self, records: List[dict]) -> List[DatasetFile]:
         """Insert DID finder file records into this dataset, or update the row with
@@ -265,21 +244,3 @@ class DatasetManager:
         # insert; reload it on next access.
         self.db.session.expire(self.dataset, ["files"])
         return rows
-
-    def add_files(
-        self,
-        records: List[dict],
-        requests: List[TransformRequest],
-        lookup_result_processor: LookupResultProcessor,
-    ) -> List[DatasetFile]:
-        """Celery mode: upsert the files, then queue them for every running request."""
-        files = self.upsert_files(records)
-        # Commit before queueing, as before the upsert: a transformer must be able to
-        # see a file's row by the time it reports on it.
-        self.db.session.commit()
-
-        for request in requests:
-            request.files += len(files)
-            lookup_result_processor.add_files_to_processing_queue(request, files=files)
-            request.save_to_db()
-        return files

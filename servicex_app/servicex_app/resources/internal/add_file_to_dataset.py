@@ -27,20 +27,13 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from flask import request, current_app
 
-from servicex_app.models import TransformRequest, db
-from servicex_app.orchestrator_mode import use_temporal
+from servicex_app.models import db
 from servicex_app.resources.servicex_resource import ServiceXResource
 
 from servicex_app.dataset_manager import DatasetManager
 
 
 class AddFileToDataset(ServiceXResource):
-    @classmethod
-    def make_api(cls, lookup_result_processor, transformer_manager):
-        cls.lookup_result_processor = lookup_result_processor
-        cls.transformer_manager = transformer_manager
-        return cls
-
     def put(self, dataset_id):
         try:
             # this request can be a single file dictionary or a list of file
@@ -61,18 +54,9 @@ class AddFileToDataset(ServiceXResource):
                 extra={"dataset_id": dataset_id},
             )
 
-            if use_temporal(current_app.config):
-                # The request workflows dispatch files and keep requests.files; the
-                # app only records them.
-                files = dataset_manager.upsert_files(add_file_request)
-            else:
-                # find running requests that need this ds.
-                running_requests = TransformRequest.lookup_running_by_dataset_id(
-                    dataset_id
-                )
-                files = dataset_manager.add_files(
-                    add_file_request, running_requests, self.lookup_result_processor
-                )
+            # The request workflows dispatch files and keep requests.files; the
+            # app only records them.
+            files = dataset_manager.upsert_files(add_file_request)
             # The Temporal DID finder worker signals this to the dataset lookup
             # workflow as the high-water mark of files available to transform.
             # Updated rows count too, so a retry that re-sends only existing files

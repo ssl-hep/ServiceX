@@ -38,26 +38,15 @@ from servicex_app.resources.internal.dataset_lifecycle_ops import DatasetLifecyc
 def add_routes(
     api,
     transformer_manager,
-    rabbit_mq_adaptor,
     object_store,
     code_gen_service,
-    lookup_result_processor,
     docker_repo_adapter,
-    celery_app,
-    temporal_adaptor=None,
+    temporal_adaptor,
 ):
 
     from servicex_app.resources.info import Info
 
     from servicex_app.resources.internal.add_file_to_dataset import AddFileToDataset
-    from servicex_app.resources.internal.fileset_complete import FilesetComplete
-    from servicex_app.resources.internal.fileset_error import FilesetError
-    from servicex_app.resources.internal.transform_status import (
-        TransformationStatusInternal,
-    )
-    from servicex_app.resources.internal.transformer_file_complete import (
-        TransformerFileComplete,
-    )
     from servicex_app.resources.internal.kubernetes_resource_cleanup import (
         CleanupKubernetesResources,
     )
@@ -112,13 +101,9 @@ def add_routes(
     from servicex_app.web.create_profile import create_profile
 
     SubmitTransformationRequest.make_api(
-        rabbitmq_adaptor=rabbit_mq_adaptor,
         object_store=object_store,
         code_gen_service=code_gen_service,
-        lookup_result_processor=lookup_result_processor,
         docker_repo_adapter=docker_repo_adapter,
-        transformer_manager=transformer_manager,
-        celery_app=celery_app,
         temporal_adaptor=temporal_adaptor,
     )
 
@@ -179,7 +164,7 @@ def add_routes(
     api.add_resource(SubmitTransformationRequest, prefix)
     api.add_resource(AllTransformationRequests, prefix)
 
-    CancelAllTransforms.make_api(transformer_manager, temporal_adaptor)
+    CancelAllTransforms.make_api(temporal_adaptor)
     api.add_resource(CancelAllTransforms, prefix + "/cancel-all")
 
     api.add_resource(FileURLGeneratorSecure, prefix + "/file-urls")
@@ -195,36 +180,13 @@ def add_routes(
     DeploymentStatus.make_api(transformer_manager)
     api.add_resource(DeploymentStatus, prefix + "/deployment-status")
 
-    CancelTransform.make_api(transformer_manager, temporal_adaptor)
+    CancelTransform.make_api(temporal_adaptor)
     api.add_resource(CancelTransform, prefix + "/cancel")
 
     # Internal service endpoints
-    api.add_resource(
-        TransformationStatusInternal,
-        "/servicex/internal/transformation/<string:request_id>/status",
-    )
-
-    AddFileToDataset.make_api(lookup_result_processor, transformer_manager)
+    # The Temporal DID finder workers stream their files here
     api.add_resource(
         AddFileToDataset, "/servicex/internal/transformation/<string:dataset_id>/files"
-    )
-
-    FilesetComplete.make_api(lookup_result_processor, transformer_manager)
-    api.add_resource(
-        FilesetComplete,
-        "/servicex/internal/transformation/<string:dataset_id>/complete",
-    )
-
-    FilesetError.make_api(lookup_result_processor, transformer_manager)
-    api.add_resource(
-        FilesetError,
-        "/servicex/internal/transformation/<string:dataset_id>/error",
-    )
-
-    TransformerFileComplete.make_api(transformer_manager)
-    api.add_resource(
-        TransformerFileComplete,
-        "/servicex/internal/transformation/<string:request_id>/file-complete",
     )
 
     DataLifecycleOps.make_api(object_store)

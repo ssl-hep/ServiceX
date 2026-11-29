@@ -28,20 +28,17 @@
 from datetime import datetime, timezone
 from unittest.mock import ANY
 
-from celery import Celery
 from pytest import fixture
 import pytest
 from pytest import MonkeyPatch
 import json
 
 from servicex_app.resources.transformation.submit import _validate_custom_docker_image
-from servicex_app import LookupResultProcessor
 from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.dataset_manager import DatasetManager
 from servicex_app.models import Dataset
 from servicex_app.models import TransformRequest, DatasetStatus, TransformStatus
 from servicex_app.temporal_adaptor import TemporalAdaptor
-from servicex_app.transformer_manager import TransformerManager
 from servicex_app_test.resource_test_base import ResourceTestBase
 
 
@@ -112,14 +109,10 @@ class TestSubmitTransformationRequest(ResourceTestBase):
         return mock_code_gen
 
     @fixture
-    def mock_transform_manager(self, mocker):
-        mock = mocker.MagicMock(TransformerManager)
-        mock.start_transformers = mocker.Mock()
-        return mock
-
-    @fixture
-    def mock_celery_app(self, mocker):
-        return mocker.MagicMock(Celery)
+    def mock_temporal(self, mocker):
+        temporal = mocker.MagicMock(TemporalAdaptor)
+        temporal.start_transform_request.return_value = "run-123"
+        return temporal
 
     def test_submit_transformation_request_bad(self, client):
         resp = client.post("/servicex/transformation", json={"timestamp": "20190101"})
@@ -164,18 +157,18 @@ class TestSubmitTransformationRequest(ResourceTestBase):
 
     def test_submit_transformation(
         self,
-        mock_rabbit_adaptor,
         mock_dataset_manager_from_did,
         mock_codegen,
         mock_app_version,
-        mock_celery_app,
+        mock_temporal,
     ):
+        """A fresh DID: submit marks the lookup started and starts the request
+        workflow, whose DatasetLookupWorkflow runs the lookup."""
         client = self._test_client(
-            extra_config={"ORCHESTRATOR": "celery"},
-            rabbit_adaptor=mock_rabbit_adaptor,
-            code_gen_service=mock_codegen,
-            celery_app=mock_celery_app,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
+        dataset_manager = mock_dataset_manager_from_did.return_value
+        dataset_manager.is_lookup_required = True
 
         with client.application.app_context():
             request = self._generate_transformation_request()
@@ -200,6 +193,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
                 saved_obj.code_gen_image
                 == "sslhep/servicex_code_gen_func_adl_xaod:develop"
             )
+            assert saved_obj.status == TransformStatus.lookup
 
             mock_dataset_manager_from_did.assert_called_with(
                 ANY, db=ANY, extras={"request_id": request_id}, logger=ANY
@@ -208,24 +202,20 @@ class TestSubmitTransformationRequest(ResourceTestBase):
                 mock_dataset_manager_from_did.call_args[0][0].full_did
                 == "rucio://123-45-678"
             )
-            mock_dataset_manager_from_did.return_value.submit_lookup_request.assert_called_with(
-                "http://cern.analysis.ch:5000/servicex/internal/transformation/",
-                mock_celery_app,
+            dataset_manager.mark_lookup_started.assert_called_once_with()
+            mock_temporal.start_transform_request.assert_called_once_with(
+                saved_obj, "rucio", 5
             )
 
     def test_submit_transformation_default_scheme(
         self,
-        mock_rabbit_adaptor,
         mock_dataset_manager_from_did,
         mock_codegen,
         mock_app_version,
-        mock_celery_app,
+        mock_temporal,
     ):
         client = self._test_client(
-            extra_config={"ORCHESTRATOR": "celery"},
-            rabbit_adaptor=mock_rabbit_adaptor,
-            code_gen_service=mock_codegen,
-            celery_app=mock_celery_app,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
         mock_dataset_manager_from_did.name = ""
         with client.application.app_context():
@@ -237,86 +227,27 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             )
             assert response.status_code == 200
             request_id = response.json["request_id"]
-            with client.application.app_context():
-                saved_obj = TransformRequest.lookup(request_id)
-                assert saved_obj
+            saved_obj = TransformRequest.lookup(request_id)
+            assert saved_obj
 
             mock_dataset_manager_from_did.assert_called_with(
                 ANY, db=ANY, extras={"request_id": request_id}, logger=ANY
             )
-
             assert (
                 mock_dataset_manager_from_did.call_args[0][0].full_did
                 == "rucio://123-45-678"
             )
-
-            mock_dataset_manager_from_did.return_value.submit_lookup_request.assert_called_with(
-                "http://cern.analysis.ch:5000/servicex/internal/transformation/",
-                mock_celery_app,
+            mock_temporal.start_transform_request.assert_called_once_with(
+                saved_obj, "rucio", 5
             )
 
     def test_submit_transformation_existing_dataset(
-        self,
-        mocker,
-        mock_rabbit_adaptor,
-        mock_dataset_manager_from_did,
-        mock_codegen,
-        mock_app_version,
+        self, mock_dataset_manager_from_did, mock_codegen, mock_temporal
     ):
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-
+        """The request workflow dispatches a cached dataset's files; submit only
+        marks the request running."""
         client = self._test_client(
-            extra_config={"ORCHESTRATOR": "celery"},
-            rabbit_adaptor=mock_rabbit_adaptor,
-            lookup_result_processor=mock_processor,
-            code_gen_service=mock_codegen,
-        )
-
-        with client.application.app_context():
-            request = self._generate_transformation_request()
-            request["did"] = "123-45-678"  # No scheme
-            mock_dataset_manager_from_did.return_value.is_lookup_required = False
-            mock_dataset_manager_from_did.return_value.is_complete = True
-            mock_dataset_manager_from_did.return_value.dataset.id = 256
-
-            response = client.post(
-                "/servicex/transformation", json=request, headers=self.fake_header()
-            )
-            assert response.status_code == 200
-            request_id = response.json["request_id"]
-            saved_obj = TransformRequest.lookup(request_id)
-            assert saved_obj
-            assert saved_obj.did == "rucio://123-45-678"
-            assert saved_obj.did_id == 42
-
-            mock_dataset_manager_from_did.assert_called_with(
-                ANY, db=ANY, extras={"request_id": request_id}, logger=ANY
-            )
-            assert (
-                mock_dataset_manager_from_did.call_args[0][0].full_did
-                == "rucio://123-45-678"
-            )
-            mock_dataset_manager_from_did.return_value.submit_lookup_request.assert_not_called()
-            mock_dataset_manager_from_did.return_value.publish_files.assert_called_with(
-                ANY, mock_processor
-            )
-            assert saved_obj.status == TransformStatus.running
-
-    def test_submit_transformation_existing_dataset_temporal(
-        self,
-        mocker,
-        mock_dataset_manager_from_did,
-        mock_codegen,
-        mock_celery_app,
-    ):
-        """Under Temporal the request workflow dispatches a cached dataset's files;
-        submit only marks the request running."""
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-        client = self._test_client(
-            extra_config={"ORCHESTRATOR": "temporal"},
-            lookup_result_processor=mock_processor,
-            code_gen_service=mock_codegen,
-            celery_app=mock_celery_app,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
         dataset_manager = mock_dataset_manager_from_did.return_value
         dataset_manager.is_lookup_required = False
@@ -333,57 +264,20 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             assert saved_obj.status == TransformStatus.running
             assert saved_obj.files == 0
 
-            dataset_manager.publish_files.assert_not_called()
-            mock_processor.add_files_to_processing_queue.assert_not_called()
-            mock_celery_app.send_task.assert_not_called()
-
-    def test_submit_cached_file_list_temporal_sends_no_celery_task(
-        self, mocker, mock_codegen, mock_celery_app, file_list
-    ):
-        """A file list is a dataset that is complete on arrival. With a real
-        DatasetManager and LookupResultProcessor, no Celery task leaves submit."""
-        mock_server_tasks = mocker.patch(
-            "servicex_app.lookup_result_processor.server_tasks"
-        )
-        publish_files = mocker.spy(DatasetManager, "publish_files")
-        client = self._test_client(
-            extra_config={"ORCHESTRATOR": "temporal"},
-            lookup_result_processor=LookupResultProcessor(),
-            code_gen_service=mock_codegen,
-            celery_app=mock_celery_app,
-        )
-
-        with client.application.app_context():
-            response = client.post(
-                "/servicex/transformation",
-                json=self._generate_transformation_request(
-                    did=None, **{"file-list": file_list}
-                ),
-                headers=self.fake_header(),
+            dataset_manager.mark_lookup_started.assert_not_called()
+            mock_temporal.start_transform_request.assert_called_once_with(
+                saved_obj, "rucio", 5
             )
-            assert response.status_code == 200
-            saved_obj = TransformRequest.lookup(response.json["request_id"])
-            assert saved_obj.status == TransformStatus.running
-            assert saved_obj.files == 0
-
-            publish_files.assert_not_called()
-            mock_server_tasks.add_files_to_processing_queue.delay.assert_not_called()
-            mock_celery_app.send_task.assert_not_called()
 
     def test_submit_transformation_incomplete_existing_dataset(
         self,
-        mocker,
-        mock_rabbit_adaptor,
         mock_dataset_manager_from_did,
         mock_codegen,
         mock_app_version,
+        mock_temporal,
     ):
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-
         client = self._test_client(
-            rabbit_adaptor=mock_rabbit_adaptor,
-            lookup_result_processor=mock_processor,
-            code_gen_service=mock_codegen,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
 
         with client.application.app_context():
@@ -404,20 +298,13 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             assert saved_obj.did_id == 42
             assert saved_obj.status == TransformStatus.pending_lookup
 
-            mock_dataset_manager_from_did.assert_called_with(
-                ANY, db=ANY, extras={"request_id": request_id}, logger=ANY
+            mock_dataset_manager_from_did.return_value.mark_lookup_started.assert_not_called()
+            mock_temporal.start_transform_request.assert_called_once_with(
+                saved_obj, "rucio", 5
             )
-            assert (
-                mock_dataset_manager_from_did.call_args[0][0].full_did
-                == "rucio://123-45-678"
-            )
-
-            mock_dataset_manager_from_did.return_value.submit_lookup_request.assert_not_called()
-            mock_dataset_manager_from_did.return_value.publish_files.assert_not_called()
 
     def test_submit_transformation_with_root_file(
         self,
-        mock_rabbit_adaptor,
         mock_code_gen_service,
         mock_dataset_manager_from_did,
         mock_app_version,
@@ -429,9 +316,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             "echo",
         )
 
-        client = self._test_client(
-            rabbit_adaptor=mock_rabbit_adaptor, code_gen_service=mock_code_gen_service
-        )
+        client = self._test_client(code_gen_service=mock_code_gen_service)
         with client.application.app_context():
             request = self._generate_transformation_request()
 
@@ -452,27 +337,15 @@ class TestSubmitTransformationRequest(ResourceTestBase):
 
     def test_submit_transformation_file_list(
         self,
-        mocker,
         mock_dataset_manager_from_files,
-        mock_transform_manager,
         mock_codegen,
         file_list,
         mock_app_version,
+        mock_temporal,
     ):
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-        mock_temporal = mocker.MagicMock(TemporalAdaptor)
-        cfg = {
-            "ORCHESTRATOR": "celery",
-            "TRANSFORMER_MANAGER_ENABLED": True,
-            "TRANSFORMER_X509_SECRET": "my-x509-secret",
-        }
-
+        """A file list is a dataset that is complete on arrival."""
         client = self._test_client(
-            extra_config=cfg,
-            lookup_result_processor=mock_processor,
-            transformation_manager=mock_transform_manager,
-            code_gen_service=mock_codegen,
-            temporal_adaptor=mock_temporal,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
 
         with client.application.app_context():
@@ -480,106 +353,48 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             request["did"] = None
             request["file-list"] = file_list
 
-            mock_dataset_manager_from_files.return_value.is_lookup_required = False
+            dataset_manager = mock_dataset_manager_from_files.return_value
+            dataset_manager.is_lookup_required = False
+            dataset_manager.is_complete = True
 
             response = client.post(
                 "/servicex/transformation", json=request, headers=self.fake_header()
             )
             assert response.status_code == 200
-            mock_dataset_manager_from_files.return_value.submit_lookup_request.assert_not_called()
-            mock_dataset_manager_from_files.return_value.publish_files.assert_called_with(
-                ANY, mock_processor
-            )
-
             request_id = response.json["request_id"]
             submitted_request = TransformRequest.lookup(request_id)
+            assert submitted_request.status == TransformStatus.running
             mock_dataset_manager_from_files.assert_called_with(
                 file_list, db=ANY, extras={"request_id": request_id}, logger=ANY
             )
-
-            mock_transform_manager.start_transformers.assert_called_with(
-                ANY, submitted_request
-            )
-            mock_temporal.start_transform_request.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "use_file_list, scheme", [(False, "rucio"), (True, "user")]
-    )
-    def test_submit_transformation_starts_workflow(
-        self,
-        mocker,
-        mock_dataset_manager_from_did,
-        mock_dataset_manager_from_files,
-        mock_transform_manager,
-        mock_codegen,
-        file_list,
-        use_file_list,
-        scheme,
-    ):
-        mock_temporal = mocker.MagicMock(TemporalAdaptor)
-        mock_temporal.start_transform_request.return_value = "run-123"
-        client = self._test_client(
-            extra_config={
-                "ORCHESTRATOR": "temporal",
-                "TRANSFORMER_MANAGER_ENABLED": True,
-            },
-            transformation_manager=mock_transform_manager,
-            code_gen_service=mock_codegen,
-            temporal_adaptor=mock_temporal,
-        )
-
-        with client.application.app_context():
-            request = self._generate_transformation_request()
-            if use_file_list:
-                request["did"] = None
-                request["file-list"] = file_list
-
-            response = client.post(
-                "/servicex/transformation", json=request, headers=self.fake_header()
-            )
-            assert response.status_code == 200
-            submitted_request = TransformRequest.lookup(response.json["request_id"])
-
+            dataset_manager.mark_lookup_started.assert_not_called()
             mock_temporal.start_transform_request.assert_called_once_with(
-                submitted_request, scheme, 5
+                submitted_request, "user", 5
             )
-            mock_transform_manager.start_transformers.assert_not_called()
 
-    def test_submit_transformation_temporal_skips_celery_lookup(
-        self,
-        mocker,
-        mock_dataset_manager_from_did,
-        mock_codegen,
-        mock_celery_app,
+    def test_submit_cached_file_list_with_real_dataset_manager(
+        self, mock_codegen, mock_temporal, file_list
     ):
-        """In temporal mode the DatasetLookupWorkflow runs the lookup, so submit only
-        marks the dataset as being looked up and sends no Celery task."""
-        mock_temporal = mocker.MagicMock(TemporalAdaptor)
-        mock_temporal.start_transform_request.return_value = "run-123"
+        """With a real DatasetManager, a file list submits straight to running and
+        leaves requests.files for the workflow to fill in."""
         client = self._test_client(
-            extra_config={"ORCHESTRATOR": "temporal"},
-            code_gen_service=mock_codegen,
-            celery_app=mock_celery_app,
-            temporal_adaptor=mock_temporal,
+            code_gen_service=mock_codegen, temporal_adaptor=mock_temporal
         )
-        dataset_manager = mock_dataset_manager_from_did.return_value
-        dataset_manager.is_lookup_required = True
 
         with client.application.app_context():
             response = client.post(
                 "/servicex/transformation",
-                json=self._generate_transformation_request(),
+                json=self._generate_transformation_request(
+                    did=None, **{"file-list": file_list}
+                ),
                 headers=self.fake_header(),
             )
             assert response.status_code == 200
-            submitted_request = TransformRequest.lookup(response.json["request_id"])
-
-            dataset_manager.submit_lookup_request.assert_not_called()
-            dataset_manager.mark_lookup_started.assert_called_once_with()
-            mock_celery_app.send_task.assert_not_called()
-            assert submitted_request.status == TransformStatus.lookup
+            saved_obj = TransformRequest.lookup(response.json["request_id"])
+            assert saved_obj.status == TransformStatus.running
+            assert saved_obj.files == 0
             mock_temporal.start_transform_request.assert_called_once_with(
-                submitted_request, "rucio", 5
+                saved_obj, "user", 5
             )
 
     def test_submit_transformation_workflow_start_fails(

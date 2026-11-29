@@ -29,7 +29,6 @@ from datetime import datetime, timezone
 from unittest.mock import ANY
 
 from pytest import fixture
-from servicex_app import LookupResultProcessor
 from servicex_app_test.resource_test_base import ResourceTestBase
 
 from servicex_app.dataset_manager import DatasetManager
@@ -42,9 +41,6 @@ from servicex_app.models import (
     TransformStatus,
     db,
 )
-
-CELERY = {"ORCHESTRATOR": "celery"}
-TEMPORAL = {"ORCHESTRATOR": "temporal"}
 
 FILE_URL = "/servicex/internal/transformation/{}/files"
 
@@ -88,7 +84,6 @@ class TestAddFileToDataset(ResourceTestBase):
         mock_dataset_manager.id = 42
         mock_dataset_manager.dataset = mocker.Mock()
         mock_dataset_manager.dataset.id = 42
-        mock_dataset_manager.add_files.return_value = []
         mock_dataset_manager.upsert_files.return_value = []
 
         mock_dataset_manager_find = mocker.patch.object(
@@ -98,59 +93,10 @@ class TestAddFileToDataset(ResourceTestBase):
 
     # --- mocked DatasetManager ---------------------------------------------------
 
-    def test_put_new_file_celery(
-        self, mocker, mock_dataset_manager_from_id, mock_transformer_lookup
-    ):
-        mock_add_files = mock_dataset_manager_from_id.return_value.add_files
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-
-        client = self._test_client(
-            extra_config=CELERY, lookup_result_processor=mock_processor
-        )
-        with client.application.app_context():
-            response = client.put(FILE_URL.format(1234), json=_record("bar1.root"))
-            assert response.status_code == 200
-            assert response.json == {"dataset_id": "1234", "max_file_id": 0}
-
-            mock_dataset_manager_from_id.assert_called_with("1234", ANY, ANY)
-            mock_add_files.assert_called_once()
-            records, running_requests, processor = mock_add_files.call_args[0]
-            assert records == [_record("bar1.root")]
-            assert len(running_requests) == 2
-            assert processor is mock_processor
-            mock_dataset_manager_from_id.return_value.upsert_files.assert_not_called()
-
-    def test_put_new_file_bulk_celery(
-        self, mocker, mock_transformer_lookup, mock_dataset_manager_from_id
-    ):
-        mock_add_files = mock_dataset_manager_from_id.return_value.add_files
-        client = self._test_client(
-            extra_config=CELERY,
-            lookup_result_processor=mocker.MagicMock(LookupResultProcessor),
-        )
-
-        response = client.put(
-            FILE_URL.format(1234),
-            json=[_record("bar1.root"), _record("bar2.root", size=2048)],
-        )
-        assert response.status_code == 200
-        assert response.json == {"dataset_id": "1234", "max_file_id": 0}
-        records, running_requests, _ = mock_add_files.call_args[0]
-        assert [r["paths"][0] for r in records] == ["/foo/bar1.root", "/foo/bar2.root"]
-        assert [r.request_id for r in running_requests] == [
-            "first_request",
-            "second_request",
-        ]
-
-    def test_put_new_file_temporal(
-        self, mocker, mock_dataset_manager_from_id, mock_transformer_lookup
-    ):
+    def test_put_new_file(self, mock_dataset_manager_from_id, mock_transformer_lookup):
         dataset_manager = mock_dataset_manager_from_id.return_value
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
 
-        client = self._test_client(
-            extra_config=TEMPORAL, lookup_result_processor=mock_processor
-        )
+        client = self._test_client()
         response = client.put(
             FILE_URL.format(1234), json=[_record("bar1.root"), _record("bar2.root")]
         )
@@ -160,9 +106,16 @@ class TestAddFileToDataset(ResourceTestBase):
         dataset_manager.upsert_files.assert_called_once_with(
             [_record("bar1.root"), _record("bar2.root")]
         )
-        dataset_manager.add_files.assert_not_called()
         mock_transformer_lookup.assert_not_called()
-        mock_processor.add_files_to_processing_queue.assert_not_called()
+
+    def test_put_single_file(self, mock_dataset_manager_from_id):
+        dataset_manager = mock_dataset_manager_from_id.return_value
+
+        client = self._test_client()
+        response = client.put(FILE_URL.format(1234), json=_record("bar1.root"))
+        assert response.status_code == 200
+        mock_dataset_manager_from_id.assert_called_with("1234", ANY, ANY)
+        dataset_manager.upsert_files.assert_called_once_with([_record("bar1.root")])
 
     def test_put_new_file_reports_max_file_id(
         self, mocker, mock_transformer_lookup, mock_dataset_manager_from_id
@@ -173,7 +126,7 @@ class TestAddFileToDataset(ResourceTestBase):
             DatasetFile(id=17),
         ]
 
-        client = self._test_client(extra_config=TEMPORAL)
+        client = self._test_client()
         response = client.put(
             FILE_URL.format(1234),
             json=[_record("bar1.root", file_key="scope:bar1.root")],
@@ -223,44 +176,9 @@ class TestAddFileToDataset(ResourceTestBase):
         db.session.add(request)
         db.session.commit()
 
-    def test_put_celery_dispatches_to_running_requests(self, mocker):
-        mock_processor = mocker.MagicMock(LookupResultProcessor)
-        client = self._test_client(
-            extra_config=CELERY, lookup_result_processor=mock_processor
-        )
-        with client.application.app_context():
-            dataset_id = self._make_dataset()
-            self._make_lookup_request(dataset_id, "req-1")
-
-            response = client.put(
-                FILE_URL.format(dataset_id),
-                json=[
-                    _record("a.root", file_key="scope:a.root"),
-                    _record("b.root", file_key="scope:b.root"),
-                ],
-            )
-            assert response.status_code == 200
-            files = DatasetFile.query.filter_by(dataset_id=dataset_id).all()
-            assert response.json == {
-                "dataset_id": str(dataset_id),
-                "max_file_id": max(f.id for f in files),
-            }
-
-            assert TransformRequest.lookup("req-1").files == 2
-            mock_processor.add_files_to_processing_queue.assert_called_once()
-            (request,) = mock_processor.add_files_to_processing_queue.call_args[0]
-            sent = mock_processor.add_files_to_processing_queue.call_args[1]["files"]
-            assert request.request_id == "req-1"
-            assert sorted(f.file_key for f in sent) == ["scope:a.root", "scope:b.root"]
-
-    def test_put_temporal_only_records_files(self, mocker):
-        mock_server_tasks = mocker.patch(
-            "servicex_app.lookup_result_processor.server_tasks"
-        )
+    def test_put_only_records_files(self, mocker):
         lookup_running = mocker.spy(TransformRequest, "lookup_running_by_dataset_id")
-        client = self._test_client(
-            extra_config=TEMPORAL, lookup_result_processor=LookupResultProcessor()
-        )
+        client = self._test_client()
         with client.application.app_context():
             dataset_id = self._make_dataset()
             self._make_lookup_request(dataset_id, "req-1")
@@ -293,4 +211,3 @@ class TestAddFileToDataset(ResourceTestBase):
 
             assert TransformRequest.lookup("req-1").files == 0
             lookup_running.assert_not_called()
-            mock_server_tasks.add_files_to_processing_queue.delay.assert_not_called()

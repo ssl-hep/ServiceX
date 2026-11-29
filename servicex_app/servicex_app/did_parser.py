@@ -48,15 +48,6 @@ class DIDParser:
             self.did = did
 
     @property
-    def microservice_queue(self) -> str:
-        """
-        Construct the name of the rabbit queue that will feed the did finder based
-        on the scheme name
-        :return: queue name
-        """
-        return f"did_finder_{self.scheme}"
-
-    @property
     def full_did(self) -> str:
         """
         Reconstruct the full DID with scheme - this is useful if the scheme was defaulted

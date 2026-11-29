@@ -31,7 +31,6 @@ import queue
 import sys
 import json
 from logging.handlers import QueueHandler, QueueListener
-from celery import Celery
 
 import base64
 import click
@@ -44,7 +43,6 @@ from flask_jwt_extended import JWTManager
 from flask_restful import Api
 
 from servicex_app.decorators import is_admin_user
-from servicex_app.celery_task_router import route_task
 from servicex_app.cli.user_commands import (
     add_user,
     list_users,
@@ -53,9 +51,7 @@ from servicex_app.cli.user_commands import (
 )
 from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.docker_repo_adapter import DockerRepoAdapter
-from servicex_app.lookup_result_processor import LookupResultProcessor
 from servicex_app.object_store_manager import ObjectStoreManager
-from servicex_app.rabbit_adaptor import RabbitAdaptor
 from servicex_app.routes import add_routes
 from servicex_app.temporal_adaptor import TemporalAdaptor
 from servicex_app.transformer_manager import TransformerManager
@@ -220,12 +216,9 @@ def _override_config_with_environ(app):
 def create_app(
     test_config=None,
     provided_transformer_manager=None,
-    provided_rabbit_adaptor=None,
     provided_object_store=None,
     provided_code_gen_service=None,
-    provided_lookup_result_processor=None,
     provided_docker_repo_adapter=None,
-    provided_celery_app=None,
     provided_temporal_adaptor=None,
 ):
     # validate ALLOWED_IMAGE_PREFIXES
@@ -420,36 +413,12 @@ def create_app(
         else:
             transformer_manager = provided_transformer_manager
 
-        if not provided_celery_app:
-            sys.path.append("/opt/servicex/celery")
-
-            celery_app = Celery("ServiceX-App", broker=app.config["RABBIT_MQ_URL"])
-            celery_app.conf.task_routes = (route_task,)
-            # Register as the process-wide default app so that @shared_task
-            # invocations (e.g. add_files_to_processing_queue.delay) resolve to
-            # this configured app from any thread — not just the thread that ran
-            # create_app. Without this, Flask request worker threads fall back to
-            # Celery's built-in default app and its default broker.
-            celery_app.set_default()
-        else:
-            celery_app = provided_celery_app
-
-        if not provided_rabbit_adaptor:
-            rabbit_adaptor = RabbitAdaptor(app.config["RABBIT_MQ_URL"])
-        else:
-            rabbit_adaptor = provided_rabbit_adaptor
-
         if not provided_code_gen_service:
             code_gen_service = CodeGenAdapter(
                 app.config["CODE_GEN_SERVICE_URLS"], transformer_manager
             )
         else:
             code_gen_service = provided_code_gen_service
-
-        if not provided_lookup_result_processor:
-            lookup_result_processor = LookupResultProcessor()
-        else:
-            lookup_result_processor = provided_lookup_result_processor
 
         if not provided_temporal_adaptor:
             # Connects lazily, on the first workflow start
@@ -499,12 +468,9 @@ def create_app(
         add_routes(
             api,
             transformer_manager,
-            rabbit_adaptor,
             object_store,
             code_gen_service,
-            lookup_result_processor,
             docker_repo_adapter,
-            celery_app,
             temporal_adaptor,
         )
 

@@ -29,16 +29,13 @@ import os
 from datetime import datetime
 from unittest.mock import MagicMock
 
-from celery import Celery
 from flask.testing import FlaskClient
 from flask_jwt_extended import create_access_token
 from pytest import fixture
 from servicex_app import create_app
 from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.docker_repo_adapter import DockerRepoAdapter
-from servicex_app.lookup_result_processor import LookupResultProcessor
 from servicex_app.models import TransformRequest, Dataset, DatasetFile, TransformStatus
-from servicex_app.rabbit_adaptor import RabbitAdaptor
 from servicex_app.temporal_adaptor import TemporalAdaptor
 
 
@@ -54,21 +51,12 @@ class ResourceTestBase:
     def _app_config():
         return {
             "TESTING": True,
-            "RABBIT_MQ_URL": "amqp://foo.com",
-            "RABBIT_RETRIES": 12,
-            "RABBIT_RETRY_INTERVAL": 10,
             "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
             "SQLALCHEMY_TRACK_MODIFICATIONS": False,
-            "TRANSFORMER_RABBIT_MQ_URL": "amqp://trans.rabbit",
             "TRANSFORMER_NAMESPACE": "my-ws",
             "TRANSFORMER_MANAGER_ENABLED": False,
-            "TRANSFORMER_AUTOSCALE_ENABLED": True,
-            "TRANSFORMER_MIN_REPLICAS": 1,
-            "TRANSFORMER_MAX_REPLICAS": 5,
-            "ADVERTISED_HOSTNAME": "cern.analysis.ch:5000",
-            "TRANSFORMER_PULL_POLICY": "Always",
+            "TRANSFORMER_MAX_WORKERS": 5,
             "TRANSFORMER_VALIDATE_DOCKER_IMAGE": True,
-            "TRANSFORMER_PERSISTENCE_SUBDIR": "/foo",
             "TRANSFORMER_PERSISTENCE_PROVIDED_CLAIM": "my-claim",
             "OBJECT_STORE_ENABLED": False,
             "MINIO_URL": "localhost:9000",
@@ -97,12 +85,9 @@ class ResourceTestBase:
     def _test_client(
         extra_config=None,
         transformation_manager=None,
-        rabbit_adaptor=MagicMock(RabbitAdaptor),
         object_store=None,
         code_gen_service=MagicMock(CodeGenAdapter),
-        lookup_result_processor=MagicMock(LookupResultProcessor),
         docker_repo_adapter=None,
-        celery_app=MagicMock(Celery),
         allowed_image_prefixes='["sslhep/"]',
         temporal_adaptor=None,
     ) -> FlaskClient:
@@ -128,12 +113,9 @@ class ResourceTestBase:
         app = create_app(
             config,
             transformation_manager,
-            rabbit_adaptor,
             object_store,
             code_gen_service,
-            lookup_result_processor,
             docker_repo_adapter,
-            celery_app,
             temporal_adaptor,
         )
 
@@ -197,14 +179,6 @@ class ResourceTestBase:
         dataset.size = 1203
         dataset.events = 10000
         return dataset
-
-    @fixture
-    def mock_rabbit_adaptor(self, mocker):
-        return mocker.MagicMock(RabbitAdaptor)
-
-    @fixture
-    def mock_celery_app(self, mocker):
-        return mocker.MagicMock(Celery)
 
     @fixture
     def mock_code_gen_service(self, mocker):

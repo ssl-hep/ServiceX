@@ -44,10 +44,6 @@ class TestDIDParser:
         assert parser.scheme == "file"
         assert parser.did == "http://foo.bar/my-did,https://baz.com/fff"
 
-    def test_microservice_queue(self):
-        parser = DIDParser("rucio://my-did")
-        assert parser.microservice_queue == "did_finder_rucio"
-
     def test_did_path_options(self):
         parser = DIDParser("rucio://my-did?files=1")
         assert parser.full_did == "rucio://my-did?files=1"

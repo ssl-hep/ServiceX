@@ -1,4 +1,4 @@
-from flask import jsonify, current_app
+from flask import current_app
 
 from servicex_app.decorators import auth_required
 from servicex_app.resources.servicex_resource import ServiceXResource
@@ -13,15 +13,12 @@ class DeploymentStatus(ServiceXResource):
     @auth_required
     def get(self, request_id):
         """
-        Returns information about the transformer deployment for a given request.
+        Returns how many transformer pilots are running for a given request.
         :param request_id: UUID of transformation request.
         """
-        status = self.transformer_manager.get_deployment_status(request_id)
-        if status is None:
+        replicas = self.transformer_manager.get_worker_count(request_id)
+        if replicas is None:
             msg = f"Deployment not found: '{request_id}'"
             current_app.logger.error(msg, extra={"request_id": request_id})
             return {"message": msg}, 404
-        current_app.logger.debug(
-            f"Transformation deployment request: {status.to_dict()}"
-        )
-        return jsonify(status.to_dict())
+        return {"replicas": replicas}

@@ -31,13 +31,10 @@ import pytest
 from pytest import fixture
 from servicex_app.dataset_manager import DatasetManager
 from servicex_app.did_parser import DIDParser
-from servicex_app.lookup_result_processor import LookupResultProcessor
 from servicex_app.models import (
     Dataset,
     DatasetFile,
-    TransformRequest,
     DatasetStatus,
-    TransformStatus,
 )
 from servicex_app.models import db
 from servicex_app_test.resource_test_base import ResourceTestBase
@@ -306,24 +303,6 @@ class TestDatasetManager(ResourceTestBase):
             d.lookup_status = DatasetStatus.complete
             assert dm.is_complete
 
-    def test_submit_lookup_request(self, mocker, client):
-        mock_celery = mocker.Mock()
-        with client.application.app_context():
-            with db.session.begin():
-                d = DatasetManager.from_did(
-                    did=DIDParser("rucio://my-did?files=1"),
-                    logger=client.application.logger,
-                    db=db,
-                )
-            d.submit_lookup_request("http://hit-me/here", mock_celery)
-
-            assert d.dataset.lookup_status == DatasetStatus.looking
-
-        mock_celery.send_task.assert_called_with(
-            "did_finder_rucio.lookup_dataset",
-            args=["my-did?files=1", 1, "http://hit-me/here"],
-        )
-
     def test_mark_lookup_started(self, client):
         with client.application.app_context():
             with db.session.begin():
@@ -337,36 +316,6 @@ class TestDatasetManager(ResourceTestBase):
 
             assert d.dataset.lookup_status == DatasetStatus.looking
             assert not d.is_lookup_required
-
-    def test_publish_files(self, mocker, client, celery_worker):
-        with client.application.app_context():
-            mock_publisher = mocker.patch(
-                "servicex_app.celery.server_tasks.add_files_to_processing_queue"
-            )
-            file_list = [
-                "root://eospublic.cern.ch/1.root",
-                "root://eospublic.cern.ch/2.root",
-            ]
-            transform_request = TransformRequest()
-            transform_request.request_id = "462-33"
-            transform_request.selection = "test-string"
-            transform_request.status = TransformStatus.lookup
-            transform_request.files_completed = 0
-            transform_request.files_failed = 0
-            transform_request.submit_time = datetime.fromtimestamp(0)
-
-            d = DatasetManager.from_file_list(
-                file_list, logger=client.application.logger, db=db
-            )
-            d.publish_files(
-                request=transform_request,
-                lookup_result_processor=LookupResultProcessor(),
-            )
-            assert transform_request.files == 2
-            mock_publisher.delay.assert_called_with(
-                transform_request.to_json(),
-                files=[_.to_json() for _ in d.dataset.files],
-            )
 
     @staticmethod
     def _record(name, size=100, events=10, file_key=None, replicas=1):
@@ -532,55 +481,3 @@ class TestDatasetManager(ResourceTestBase):
                 None,
             ]
             assert dm.dataset.n_files == 3
-
-    def test_add_files(self, mocker, client, celery_worker):
-        mock_publisher = mocker.patch(
-            "servicex_app.celery.server_tasks.add_files_to_processing_queue"
-        )
-
-        file_list = [
-            "root://eospublic.cern.ch/1.root",
-            "root://eospublic.cern.ch/2.root",
-        ]
-        first_request = self._generate_transform_request()
-        first_request.request_id = "first_request"
-        first_request.files = 2
-
-        second_request = self._generate_transform_request()
-        second_request.request_id = "second_request"
-        second_request.files = 2
-        with client.application.app_context():
-            with db.session.begin():
-                d = DatasetManager.from_file_list(
-                    file_list,
-                    logger=client.application.logger,
-                    extras={"request_id": first_request.request_id},
-                    db=db,
-                )
-            first_request.did_id = d.id
-            second_request.did_id = d.id
-
-            newfiles = d.add_files(
-                records=[
-                    {
-                        "paths": ["root://eospublic.cern.ch/3.root"],
-                        "adler32": "xxx",
-                        "file_events": 0,
-                        "file_size": 0,
-                    }
-                ],
-                requests=[first_request, second_request],
-                lookup_result_processor=LookupResultProcessor(),
-            )
-
-            assert len(newfiles) == 1
-            assert newfiles[0].file_key == "root://eospublic.cern.ch/3.root"
-            assert len(d.dataset.files) == 3
-            assert first_request.files == 3
-            assert second_request.files == 3
-            mock_publisher.delay.assert_any_call(
-                first_request.to_json(), files=[_.to_json() for _ in newfiles]
-            )
-            mock_publisher.delay.assert_any_call(
-                second_request.to_json(), files=[_.to_json() for _ in newfiles]
-            )
