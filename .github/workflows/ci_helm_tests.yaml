@@ -23,9 +23,10 @@ jobs:
       - name: Set up chart-testing
         uses: helm/chart-testing-action@v2.9.0
 
-      - name: add bitnami repos to helm
+      - name: add dependency chart repos to helm
         run: |
           helm repo add bitnami https://charts.bitnami.com/bitnami
+          helm repo add temporal https://go.temporal.io/helm-charts
 
       - name: Run chart-testing (list-changed)
         id: list-changed
