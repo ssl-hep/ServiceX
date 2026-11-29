@@ -9,7 +9,7 @@ import sys
 from sqlalchemy import create_engine, text
 
 # (paths, expected file_key): replicas are comma-joined; the second row duplicates
-# the first one's first replica, as a retried Celery lookup would have left it.
+# the first one's first replica, as a retried pre-Temporal lookup could leave it.
 FILES = [
     ("root://a//f1.root,root://b//f1.root", "root://a//f1.root"),
     ("root://a//f1.root,root://c//f1.root", None),

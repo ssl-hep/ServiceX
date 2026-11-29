@@ -8,7 +8,7 @@ the app. The differences:
 - It's a Job that runs once: `backoffLimit: 0` and `restartPolicy: Never`, since
   Temporal, not Kubernetes, retries the file a dead pilot was holding.
 - The sidecar is a Temporal pilot that polls `transform-<request_id>`, configured by
-  environment (the "pilot contract" below), not a Celery worker.
+  environment (the "pilot contract" below).
 - Vector is a native sidecar (an init container with `restartPolicy: Always`), so
   Kubernetes stops it once the pilot and science containers exit and the Job can
   complete. Needs Kubernetes 1.29 or later.

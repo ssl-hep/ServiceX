@@ -84,15 +84,15 @@ requests = Table(
     Column("id", Integer, primary_key=True),
     Column("request_id", String(48), nullable=False),
     Column("did_id", Integer, nullable=False),
-    # The app sets 0 at submit (and keeps it in Celery mode); in Temporal mode the
-    # orchestrator writes the file count once the dataset is known.
+    # The app sets 0 at submit; the orchestrator writes the file count once the
+    # dataset is known.
     Column("files", Integer, nullable=False, info=WRITES),
     # Nullable in the database although the app's model says otherwise.
     Column("status", TRANSFORM_STATUS, nullable=True, info=WRITES),
     Column("finish_time", DateTime, nullable=True, info=WRITES),
     Column("files_completed", Integer, nullable=False, info=WRITES),
     Column("files_failed", Integer, nullable=False, info=WRITES),
-    # Summed over the successful files; NULL until the first one (Celery mode).
+    # Summed over the successful files.
     Column("total_events", BigInteger, nullable=True, info=WRITES),
     Column("total_bytes", BigInteger, nullable=True, info=WRITES),
     Column("failure_description", String(10485760), nullable=True, info=WRITES),

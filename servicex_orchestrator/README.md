@@ -1,7 +1,7 @@
 # ServiceX Orchestrator
 
-A [Temporal](https://temporal.io) worker that will own the lifecycle of ServiceX
-transform requests, replacing Celery/RabbitMQ. See
+A [Temporal](https://temporal.io) worker that owns the lifecycle of ServiceX
+transform requests. See
 [the migration plan](../docs/development/temporal-migration-plan.md).
 
 It polls the `servicex-orchestrator` task queue and hosts:
@@ -14,8 +14,7 @@ It polls the `servicex-orchestrator` task queue and hosts:
 | `PoolManagerWorkflow` | `pool-<request_id>` | Tops up transformer pilots to `min(backlog, max_workers)` |
 | `PingWorkflow` | any | Smoke test: returns `pong from <pod>: <message>` |
 
-The ServiceX app starts `TransformRequestWorkflow` on submit when its config has
-`ORCHESTRATOR = 'temporal'`. It sends a plain JSON object whose keys must match
+The ServiceX app starts `TransformRequestWorkflow` on submit. It sends a plain JSON object whose keys must match
 `models.TransformRequestInput`.
 
 **The dataset and request bookkeeping activities are real**, on the ServiceX
@@ -36,7 +35,7 @@ what hands each file to one batch. A file with no `file_key` (a duplicate row fr
 before the v1_10_0 migration) gets its first replica as its key, the rule that
 migration's backfill used, so it writes the same output object as the file it
 duplicates. `record_file_result` upserts `transform_result` on `(file_id,
-request_id)` with the columns the Celery-mode file-complete endpoint fills; a failed
+request_id)` with the file's path, status, timing, sizes and output object name; a failed
 file's reason goes to the request's log records. The request's counters and totals
 are written by the request workflow, as absolute values: after each batch
 (`record_request_progress`), so the UI's progress moves a batch at a time, and at
@@ -177,7 +176,7 @@ orchestrator needs `postgres.enabled=true`; the chart refuses to render it on SQ
 |---|---|---|---|
 | `datasets` | creates rows, `name`, `did_finder`, `last_used`, `stale` | `lookup_status`, `n_files`, `size`, `events`, `last_updated` | all |
 | `files` | all inserts, as an upsert on `(dataset_id, file_key)` (DID finders PUT them to the app) | nothing | all |
-| `requests` | creates rows, every user-facing field (`status` and `files` at submit; in Celery mode it keeps writing them) | `status`, `files` (Temporal mode, once the dataset's file count is known), `finish_time`, `files_completed`, `files_failed`, `total_events`, `total_bytes`, `failure_description`, `workflow_id`, `workflow_run_id` | those, plus `id`, `request_id`, `did_id` |
+| `requests` | creates rows, every user-facing field (`status` and `files` at submit) | `status`, `files` (once the dataset's file count is known), `finish_time`, `files_completed`, `files_failed`, `total_events`, `total_bytes`, `failure_description`, `workflow_id`, `workflow_run_id` | those, plus `id`, `request_id`, `did_id` |
 | `transform_result` | nothing | all inserts and updates | all |
 
 Nothing else (users, log records, ...) is visible to the orchestrator.
@@ -246,7 +245,7 @@ tables, and DDL. Renaming a column on either side fails it. CI runs it in the
 ### Lookup e2e test
 
 `scripts/lookup-e2e-test.sh` runs lookups end to end on a throwaway Postgres: the
-real app in Temporal mode (`flask run`), the orchestrator worker, and the real
+real app (`flask run`), the orchestrator worker, and the real
 `DIDFinderWorker` from a ServiceX_DID_Finder_lib checkout (`DID_FINDER_LIB_DIR`,
 default `../ServiceX_DID_Finder_lib`) over a fake catalog (`tests/e2e/fake_finder.py`),
 on a local Temporal dev server. It runs a lookup twice on one dataset, then a request

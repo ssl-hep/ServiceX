@@ -96,8 +96,8 @@ class FileActivities:
 
     @activity.defn
     async def record_file_result(self, input: RecordFileResultInput) -> None:
-        """Upsert the file's transform_result row, with the columns the app's
-        Celery-mode file-complete endpoint fills.
+        """Upsert the file's transform_result row: the file's path, status, timing,
+        sizes and output object name.
 
         The request's counters are not touched here: the request workflow writes
         them as absolute values (record_request_progress, finalize_request).
