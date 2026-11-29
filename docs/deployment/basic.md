@@ -139,8 +139,9 @@ Deploy the chart to your cluster with
 helm install -f values.yaml --version v1.0.0-rc.3 servicex ssl-hep/servicex
 ```
 
-Initial deployment is typically rapid, with RabbitMQ requiring up to a minute to
-complete its initialization. The `servicex` argument is used by helm as the release
+Initial deployment is typically rapid. Temporal takes a minute or two after Postgres
+to come up: its schema Job waits for Postgres, and the Temporal server pods restart
+until the schema is in place. The `servicex` argument is used by helm as the release
 name.  It is used to refer to the chart when deploying, insptacting, or deleting
 the chart. After this all the pods of the new deployment
 should be ready. You can check the status of the pods via

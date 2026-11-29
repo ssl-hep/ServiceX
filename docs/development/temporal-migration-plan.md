@@ -1,6 +1,7 @@
 # Plan: Replacing Celery/RabbitMQ with Temporal
 
-Status: **draft for discussion** — nothing implemented yet.
+Status: **phases 1–5 implemented.** Celery, RabbitMQ and the `ORCHESTRATOR` flag are gone;
+Temporal is the only orchestration path. The sections below are the original design.
 
 ### Decisions so far
 
@@ -409,7 +410,7 @@ replicas.
    run both on a dev instance (UC AF / FAB) and compare file counts and output for the
    same requests.
 5. **Remove Celery/RabbitMQ.** Delete the code paths, subchart, HPA and kombu deps; update
-   the docs.
+   the docs. *Done.*
 6. **(Future) HTCondor backend.**
 
 ## 11. Testing

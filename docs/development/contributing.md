@@ -147,10 +147,9 @@ the submitted DID. You can use the `hostMount` value to have a local directory
 mounted into each transformer pod under `/data`. You can use the
 `didFinder.staticFile` value to instruct DID Finder to offer up a file from that
 directory.
-2. You can use port-forwarding to expose port 15672 from the RabbitMQ pod to
-your laptop and log into the Rabbit admin console using the username: `user` and
-password `leftfoot1`. From here you can monitor the queues, purge old messages
-and inject your own messages
+2. You can port-forward the Temporal Web UI (`svc/<release>-temporal-web`, port
+8080) to your laptop. From there you can follow each request's workflows, see
+their activity inputs, retries and errors, and cancel or terminate them.
 
 ## Notes for Maintainers
 

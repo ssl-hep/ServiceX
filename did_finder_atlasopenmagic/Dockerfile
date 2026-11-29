@@ -7,8 +7,8 @@ USER root
 # Create app directory
 WORKDIR /opt/servicex
 
-# Create celery user. Assign them to group zero since that is the group OpenShift will run the container as
-RUN useradd -g 0 -ms /bin/bash celery
+# Create the servicex user. Assign them to group zero since that is the group OpenShift will run the container as
+RUN useradd -g 0 -ms /bin/bash servicex
 
 ENV  POETRY_VERSION=2.3
 
@@ -24,13 +24,13 @@ ENV XDG_CONFIG_HOME=/opt/servicex
 RUN poetry config virtualenvs.in-project true
 RUN poetry install --no-root --no-interaction --no-ansi
 
-# Change ownership of the app directory to celery user. Also set the group to zero since
+# Change ownership of the app directory to the servicex user. Also set the group to zero since
 # that is the group OpenShift will run the container as
-RUN chown -R celery:0 /opt/servicex
+RUN chown -R servicex:0 /opt/servicex
 RUN chmod -R g=u /opt/servicex
 
-# Switch to celery user
-USER celery
+# Switch to the servicex user
+USER servicex
 
 # Make sure python isn't buffered
 ENV PYTHONUNBUFFERED=1

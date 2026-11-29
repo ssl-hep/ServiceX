@@ -5,8 +5,8 @@ LABEL maintainer="Ilija Vukotic <ivukotic@uchicago.edu>"
 # Create app directory
 WORKDIR /opt/servicex
 
-# Create celery user. Assign them to group zero since that is the group OpenShift will run the container as
-RUN useradd -g 0 -ms /bin/bash celery
+# Create the servicex user. Assign them to group zero since that is the group OpenShift will run the container as
+RUN useradd -g 0 -ms /bin/bash servicex
 
 # for CA certificates
 RUN mkdir -p /etc/grid-security/certificates /etc/grid-security/vomsdir
@@ -37,16 +37,16 @@ RUN poetry install --no-root --no-interaction --no-ansi
 
 COPY . .
 
-# Change ownership of the app directory to celery user. Also set the group to zero since
+# Change ownership of the app directory to the servicex user. Also set the group to zero since
 # that is the group OpenShift will run the container as
-RUN chown -R celery:0 /opt/servicex
+RUN chown -R servicex:0 /opt/servicex
 RUN chmod -R g=u /opt/servicex
 
 ENV X509_USER_PROXY=/tmp/grid-security/x509up
 ENV X509_CERT_DIR=/etc/grid-security/certificates
 ENV PYTHONPATH=/opt/servicex/src
 
-# Switch to celery user
-USER celery
+# Switch to the servicex user
+USER servicex
 
 ENTRYPOINT [ "scripts/start_temporal_worker.sh"]

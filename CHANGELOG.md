@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Unreleased
+
+### Changed
+- Every transform request runs as a Temporal workflow on the ServiceX orchestrator, and every
+  DID finder runs as a Temporal worker. Transformers are Kubernetes Job pilots launched by the
+  orchestrator, capped per request by the new `transformer.maxWorkers` Helm value.
+- The transformation page's worker count now counts a request's running transformer pilots.
+- The `kubernetes-cleanup` task now only deletes stale generated-code ConfigMaps.
+
+### Removed
+- RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery
+  transformer and the DID finder library's `DIDFinderApp`.
+- The `ORCHESTRATOR` app setting and the `orchestrator.enabled` Helm value. ServiceX needs a
+  Temporal server (bundled, or `orchestrator.temporal.address`) and Postgres.
+- The `transformer.autoscaler` Helm values and the per-request transformer Deployments and HPAs.
+- The internal `complete`, `error`, `file-complete` and transformation `status` endpoints, which
+  only the Celery DID finders and transformers called.
+
 ### 1.9.0
 November 18, 2026
 

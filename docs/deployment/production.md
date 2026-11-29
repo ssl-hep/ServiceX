@@ -341,16 +341,13 @@ and set `app.mailgunApiKey` and `app.mailgunDomain` in your values file`.
 We are still experimenting with various configurations for deploying a scaled-up
 ServiceX.
 
-It's certainly helpful to beef up the RabbitMQ deployment:
+Each request runs at most `transformer.maxWorkers` transformer pilots at once (default 20).
+The orchestrator's pool manager starts pilots while files are waiting, and each pilot exits
+after it has been idle for `orchestrator.pilot.idleTimeoutSeconds`.
 
-```yaml
-rabbitmq:
-  resources:
-     requests:
-       memory: 256Mi
-       cpu: 100m
-  replicas: 3
-```
+Temporal keeps its state in the ServiceX Postgres by default, so give Postgres persistence
+and enough resources for production.
+
 ## Using SealedSecrets to Keep All Config In GitHub
 We use Bitnami's Sealed Secrets Controller to allow us to check all of the
 config into GitHub.
@@ -373,22 +370,6 @@ cat deployed_values/dev-secrets.yaml | kubeseal --controller-namespace kube-syst
 You can safely check `dev-sealed-secrets.yaml` into GitHub. When you deploy
 that file into the cluster, it will be unsealed and turned into a plaintext secret
 that can be mounted into the App's deployment as env vars.
-
-## Autoscaling
-ServiceX should automatically scale up/down number of transformers. For this to work it uses Horizontal Pod Autoscaler (HPA). For the HPA to work, k8s cluster needs to be able to measure CPU utilization of the pods. This is easiest enabled by installing [metric-server](https://github.com/kubernetes-sigs/metrics-server). The latest one is easily installed and supports up to 100 nodes by default:
-
-```bash
-kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-```
-
-If everything is correct, you should be able to check resource use of the running pods. eg.
-
-```bash
-kubectl top pods
-NAME                                     CPU(cores)   MEMORY(bytes)
-servicex-code-gen-844f449cc5-d7q7b       1m           140Mi
-servicex-did-finder-56dfdbb85-pfrn7      1m           28Mi
-```
 
 ## Data Lifecycle Service
 A Kubernetes Cron job can be deployed to the cluster to handle periodic data lifecycle operations to clear out old

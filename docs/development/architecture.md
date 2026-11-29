@@ -161,21 +161,13 @@ Since there may be multiple replicas of each file, the DID finder can let Rucio 
 location of the servicex instance (latitude and longitude) so that Rucio can deliver replicas
 sorted according to their closeness.
 
-The DID finder receives datasets to resolve via a RabbitMQ queue.
-Resolved file replics are reported to the app via
-POSTs to the `/files` endpoint. After the final file has posted in this way, a
-PUT is sent to the `/complete` endpoint to let the service know all file
-replicas have been reported. This message contains summary information about the
-dataset. An example of a JSON message follows:
-
-```json
-{
-    "files": self.summary.files,
-    "total-events": self.summary.total_events,
-    "total-bytes": self.summary.total_bytes,
-    "elapsed-time": int(elapsed_time.total_seconds())
-}
-```
+Each DID finder is a Temporal worker (`DIDFinderWorker` in `servicex_did_finder_lib`) on
+the `did-finder-<scheme>` task queue. The orchestrator's `DatasetLookupWorkflow` schedules
+its `lookup_dataset` activity. The worker streams the files it finds to the app with
+`PUT /servicex/internal/transformation/<dataset_id>/files`, in batches of 300. The app
+upserts them on `file_key` and replies with the highest file id it committed, which the
+worker signals back to the workflow so transforms can start on the first files while the
+lookup continues. The orchestrator, not the finder, marks the dataset complete or failed.
 
 ### Code Generator
 
@@ -203,13 +195,17 @@ There is a simple [kubernetes yaml
 file](https://github.com/ssl-hep/ServiceX/blob/develop/scripts/generated_code_busybox.yaml)
 for deploying a busybox pod which mounts one of the generated code configmaps.
 
-### RabbitMQ
+### Orchestrator and Temporal
 
-RabbitMQ coordinates messages between the microservices and the API Server. There
-is a queue sitting in front of the DID finder, receiving lookup requests. The
-transformer workers are fed from a topic specific to a transform request. Files
-that fail transformation are placed onto a dead letter queue to allow
-transactionally secure reprocessing
+The ServiceX orchestrator (`servicex_orchestrator/`) is a Temporal worker that owns each
+transform request. On submit the app validates the request, generates the code, creates
+the request row and starts a `TransformRequestWorkflow`. That workflow runs the dataset
+lookup (shared by every request for the same dataset), dispatches the files in
+`FileBatchWorkflow`s, and runs a `PoolManagerWorkflow` that keeps up to
+`transformer.maxWorkers` transformer pilots running for the request. Cancel and cancel-all
+cancel the workflow. The orchestrator writes request and dataset status straight to the
+ServiceX Postgres. See `docs/development/temporal-migration-plan.md` and the orchestrator
+README.
 
 ### Minio
 
@@ -233,39 +229,23 @@ two containers inside each worker pod. The sidecar container communicates with t
 as well as Minio to upload results. The science container is based on experiement
 approved docker images and have no ServiceX specific dependencies.
 
-The sidecar operates as a Celery worker which handles the `transform_file` task. Each
-invocation of the task is a single file transformation, which includes a list of XrootD
-replica paths, the transformation request ID, and the file index. The sidecar container
-communicates with the science image via a localhost socket and a directory mounted in both
-containers.
+Each transformer pod is a Kubernetes Job, a *pilot*, that the orchestrator's pool manager
+launches. The sidecar runs `pilot.py`, a Temporal worker on the request's
+`transform-<request_id>` task queue that runs one `transform_file` activity at a time,
+because the science container is not thread safe. Each activity is a single file: its
+replica paths and `file_key`. The sidecar talks to the science image over a localhost socket
+and a directory mounted in both containers.
 
 The generated code is mounted into the science container from a configmap.
 
 The science container writes a log file to this shared directory. The sidecar uses information
-provided by the code generator to parse the file to report transform statistics to
-the API server along with common error messages.
+provided by the code generator to parse it for transform statistics and common error messages.
+The result goes back to the orchestrator as the activity's return value, and the orchestrator
+records it in the database. The pilot makes no calls to the ServiceX app.
 
-The Celery worker is started with the `--concurrency` flag set to 1. This is to ensure
-that only one file is transformed at a time. This is necessary because the science container
-is not thread safe.
-
-The Celery worker is also initialized with a queue named after the transformation request ID.
-The ServiceX App uses dynamic routing to send the task requests only to transformers belonging
-to the same transformation request.
-
-The sidecar initializes the queue with RabbitMQ options that specify the queue is not
-durable and that it should be deleted when the last consumer disconnects. This is to ensure
-that the queue is cleaned up when the transformation request is completed.
-
-In addition to the Celery worker, the sidecar starts up a file upload process (it has to
-be a process and not a thread in order to work alongside Celery). This process uses a queue
-to receive requests to upload transformed results to minio. The request includes data needed
-to notify the client that the file has been completed.
-
-When the final file is transformed, the App will terminate the pods which will cause the
-Celery worker to terminate cleanly. The sidecar will send a poison pill to the upload queue
-to shut it down as well.
-
+A pilot exits when its task queue has been idle for a while, or on SIGTERM. The pool manager
+starts new pilots while files remain, and the orchestrator deletes the request's Jobs and
+generated-code ConfigMap when the request finishes.
 
 ## Error handling
 
@@ -301,15 +281,13 @@ database credentials. Everything else feeds it through its ClusterIP Service:
   logging never blocks the request path. The app has no Vector container of its own.
 - **the four DID finders**, the same way. They are long-running deployments rather than
   per-request pods, so like the app they need no Vector container — `initialize_logging`
-  in `servicex_did_finder_lib` attaches the handler whenever `VECTOR_HOST` is set. One
-  wrinkle: the finders are celery workers running the prefork pool, and a `QueueListener`
-  is a thread, so the handler rebuilds its queue, listener and socket the first time it
-  emits in a forked child. Without that, the children would enqueue into a queue nobody
-  drains and share one socket between them.
+  in `servicex_did_finder_lib` attaches the handler whenever `VECTOR_HOST` is set. The
+  handler rebuilds its queue, listener and socket the first time it emits in a forked
+  child, since a `QueueListener` thread does not survive a fork.
 - **transformer worker pods**, when `logging.vector.transformer.enabled` is set.
 
 A transformer pod still needs a local Vector, because one of its two log streams is a file
-rather than a socket. `transformer_manager.py` gives each pod a `vector` container with:
+rather than a socket. The orchestrator gives each pilot pod a `vector` container with:
 
 - **the python transformer sidecar**, over a localhost socket, exactly as the app talks to
   the aggregator (`component = "transformer_sidecar"`);
@@ -341,7 +319,7 @@ serve several requests — so their `request_id` is null and the request page do
 them yet. `TransformRequest.did_id` is the foreign key that would join the two.
 
 A DID finder row only carries a `dataset_id` if its call site passed one in `extra`. Log
-lines from celery, kombu and rucio therefore land unattributed.
+lines from temporalio and rucio therefore land unattributed.
 
 Two caveats worth knowing. Science log lines are unstructured, so their severity is a
 keyword guess (`DEBUG` by default, `ERROR` if the line looks like an error or traceback)
@@ -351,7 +329,7 @@ so those lines stay in `kubectl logs` only; the sidecar separately logs hard fai
 the captured output in `extra.log_body`.
 
 The Postgres connection count is now fixed at `aggregator.replicas x aggregator.poolSize`
-rather than growing with `maxReplicas x concurrent transforms`. Because the aggregator is a
+rather than growing with `maxWorkers x concurrent transforms`. Because the aggregator is a
 choke point, its Postgres sink is backed by a disk buffer (on the pod's `emptyDir`) by
 default, so a Postgres outage or a sink restart does not immediately drop records; set
 `logging.vector.aggregator.buffer.type=memory` to trade that durability for disk. The
