@@ -566,9 +566,16 @@ orchestrator:
   # servicex_orchestrator/README.md, "Database access".
   database:
     user: servicex_orchestrator
-    # Used only when `secrets` is unset (the chart then renders
-    # <release>-orchestrator-db). With `secrets` set, add the password to that
-    # Secret under the key orchestrator-db-password. Must be URL-safe.
+    # The password is read from a Secret under the key orchestrator-db-password,
+    # in this order: existingSecret when set, else the `secrets` Secret when
+    # set, else <release>-orchestrator-db, which the chart renders from
+    # `password`. It must be URL-safe.
+    #
+    # existingSecret: the name of a Secret in the release namespace that you
+    # create yourself. Use it to keep this password out of `secrets`, for
+    # example when you can't edit that Secret.
+    existingSecret: null
+    # Used only when neither existingSecret nor `secrets` is set.
     password: rightfoot2
     # Connections per orchestrator replica: poolSize, plus up to maxOverflow more
     # under load. Keep replicas * (poolSize + maxOverflow) well under Postgres's

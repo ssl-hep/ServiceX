@@ -125,13 +125,16 @@ name already contains "temporal".
 {{- end -}}
 
 {{/*
-The Secret and key holding the orchestrator's Postgres password: the site's
-`secrets` Secret when set (key orchestrator-db-password), otherwise the
+The Secret holding the orchestrator's Postgres password, under the key
+orchestrator-db-password. In order of precedence:
+orchestrator.database.existingSecret, then the site's `secrets` Secret, then the
 <release>-orchestrator-db Secret this chart renders from
 orchestrator.database.password.
 */}}
 {{- define "servicex.orchestrator.dbSecretName" -}}
-{{- if .Values.secrets -}}
+{{- if .Values.orchestrator.database.existingSecret -}}
+{{ .Values.orchestrator.database.existingSecret }}
+{{- else if .Values.secrets -}}
 {{ .Values.secrets }}
 {{- else -}}
 {{ .Release.Name }}-orchestrator-db

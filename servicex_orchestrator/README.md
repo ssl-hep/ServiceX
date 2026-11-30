@@ -202,8 +202,9 @@ grant bookkeeping. A column it adds to a table the orchestrator only reads is re
 (table-level `SELECT`), but never writable unless it is listed. If a listed column is
 renamed or dropped, the `GRANT` fails and the app's boot stops, instead of the
 grants drifting. The chart passes the password to both the app and the orchestrator
-from a Secret: `secrets` under `orchestrator-db-password`, or else
-`<release>-orchestrator-db` from `orchestrator.database.password`.
+from a Secret, under `orchestrator-db-password`: `orchestrator.database.existingSecret`
+when set, else `secrets`, else `<release>-orchestrator-db` from
+`orchestrator.database.password`.
 
 ### The orchestrator's view of the schema
 
