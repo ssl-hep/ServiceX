@@ -6,7 +6,7 @@ metadata:
   labels:
     heritage: {{ .Release.Service }}
     release: {{ .Release.Name }}
-    chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+    chart: {{ include "servicex.chart" . }}
     app: {{ include "servicex.vector.aggregatorHost" . }}
 spec:
   replicas: {{ .Values.logging.vector.aggregator.replicas }}
@@ -17,7 +17,7 @@ spec:
     metadata:
       labels:
         app: {{ include "servicex.vector.aggregatorHost" . }}
-        helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+        helm.sh/chart: {{ include "servicex.chart" . }}
       annotations:
         checksum/vector-config: {{ include (print $.Template.BasePath "/app/vector-aggregator-configmap.yaml") . | sha256sum }}
     spec:
