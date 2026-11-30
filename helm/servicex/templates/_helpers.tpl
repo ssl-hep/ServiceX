@@ -112,15 +112,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 Temporal frontend host:port that ServiceX components connect to: the explicit
 orchestrator.temporal.address, else the frontend Service of the temporal
 subchart. The subchart names it <release>-temporal-frontend unless the release
-name already contains "temporal".
+name already contains "temporal", and serves it on
+temporal.server.frontend.service.port (7233 unless overridden).
 */}}
 {{- define "servicex.temporal.address" -}}
+{{- $port := dig "server" "frontend" "service" "port" 7233 .Values.temporal | int -}}
 {{- if .Values.orchestrator.temporal.address -}}
 {{ .Values.orchestrator.temporal.address }}
 {{- else if contains "temporal" .Release.Name -}}
-{{ .Release.Name }}-frontend:7233
+{{ .Release.Name }}-frontend:{{ $port }}
 {{- else -}}
-{{ .Release.Name }}-temporal-frontend:7233
+{{ .Release.Name }}-temporal-frontend:{{ $port }}
 {{- end -}}
 {{- end -}}
 
