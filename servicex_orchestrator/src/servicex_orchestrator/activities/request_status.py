@@ -2,7 +2,8 @@
 
 It writes only its own `requests` columns (see the README, "One writer per column"),
 one idempotent statement per activity. The workflow holds the counters and the status
-and passes them in as absolute values.
+and passes them in as absolute values. (record_file_result also moves the counters,
+a file at a time, while the request runs.)
 """
 
 from sqlalchemy import func, update

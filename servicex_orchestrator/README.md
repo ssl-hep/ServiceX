@@ -36,11 +36,12 @@ before the v1_10_0 migration) gets its first replica as its key, the rule that
 migration's backfill used, so it writes the same output object as the file it
 duplicates. `record_file_result` upserts `transform_result` on `(file_id,
 request_id)` with the file's path, status, timing, sizes and output object name; a failed
-file's reason goes to the request's log records. The request's counters and totals
-are written by the request workflow, as absolute values: after each batch
-(`record_request_progress`), so the UI's progress moves a batch at a time, and at
-the end (`finalize_request`, with `failure_description` when the request didn't
-complete).
+file's reason goes to the request's log records. In the same transaction it moves the
+request's counters and totals by what that row changed, so the UI's progress moves a
+file at a time. The request workflow also writes them as absolute values: after each
+batch (`record_request_progress`) and at the end (`finalize_request`, with
+`failure_description` when the request didn't complete). Both use the same rule, so
+they agree, and the final write is the workflow's.
 
 **The rest are stubs for now** (`activities/stubs.py`). Each one logs what it would
 do (`STUB launch_pilots: would create Jobs [...]`) and returns fake data: the stub DID
@@ -266,6 +267,12 @@ It needs docker and all three poetry envs, so CI doesn't run it.
   (`SET files_completed = GREATEST(files_completed, :n)`): batches finish
   concurrently, so their writes can land out of order. Writes to a request that has
   finished are skipped, so a late one can't undo `finalize_request`.
+- **The one exception: `record_file_result`'s counters.** Waiting for the batch to
+  move the counters would leave the UI at 0 until a whole batch (up to 500 files)
+  finished. So it moves them by the difference between the file's
+  `transform_result` row before and after its upsert. It locks the `requests` row
+  first (`SELECT ... FOR UPDATE`), so every result for the request takes its turn and
+  reads a row no one else is changing. A retry finds its own row and moves nothing.
 - **Decisions stay in the workflow.** An activity does not read state, decide, and
   write. The workflow holds the counters and the status, decides, and passes the
   result to the activity to record. The database is the record, not the source of the

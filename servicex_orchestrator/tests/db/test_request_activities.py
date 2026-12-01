@@ -221,6 +221,103 @@ async def test_results_are_per_request(files_, seed):
     assert len(await _results(seed, second)) == 1
 
 
+async def _counters(seed, request_id):
+    row = await seed.row(
+        "SELECT files_completed, files_failed, total_events, total_bytes "
+        "FROM requests WHERE request_id = :r",
+        r=request_id,
+    )
+    return tuple(row)
+
+
+def _failure(file_id):
+    return FileResult(
+        file_id=file_id,
+        status=FILE_FAILURE,
+        error_type="FileFailed",
+        error_message="corrupt basket",
+    )
+
+
+async def test_record_moves_the_request_counters_a_file_at_a_time(files_, seed):
+    dataset_id = await seed.dataset(LOOKUP_COMPLETE)
+    ids = await seed.files(dataset_id, ["a", "b", "c"])
+    request_id = await seed.request(dataset_id, status="running")
+
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _success(ids[0]))
+    )
+    assert await _counters(seed, request_id) == (1, 0, 10_000, 1_000_000)
+
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _success(ids[1]))
+    )
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _failure(ids[2]))
+    )
+    assert await _counters(seed, request_id) == (2, 1, 20_000, 2_000_000)
+
+
+async def test_record_retry_counts_once(files_, seed):
+    dataset_id = await seed.dataset(LOOKUP_COMPLETE)
+    [file_id] = await seed.files(dataset_id, ["a"])
+    request_id = await seed.request(dataset_id, status="running")
+    record = RecordFileResultInput(request_id, _success(file_id))
+
+    for _ in range(3):
+        await run(files_.record_file_result, record)
+
+    assert await _counters(seed, request_id) == (1, 0, 10_000, 1_000_000)
+
+
+async def test_record_failure_then_success_moves_the_file_across(files_, seed):
+    dataset_id = await seed.dataset(LOOKUP_COMPLETE)
+    [file_id] = await seed.files(dataset_id, ["a"])
+    request_id = await seed.request(dataset_id, status="running")
+
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _failure(file_id))
+    )
+    assert await _counters(seed, request_id) == (0, 1, 0, 0)
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _success(file_id))
+    )
+    assert await _counters(seed, request_id) == (1, 0, 10_000, 1_000_000)
+
+
+async def test_record_agrees_with_batch_progress(files_, requests_, seed):
+    """The batch's absolute write after its files' own counts changes nothing."""
+    dataset_id = await seed.dataset(LOOKUP_COMPLETE)
+    ids = await seed.files(dataset_id, ["a", "b"])
+    request_id = await seed.request(dataset_id, status="running")
+
+    for file_id in ids:
+        await run(
+            files_.record_file_result,
+            RecordFileResultInput(request_id, _success(file_id)),
+        )
+    await run(
+        requests_.record_request_progress,
+        RequestProgressInput(request_id, 2, 0, 20_000, 2_000_000),
+    )
+
+    assert await _counters(seed, request_id) == (2, 0, 20_000, 2_000_000)
+
+
+@pytest.mark.parametrize("final", ["complete", "fatal", "canceled", "bad_dataset"])
+async def test_record_leaves_a_finished_requests_counters(files_, seed, final):
+    dataset_id = await seed.dataset(LOOKUP_COMPLETE)
+    [file_id] = await seed.files(dataset_id, ["a"])
+    request_id = await seed.request(dataset_id, status=final)
+
+    await run(
+        files_.record_file_result, RecordFileResultInput(request_id, _success(file_id))
+    )
+
+    assert len(await _results(seed, request_id)) == 1, "the file is still recorded"
+    assert await _counters(seed, request_id) == (0, 0, None, None)
+
+
 # ----- record_request_progress / finalize_request ---------------------------------
 
 
