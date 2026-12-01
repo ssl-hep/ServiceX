@@ -16,6 +16,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from servicex_orchestrator.backends.xcache import (
+    DEFAULT_CHECK_INTERVAL_SECONDS,
+    DEFAULT_LIVENESS_URL,
+    VPSConfig,
+)
+
 DEFAULT_SIDECAR_COMMAND = (
     "bash",
     "-c",
@@ -84,7 +90,10 @@ class TransformerPodConfig:
     mount_local: bool = False
     persistence_claim: Optional[str] = None
     persistence_subdir: str = ""
+    # Static xCache prefix (comma-separated host:port list), or the VPS site whose
+    # live xCaches to use instead (backends/xcache.py)
     cache_prefix: Optional[str] = None
+    cache_vps: Optional[VPSConfig] = None
     node_selector: dict = field(default_factory=dict)
     tolerations: list = field(default_factory=list)
     affinity: dict = field(default_factory=dict)
@@ -114,6 +123,7 @@ class TransformerPodConfig:
         pilot = data.get("pilot") or {}
         vector = data.get("vector")
         object_store = data.get("object_store")
+        cache_vps = data.get("cache_vps") or {}
         return cls(
             namespace=data["namespace"],
             sidecar_image=sidecar["image"],
@@ -136,6 +146,18 @@ class TransformerPodConfig:
             persistence_claim=persistence.get("existing_claim") or None,
             persistence_subdir=persistence.get("subdir") or "",
             cache_prefix=data.get("cache_prefix") or None,
+            cache_vps=(
+                VPSConfig(
+                    site=cache_vps["site"],
+                    liveness_url=cache_vps.get("liveness_url") or DEFAULT_LIVENESS_URL,
+                    check_interval_seconds=int(
+                        cache_vps.get("check_interval_seconds")
+                        or DEFAULT_CHECK_INTERVAL_SECONDS
+                    ),
+                )
+                if cache_vps.get("site")
+                else None
+            ),
             node_selector=dict(data.get("node_selector") or {}),
             tolerations=list(data.get("tolerations") or []),
             affinity=dict(data.get("affinity") or {}),

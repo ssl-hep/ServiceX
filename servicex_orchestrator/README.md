@@ -117,9 +117,13 @@ file a dead pilot held, and the pool manager replaces the pilot.
 
 The pod settings come from `TRANSFORMER_CONFIG_FILE` (`backends/pod_config.py`), which
 the chart renders from the same `transformer.*` and `logging.vector.*` values as the
-app's `TRANSFORMER_*` settings. One difference: the xCache prefix is the static
-`transformer.cachePrefix` only. The VPS liveness lookup (`transformer.cacheVPSSite`)
-isn't ported.
+app's `TRANSFORMER_*` settings. The pilots' `CACHE_PREFIX` comes from
+`backends/xcache.py`: the static `transformer.cachePrefix`, or, with
+`transformer.cacheVPSSite`, the site's live xCache servers from the VPS liveness feed
+(`transformer.cacheVPSLivenessURL`), fetched at most once per
+`transformer.cacheVPSCheckInterval` seconds when pilots are launched. Until the first
+good fetch, or when the site isn't in the feed, the last good list is kept, falling
+back to `cachePrefix`. The orchestrator needs outbound HTTPS to the feed.
 
 Vector runs as a native sidecar (an init container with `restartPolicy: Always`), so
 Kubernetes stops it once the other containers exit and the Job can complete. That

@@ -29,6 +29,7 @@ from kubernetes.config.config_exception import ConfigException
 
 from servicex_orchestrator.backends.base import pilot_job_name
 from servicex_orchestrator.backends.pod_config import TransformerPodConfig
+from servicex_orchestrator.backends.xcache import CachePrefixSource
 from servicex_orchestrator.config import transform_task_queue
 from servicex_orchestrator.models import PoolSpec
 
@@ -191,7 +192,9 @@ def _volumes(
     return volumes, mounts
 
 
-def _shared_env(spec: PoolSpec, cfg: TransformerPodConfig) -> list[client.V1EnvVar]:
+def _shared_env(
+    spec: PoolSpec, cfg: TransformerPodConfig, cache_prefix: Optional[str]
+) -> list[client.V1EnvVar]:
     """Environment of both the sidecar and the science container."""
     env = [
         _env("BASH_ENV", "/servicex/.bashrc"),
@@ -203,8 +206,8 @@ def _shared_env(spec: PoolSpec, cfg: TransformerPodConfig) -> list[client.V1EnvV
     if cfg.vector:
         # The sidecar logs to the pod's own Vector
         env += [_env("VECTOR_HOST", "127.0.0.1"), _env("VECTOR_PORT", cfg.vector.port)]
-    if cfg.cache_prefix:
-        env.append(_env("CACHE_PREFIX", cfg.cache_prefix))
+    if cache_prefix:
+        env.append(_env("CACHE_PREFIX", cache_prefix))
     if spec.result_destination == OBJECT_STORE_DEST and cfg.object_store:
         env += [
             _env("MINIO_URL", cfg.object_store.url),
@@ -299,11 +302,18 @@ def _vector_container(
 
 
 def build_pilot_job(
-    spec: PoolSpec, generation: int, index: int, cfg: TransformerPodConfig
+    spec: PoolSpec,
+    generation: int,
+    index: int,
+    cfg: TransformerPodConfig,
+    cache_prefix: Optional[str] = None,
 ) -> client.V1Job:
-    """The Job for one pilot of the request. Pure: no API calls."""
+    """The Job for one pilot of the request. Pure: no API calls.
+
+    `cache_prefix` is the pilot's CACHE_PREFIX; None for none.
+    """
     volumes, mounts = _volumes(spec, cfg)
-    shared_env = _shared_env(spec, cfg)
+    shared_env = _shared_env(spec, cfg, cache_prefix)
     resources = client.V1ResourceRequirements(
         limits={"cpu": cfg.cpu_limit, "memory": cfg.memory_limit},
         requests={"cpu": cfg.cpu_request, "memory": cfg.memory_request},
@@ -392,10 +402,14 @@ class KubernetesJobBackend:
         cfg: TransformerPodConfig,
         batch_api: Optional[client.BatchV1Api] = None,
         core_api: Optional[client.CoreV1Api] = None,
+        cache_prefix: Optional[CachePrefixSource] = None,
     ):
         self.cfg = cfg
         self.batch_api = batch_api or client.BatchV1Api()
         self.core_api = core_api or client.CoreV1Api()
+        self.cache_prefix = cache_prefix or CachePrefixSource(
+            cfg.cache_prefix, cfg.cache_vps
+        )
 
     async def count_live_pilots(self, request_id: str) -> int:
         jobs = await asyncio.to_thread(
@@ -406,8 +420,10 @@ class KubernetesJobBackend:
         return sum(1 for job in jobs.items if is_live(job))
 
     async def launch_pilots(self, spec: PoolSpec, count: int, generation: int) -> None:
+        # One lookup per launch; it may fetch the VPS liveness feed.
+        cache_prefix = await asyncio.to_thread(self.cache_prefix.prefix)
         for index in range(count):
-            job = build_pilot_job(spec, generation, index, self.cfg)
+            job = build_pilot_job(spec, generation, index, self.cfg, cache_prefix)
             try:
                 await asyncio.to_thread(
                     self.batch_api.create_namespaced_job, self.cfg.namespace, job

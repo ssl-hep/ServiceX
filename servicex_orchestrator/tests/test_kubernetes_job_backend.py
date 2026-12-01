@@ -16,6 +16,11 @@ from servicex_orchestrator.backends.pod_config import (
     DEFAULT_SIDECAR_COMMAND,
     TransformerPodConfig,
 )
+from servicex_orchestrator.backends.xcache import (
+    DEFAULT_LIVENESS_URL,
+    CachePrefixSource,
+    VPSConfig,
+)
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import PoolSpec
 
@@ -128,6 +133,37 @@ def test_minimal_config_defaults():
     assert cfg.object_store is None
     assert cfg.x509_secret is None
     assert cfg.cvmfs_volume is None
+    assert cfg.cache_prefix is None
+    assert cfg.cache_vps is None
+
+
+def test_cache_vps_config():
+    cfg = TransformerPodConfig.from_dict(
+        {
+            **FULL_CONFIG,
+            "cache_vps": {
+                "site": "MWT2",
+                "liveness_url": "https://vps.example.org/liveness",
+                "check_interval_seconds": 600,
+            },
+        },
+        ENV,
+    )
+    assert cfg.cache_vps == VPSConfig(
+        site="MWT2",
+        liveness_url="https://vps.example.org/liveness",
+        check_interval_seconds=600,
+    )
+    assert cfg.cache_prefix == "xcache.example.org:1094"  # the fallback
+
+
+def test_cache_vps_config_defaults_and_no_site():
+    cfg = TransformerPodConfig.from_dict({**FULL_CONFIG, "cache_vps": {"site": "MWT2"}})
+    assert cfg.cache_vps == VPSConfig(site="MWT2")
+    assert cfg.cache_vps.liveness_url == DEFAULT_LIVENESS_URL
+    # The chart renders a null site when transformer.cacheVPSSite isn't set
+    cfg = TransformerPodConfig.from_dict({**FULL_CONFIG, "cache_vps": {"site": None}})
+    assert cfg.cache_vps is None
 
 
 # ----- the Job --------------------------------------------------------------------
@@ -214,7 +250,8 @@ def test_sidecar_gets_the_pilot_contract():
 
 
 def test_shared_env():
-    pod = _render(build_pilot_job(_spec(), 1, 0, _config()))["spec"]["template"]["spec"]
+    job = build_pilot_job(_spec(), 1, 0, _config(), "xcache.example.org:1094")
+    pod = _render(job)["spec"]["template"]["spec"]
     containers = _containers(pod)
     for name in ("sidecar", "transformer"):
         env = _env(containers[name])
@@ -356,6 +393,7 @@ def test_is_live():
 class FakeBatch:
     def __init__(self, existing=(), jobs=()):
         self.created = []
+        self.bodies = []
         self.existing = set(existing)
         self.jobs = list(jobs)
         self.calls = []
@@ -364,6 +402,7 @@ class FakeBatch:
         if body.metadata.name in self.existing:
             raise ApiException(status=409, reason="AlreadyExists")
         self.created.append((namespace, body.metadata.name))
+        self.bodies.append(body)
 
     def list_namespaced_job(self, namespace, label_selector):
         self.calls.append(("list", namespace, label_selector))
@@ -393,6 +432,46 @@ async def test_launch_creates_one_job_per_pilot():
     assert batch.created == [
         ("servicex", f"transformer-{REQUEST_ID}-4-{i}") for i in range(3)
     ]
+
+
+def _cache_prefix_env(job: client.V1Job):
+    pod = _render(job)["spec"]["template"]["spec"]
+    return {name: _env(c).get("CACHE_PREFIX") for name, c in _containers(pod).items()}
+
+
+async def test_launch_passes_the_static_cache_prefix():
+    batch = FakeBatch()
+    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    await backend.launch_pilots(_spec(), 1, 1)
+    env = _cache_prefix_env(batch.bodies[0])
+    assert env["sidecar"] == env["transformer"] == "xcache.example.org:1094"
+
+
+async def test_launch_passes_the_vps_cache_prefix():
+    batch = FakeBatch()
+    source = CachePrefixSource(
+        "static:1094",
+        VPSConfig(site="MWT2"),
+        fetch=lambda url: {
+            "MWT2": {
+                "a": {"address": "c112.af.uchicago.edu:1094", "live": True},
+                "b": {"address": "c111.af.uchicago.edu:1094", "live": True},
+            }
+        },
+    )
+    backend = KubernetesJobBackend(_config(), batch, FakeCore(), cache_prefix=source)
+    await backend.launch_pilots(_spec(), 2, 1)
+    for body in batch.bodies:
+        assert _cache_prefix_env(body)["sidecar"] == (
+            "c111.af.uchicago.edu:1094,c112.af.uchicago.edu:1094"
+        )
+
+
+def test_backend_builds_its_cache_prefix_source_from_the_config():
+    cfg = _config(cache_vps=VPSConfig(site="MWT2"))
+    backend = KubernetesJobBackend(cfg, FakeBatch(), FakeCore())
+    assert backend.cache_prefix.static_prefix == "xcache.example.org:1094"
+    assert backend.cache_prefix.vps == VPSConfig(site="MWT2")
 
 
 async def test_relaunch_counts_existing_jobs_as_launched():

@@ -603,7 +603,8 @@ transformer:
   # Do not put root:// in these values.
   cachePrefix: null
   # Alternatively, provide the virtual placement service site name to look up
-  # xCache servers from. Not yet supported by the orchestrator: these are ignored.
+  # xCache servers from. Takes priority over cachePrefix, which is used until
+  # the first successful lookup and whenever the site isn't in the VPS data.
   cacheVPSSite: null
   cacheVPSCheckInterval: 1800
   cacheVPSLivenessURL: https://vps.cern.ch/liveness

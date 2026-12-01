@@ -29,6 +29,10 @@ object-store credentials are not here: the orchestrator gets them as env.
     "existing_claim" $t.persistence.existingClaim
     "subdir" $t.persistence.subdir)
   "cache_prefix" $t.cachePrefix
+  "cache_vps" (dict
+    "site" $t.cacheVPSSite
+    "liveness_url" $t.cacheVPSLivenessURL
+    "check_interval_seconds" $t.cacheVPSCheckInterval)
   "node_selector" $t.nodeSelector
   "tolerations" $t.tolerations
   "affinity" $t.affinity
