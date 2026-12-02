@@ -1,4 +1,4 @@
-from flask import redirect, url_for, current_app, session
+from flask import redirect, request, url_for, current_app, session
 
 from servicex_app.decorators import oauth_required
 from .utils import load_oauth_client
@@ -26,7 +26,8 @@ def sign_out():
 
     session.clear()
 
-    redirect_uri = url_for("home", _external=True)
+    scheme = "http" if "localhost" in request.base_url else "https"
+    redirect_uri = url_for("home", _external=True, _scheme=scheme)
     if "end_session_endpoint" in oauth.oauth.server_metadata:
         ga_logout_url = "".join(
             [
