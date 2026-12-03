@@ -69,7 +69,9 @@ def get_retryer(
     logger: logging.Logger | None = None,
 ):
 
-    _logger: logging.Logger = logger if logger is not None else logging.getLogger(__name__)
+    _logger: logging.Logger = (
+        logger if logger is not None else logging.getLogger(__name__)
+    )
     retryer = Retrying(
         stop=stop_after_attempt(max_attempts),
         wait=wait_exponential_jitter(
