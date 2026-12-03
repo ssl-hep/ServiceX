@@ -27,7 +27,14 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from functools import wraps
 
-from tenacity import retry, stop_after_attempt, wait_exponential_jitter
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential_jitter,
+    Retrying,
+    before_sleep_log,
+)
+import logging
 
 # This is the default timeout settings for requests. It represents the time to make a
 # connection and then the time to wait for a response.
@@ -50,3 +57,25 @@ def servicex_retry(max_attempts=3, wait_min=0.1, wait_max=30):
         return wrapper
 
     return decorator
+
+
+# Alternative if we do not want to decorate a function
+def get_retryer(
+    max_attempts: int = 3,
+    wait_min: float = 0.1,
+    wait_max: float = 30,
+    multiplier: int = 2,
+    reraise: bool = True,
+    logger: logging.Logger | None = None,
+):
+
+    _logger: logging.Logger = logger if logger is not None else logging.getLogger(__name__)
+    retryer = Retrying(
+        stop=stop_after_attempt(max_attempts),
+        wait=wait_exponential_jitter(
+            initial=wait_min, max=wait_max, exp_base=multiplier
+        ),
+        reraise=reraise,
+        before_sleep=before_sleep_log(_logger, logging.WARNING),
+    )
+    return retryer
