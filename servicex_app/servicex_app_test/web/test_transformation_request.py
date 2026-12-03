@@ -75,6 +75,21 @@ class TestTransformationRequest(WebTestBase):
         resp: Response = client.get(url_for(self.endpoint, id_=1))
         assert resp.status_code == 404
 
+    def test_kibana_link_shown_when_logs_url_set(
+        self, client, mock_tr: TransformRequest
+    ):
+        resp: Response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert resp.status_code == 200
+        assert b"See Logs" in resp.data
+        assert b"kibana.example.com" in resp.data
+
+    def test_renders_without_logs_url(self, client, mock_tr: TransformRequest):
+        # logging.logstash.enabled=false in the chart leaves LOGS_URL unset
+        client.application.config.pop("LOGS_URL")
+        resp: Response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert resp.status_code == 200
+        assert b"See Logs" not in resp.data
+
     def test_logs_for_request(
         self, client, mock_tr: TransformRequest, captured_templates
     ):
