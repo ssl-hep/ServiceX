@@ -83,7 +83,7 @@ def build_activities(
         ping,
         *db_activities,
         *build_stubs(settings).all(),
-        *PoolActivities(backend).all(),
+        *PoolActivities(backend, settings.max_total_workers).all(),
     ]
 
 

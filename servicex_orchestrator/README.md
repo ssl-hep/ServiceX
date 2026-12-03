@@ -11,7 +11,8 @@ It polls the `servicex-orchestrator` task queue and hosts:
 | `TransformRequestWorkflow` | `transform-<request_id>` | One per request: dataset cache check, joins the lookup, dispatches files by cursor in batches, finalizes and cleans up |
 | `DatasetLookupWorkflow` | `dataset-<dataset_id>` | One DID-finder lookup shared by every request for the dataset row; forwards progress to its subscribers |
 | `FileBatchWorkflow` | `transform-<request_id>-batch-<n>` | Transforms one batch of files and records each result |
-| `PoolManagerWorkflow` | `pool-<request_id>` | Tops up transformer pilots to `min(backlog, max_workers)` |
+| `PoolManagerWorkflow` | `pool-<request_id>` | Tops up transformer pilots to `min(backlog, max_workers)`, within what the worker budget grants it |
+| `WorkerBudgetWorkflow` | `worker-budget` | One per namespace, only with `MAX_TOTAL_WORKERS` set: hands out that many pilots to the request pools, oldest request first |
 | `PingWorkflow` | any | Smoke test: returns `pong from <pod>: <message>` |
 
 The ServiceX app starts `TransformRequestWorkflow` on submit. It sends a plain JSON object whose keys must match
@@ -87,6 +88,7 @@ either, a lookup times out after 15 minutes waiting to be picked up.
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | `5`, `5` | Connection pool per replica |
 | `WORKER_BACKEND` | `stub` | What runs transformer pilots: `stub` or `kubernetes`. The chart sets it from `orchestrator.workerBackend` |
 | `TRANSFORMER_CONFIG_FILE` | unset | The pilot pod settings (JSON). Required with `WORKER_BACKEND=kubernetes`; the chart mounts its `<release>-orchestrator-transformer` ConfigMap there |
+| `MAX_TOTAL_WORKERS` | `0` | Most pilots across all requests (see [Cluster-wide worker cap](#cluster-wide-worker-cap)). `0` for none. The chart sets it from `transformer.maxTotalWorkers` |
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | unset | Object-store credentials, passed on to the pilots |
 
 On startup the worker first checks the database and exits with a clear error if it can't connect, or if the schema or the role's grants
@@ -157,6 +159,31 @@ exits 0 once idle for `WORKER_IDLE_TIMEOUT_SECONDS`; see the
 [sidecar README](../transformer_sidecar/README.md#the-temporal-pilot). Its
 `temporal_models.py` mirrors `TransformFileInput` and `FileResult` from `models.py`:
 change both together.
+
+### Cluster-wide worker cap
+
+`transformer.maxWorkers` limits the pilots of one request. Set
+`transformer.maxTotalWorkers` (`MAX_TOTAL_WORKERS`) to also limit the pilots of all
+requests together. `WorkerBudgetWorkflow` (`worker-budget`) shares that cap between
+the requests' pools:
+
+- On every reconcile a pool reports its demand (`min(backlog, maxWorkers)`) and its
+  live pilots through the `reserve_workers` activity, an update-with-start on the
+  budget, so the first report creates it. The budget answers with how many pilots the
+  pool may have, and the pool launches up to that.
+- The budget never watches pilots. A pilot that exits shows up as a smaller `live` in
+  its pool's next report. A pool that ends deletes its pilots, then sends `release`.
+  A pool that stops reporting for three reconciles loses its lease.
+- Slots go to requests in the order they arrived: a newer request gets only what the
+  older ones don't want. There is no fair share yet, so a large request can hold the
+  whole cap until its backlog shrinks. A pool counts against the cap for
+  `max(live, granted)`, so the cap is never overshot. No pilot is killed to make room.
+  When slots free up for a pool waiting on them, the budget signals it `wake`, so it
+  launches at once and not on its next timer.
+- A request that gets no slot waits in its queue, which is allowed (`transform_file`
+  has no schedule-to-start timeout). But `TRANSFORM_SCHEDULE_TO_CLOSE` (24 h) counts
+  the wait. The budget logs a warning for any request that has waited an hour, so
+  size the cap so that doesn't happen.
 
 ## Logs
 

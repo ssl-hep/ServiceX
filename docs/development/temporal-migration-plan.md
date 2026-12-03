@@ -10,7 +10,7 @@ Temporal is the only orchestration path. The sections below are the original des
 | Temporal hosting | Self-hosted, deployed through the ServiceX Helm chart |
 | Completion reporting | Workers report only through Temporal (the activity's return value). Workers make no HTTP calls to the app |
 | Pool scope | One worker pool per transform request |
-| Max workers | A cap set in the cluster's Helm values. The user's `workers` argument is no longer used to size the pool |
+| Max workers | Caps set in the cluster's Helm values: per request (`transformer.maxWorkers`) and, optionally, across all requests (`transformer.maxTotalWorkers`, handed out oldest request first by `WorkerBudgetWorkflow`). The user's `workers` argument is no longer used to size the pool |
 | Worker lifecycle | Workers run as Kubernetes Jobs: pilots that exit when idle, not a Deployment |
 | Output object names | Change them as needed. Names are derived from the input file's identity, not the replica |
 
@@ -214,8 +214,11 @@ if live < desired:
 
 - `outstanding` arrives from the parent through a `backlog(n)` signal whenever a batch
   starts or ends. It replaces the CPU HPA, which was always a poor proxy for queue depth.
-- `TRANSFORMER_MAX_WORKERS` is a Helm value (`transformer.maxWorkers`) and the only limit
-  on pool size. The `workers` field on submit is still accepted but ignored; log a
+- `TRANSFORMER_MAX_WORKERS` is a Helm value (`transformer.maxWorkers`) and limits each
+  pool. An optional cluster-wide cap (`transformer.maxTotalWorkers`) is shared by every
+  pool through a singleton `WorkerBudgetWorkflow`: each reconcile reports the pool's
+  demand and live pilots and gets back an allowance (oldest request first), and the
+  pool launches only up to that. See "Cluster-wide worker cap" in the orchestrator README. The `workers` field on submit is still accepted but ignored; log a
   deprecation warning.
 - `launch_pilots` is idempotent. Each Job is named
   `transformer-<request_id>-<generation>-<i>`, where `generation` is a counter the
@@ -237,11 +240,160 @@ if live < desired:
   interface:
   - `KubernetesJobBackend`: now.
   - `HTCondorBackend` (later): `condor_submit` / `condor_q` / `condor_rm` of pilots that
-    run the same worker image under Apptainer. The workflow doesn't change.
+    run the same worker image under Apptainer. The workflow doesn't change. Design
+    sketch in §4.5.
 - When cancelled (the request is done or the user cancelled), `delete_pool` deletes all
   of the request's Jobs (propagation `Background`). Pods get SIGTERM and exit within their
   grace period. After a cancel, any file still in flight belongs to a request that is
   already over.
+
+### 4.5 `HTCondorBackend` (design sketch)
+
+> Status: not started. This section is the design; nothing below is implemented yet.
+
+The pool manager only uses the four methods of `WorkerBackend`
+(`backends/base.py`), and pilots already talk to nothing but Temporal and the object
+store (§5.2). So HTCondor needs a new backend, a wrapper script that does what the pod
+does, and a way for each pilot to get its code, credentials and network access. The
+science images are published for Apptainer, for example on `unpacked.cern.ch`.
+
+#### Generated code without the ConfigMap
+
+The code generator already returns a zip. Today `code_gen_adapter.py` unpacks it into
+the `<request_id>-generated-source` ConfigMap.
+
+- At submit, the app uploads the zip as it is to an internal bucket, for example
+  `servicex-generated/<request_id>.zip`. Not the request's own bucket, where it would
+  appear in the user's results.
+- `PoolSpec.generated_code_cm` becomes `generated_code_object`. The pilot gets it as
+  `GENERATED_CODE_OBJECT`.
+- At start-up, before it waits for the capabilities file, the pilot downloads the zip
+  and unpacks it into `$SHARED_DIR/generated`. It already holds object-store
+  credentials. The science command waits for that directory, as it waits for
+  `proxy-exporter.sh` today.
+- `cleanup_request` deletes the zip.
+- Do this for `KubernetesJobBackend` as well, so both backends share one path (§12 Q5b).
+  A site using the volume destination with no object store would then have nowhere to
+  keep the code: either require an object store, or keep the ConfigMap as a
+  Kubernetes-only fallback.
+
+#### The job: a wrapper script in place of the pod
+
+A pilot is two containers, so it can't use HTCondor's container universe. It's a
+vanilla-universe job whose executable, `condor_pilot.sh`, plays the part of the pod:
+
+```bash
+apptainer exec --bind $SCRATCH:/servicex/output,/cvmfs $SIDECAR_SIF \
+    python /servicex/transformer_sidecar/pilot.py &
+apptainer exec --bind $SCRATCH:/servicex/output,$SCRATCH/generated:/generated,\
+$SCRATCH/x509up:/etc/grid-security-ro/x509up,/cvmfs \
+    /cvmfs/unpacked.cern.ch/registry.hub.docker.com/$IMAGE bash --login -c "$SCIENCE_CMD" &
+# wait for either; stop the other; exit with the sidecar's status.
+# Forward SIGTERM (condor_rm) to the sidecar so it can finish its file.
+```
+
+- The image the code generator names is mapped to an Apptainer path by a template in the
+  backend's config (`/cvmfs/unpacked.cern.ch/registry.hub.docker.com/{image}`). The
+  sidecar image is published the same way.
+- **Port 8081.** The sidecar listens on `localhost:8081` (`science_container_command.py`)
+  and `watch.sh` connects to it. Apptainer shares the host's network, so two pilots on
+  one worker node would collide. Switch both ends to a Unix socket in the shared
+  directory (`nc -U`). That works unchanged in a pod.
+- `_shared_env`, `_pilot_env` and `_science_command` move from `kubernetes_job.py` into
+  a `pilot_contract.py` that returns plain dicts and strings, so both backends build the
+  same pilot contract. The wrapper sets `POD_NAME` and `HOST_NAME` from
+  `$_CONDOR_JOB_AD` and `hostname`.
+- Site risk: a site that already runs every payload inside Apptainer needs nested
+  Apptainer for this to work.
+
+#### The backend
+
+`HTCondorBackend` uses the `htcondor2` bindings through `asyncio.to_thread`, as the
+Kubernetes backend does with its client. The orchestrator submits to a remote schedd,
+authenticated with an IDTOKEN mounted from a Secret.
+
+| Method | Implementation |
+|---|---|
+| `launch_pilots` | One `schedd.submit(sub, count=n, spool=True)` per generation (a single cluster), then `schedd.spool(result)`. Jobs carry `+ServiceXRequestId`, `+ServiceXGeneration`, and the pilot name `transformer-<id>-<gen>-$(ProcId)`. Idempotency: first look in the queue and history (`match=1`) for a job of this request and generation, and if there is one, return. Submitting a cluster is one schedd transaction, so a retry finds all of the generation or none of it |
+| `count_live_pilots` | Jobs with `ServiceXRequestId == "<id>"` and `JobStatus` Idle, Running, Transferring Output or Suspended (1, 2, 6, 7). Idle counts as live, like a Pending pod |
+| `delete_pool` | `schedd.act(JobAction.Remove, constraint)`. The job gets SIGTERM; `kill_sig_timeout` plays the part of the grace period |
+| `cleanup_request` | `delete_pool`, then delete the generated-code zip |
+
+The submit description stands in for the Job spec:
+- `max_retries = 0`, as `backoffLimit: 0`: Temporal retries the file.
+- `periodic_remove = JobStatus == 5 || (time() - EnteredCurrentStatus) > <deadline>`, so
+  a held job doesn't stay "live" forever and the deadline backs up Temporal's timeouts.
+- `request_cpus`, `request_memory`, `request_disk`, `accounting_group`.
+- `requirements` on CVMFS and Apptainer. The attribute names vary by site.
+
+Its settings are an `HTCondorPilotConfig` JSON next to `TransformerPodConfig`, selected
+by `WORKER_BACKEND=htcondor`: collector and schedd, token path, image template, sidecar
+image, requirements and resources, the external Temporal address and TLS files, the
+proxy path, idle timeout and maximum lifetime. The xCache settings (static prefix or
+VPS site) are per backend, since the HTCondor site has its own caches.
+
+#### Network: expose Temporal, not the orchestrator
+
+The orchestrator needs no ingress: it only makes outbound calls, polling Temporal and
+submitting to the schedd. Off-cluster pilots need to reach:
+
+- **The Temporal frontend (gRPC).** Turning on mTLS in Temporal itself would make every
+  in-cluster client (app, DID finders, orchestrator) need certificates. Put an
+  mTLS-terminating gRPC proxy in front instead, and keep the ClusterIP service plaintext
+  for in-cluster use. ingress-nginx can do it (`backend-protocol: GRPC`,
+  `auth-tls-verify-client: "on"`, `proxy-read-timeout` above the ~70 s long poll), or
+  Envoy.
+- **Limit what the pilot certificate can do.** Temporal's default authorizer lets any
+  client do anything in the namespace: start workflows, read history. The proxy should
+  allow only the RPCs a worker makes (`PollActivityTaskQueue`, `RespondActivityTask*`,
+  `RecordActivityTaskHeartbeat`, `DescribeNamespace`, `GetSystemInfo`; confirm the list
+  against a real pilot's calls) and only from the site's address ranges.
+- The pilot's `connect()` takes TLS settings: `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`
+  and `TEMPORAL_TLS_CA`, as file paths.
+- **The object store.** Usually already exposed for users to download results.
+- **The Vector aggregator,** only if the job runs its own Vector (below).
+
+#### X509 proxy
+
+- The orchestrator mounts the `x509-proxy` Secret, read-only. Each launch spools that
+  file with `x509userproxy`. The wrapper binds it at `/etc/grid-security-ro/x509up`, so
+  `proxy-exporter.sh` works unchanged.
+- **Lifetime.** `x509_updater.py` asks for the VOMS default of 12 h and the CronJob renews
+  it every 6 h, so a spooled proxy has 6 to 12 h left. A pilot's backstop lifetime is
+  24 h.
+- **Plan: don't refresh it.** At launch, read the proxy's remaining lifetime and pass the
+  pilot `WORKER_MAX_LIFETIME` = remaining − 1 h (the optional limit from §4.4). The pilot
+  stops polling, finishes the file it holds and exits; the pool manager launches a
+  replacement with a fresh proxy. Raising the proxy lifetime (`--valid 96:00`, the
+  ATLAS VOMS maximum) gives more room.
+- The alternative, pushing a renewed proxy into running jobs, depends on what the
+  bindings in use support, and has more moving parts.
+- CA certificates: bind `/cvmfs/grid.cern.ch/etc/grid-security/certificates` and set
+  `X509_CERT_DIR`.
+
+#### Other credentials and logs
+
+- **No credentials in the job's environment:** `condor_q -l` shows it to every user of
+  the schedd. The MinIO credentials and the Temporal client key are spooled as sandbox
+  files, like the proxy.
+- Better than the static MinIO credentials: per-request MinIO STS credentials limited to
+  the request's bucket. Best, but a bigger change: a presigned PUT URL in each
+  `TransformFileInput`, so pilots hold no object-store credentials at all.
+- **Logs.** There's no per-pod Vector, and without it the science log chunks
+  (`science.*.log`) pile up in scratch. Either run Vector as a third Apptainer process
+  pointed at an exposed aggregator, or add a setting to stop writing chunks and rely on
+  the job's stdout plus the log tail failed files already return in their `FileResult`.
+
+#### Order of work
+
+1. Generated code through the object store, for both backends.
+2. Unix socket in place of port 8081.
+3. Pilot TLS settings and `WORKER_MAX_LIFETIME`.
+4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at
+   the external address.
+5. `HTCondorBackend` and `condor_pilot.sh`.
+
+Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.
 
 ## 5. Activities
 
@@ -411,7 +563,7 @@ replicas.
    same requests.
 5. **Remove Celery/RabbitMQ.** Delete the code paths, subchart, HPA and kombu deps; update
    the docs. *Done.*
-6. **(Future) HTCondor backend.**
+6. **(Future) HTCondor backend.** See §4.5 for the design and the order of work.
 
 ## 11. Testing
 
@@ -433,10 +585,11 @@ replicas.
 Resolved: hosting, completion reporting, pool scope, max workers, pod lifecycle and
 output naming (see *Decisions so far* at the top).
 
-1. **Max-workers cap scope.** Is `transformer.maxWorkers` a cap *per request* (each pool
-   gets up to N pilots) or a *cluster-wide total* shared by every running request? This
-   plan assumes per request. A cluster-wide total needs one coordinator, for example a
-   singleton `WorkerBudgetWorkflow` that pool managers ask for slots, and a fairness rule.
+1. **Max-workers cap scope.** *Resolved:* both. `transformer.maxWorkers` caps each
+   request, and the optional `transformer.maxTotalWorkers` caps all requests together.
+   A singleton `WorkerBudgetWorkflow` hands out slots oldest request first. A fair
+   share between requests is left for later: it needs pilots to retire on their own
+   (e.g. `WORKER_MAX_FILES`), since a busy request's pilots never go idle.
 2. **Temporal's Postgres.** Should Temporal's databases (`temporal` and
    `temporal_visibility`) live on the existing ServiceX Postgres instance, or get their own
    instance? Today's chart runs Postgres without persistence by default. Temporal must keep
@@ -449,7 +602,10 @@ output naming (see *Decisions so far* at the top).
 5. **HTCondor preconditions.** Off-cluster pilots need (a) the Temporal frontend exposed
    with mTLS, (b) the generated code delivered without a ConfigMap (object store or in the
    activity input), (c) the x509 proxy and object-store credentials. Should we do (b) now
-   so the K8s Job path already matches?
+   so the K8s Job path already matches? §4.5 proposes an answer to each: (a) an
+   mTLS-terminating gRPC proxy that allows only worker RPCs, (b) the zip in the object
+   store for both backends, (c) spooled sandbox files, with pilot lifetime capped by
+   the proxy's.
 6. **Retry budget and fail-fast.** Max attempts per file (I suggest 5)? Fail-fast
    thresholds (the first N files all hit code errors, or failure ratio > X%)?
 7. **`file_key` for each finder.** Rucio `scope:name` is clear. What is the stable

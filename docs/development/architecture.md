@@ -202,7 +202,9 @@ transform request. On submit the app validates the request, generates the code, 
 the request row and starts a `TransformRequestWorkflow`. That workflow runs the dataset
 lookup (shared by every request for the same dataset), dispatches the files in
 `FileBatchWorkflow`s, and runs a `PoolManagerWorkflow` that keeps up to
-`transformer.maxWorkers` transformer pilots running for the request. Cancel and cancel-all
+`transformer.maxWorkers` transformer pilots running for the request. With
+`transformer.maxTotalWorkers` set, a singleton `WorkerBudgetWorkflow` also caps the
+pilots of all running requests together, giving slots to the oldest requests first. Cancel and cancel-all
 cancel the workflow. The orchestrator writes request and dataset status straight to the
 ServiceX Postgres. See `docs/development/temporal-migration-plan.md` and the orchestrator
 README.

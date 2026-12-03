@@ -345,6 +345,11 @@ Each request runs at most `transformer.maxWorkers` transformer pilots at once (d
 The orchestrator's pool manager starts pilots while files are waiting, and each pilot exits
 after it has been idle for `orchestrator.pilot.idleTimeoutSeconds`.
 
+To limit the pilots of all requests together, set `transformer.maxTotalWorkers`. Slots
+go to requests in the order they arrived, and no pilot is stopped mid-file, so a new
+request gets slots only once older requests need fewer. Requests that get no slot wait
+in line, so size the cap for your usual load.
+
 Temporal keeps its state in the ServiceX Postgres by default, so give Postgres persistence
 and enough resources for production.
 

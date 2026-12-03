@@ -236,6 +236,66 @@ class LaunchPilotsInput:
 
 
 @dataclass
+class ReserveWorkersInput:
+    """A pool's report to the worker budget, sent on every reconcile."""
+
+    request_id: str
+    # Where the budget signals `wake` when slots free up for this pool
+    pool_workflow_id: str
+    # Pilots the pool wants: min(outstanding, max_workers)
+    demand: int
+    # Pilots of the request that haven't finished, pending ones included
+    live: int
+    # How often the pool reports when nothing changes
+    reconcile_seconds: float
+    # Drop the pool if it hasn't reported for this long
+    lease_seconds: float
+    # The cluster-wide cap. Filled in by the reserve_workers activity from its settings.
+    cap: int = 0
+
+
+@dataclass
+class PoolLease:
+    """What WorkerBudgetWorkflow knows about one pool. `last_seen` is on the budget's
+    lease clock; the other times are epoch seconds."""
+
+    request_id: str
+    pool_workflow_id: str
+    demand: int
+    live: int
+    # The last allowance returned to the pool. It may launch up to this many.
+    granted: int
+    first_seen: float
+    last_seen: float
+    lease_seconds: float
+    # Since when the pool has wanted pilots but been granted none
+    starved_since: Optional[float] = None
+    starved_warned: bool = False
+    # Signaled `wake` and hasn't reported since
+    woken: bool = False
+
+
+@dataclass
+class WorkerBudgetState:
+    """Carried across WorkerBudgetWorkflow continue-as-new."""
+
+    cap: int = 0
+    # Oldest pool first: older requests get slots first
+    leases: list[PoolLease] = field(default_factory=list)
+    # Pool workflow ids still to be signaled `wake`
+    pending_wakes: list[str] = field(default_factory=list)
+    # When any pool last reported, in epoch seconds
+    last_report: float = 0.0
+    # The lease clock: real time, except that an outage advances it by one reconcile
+    lease_clock: float = 0.0
+
+
+@dataclass
+class WorkerBudgetInput:
+    state: WorkerBudgetState = field(default_factory=WorkerBudgetState)
+
+
+@dataclass
 class TransformRequestState:
     """Carried across TransformRequestWorkflow continue-as-new."""
 

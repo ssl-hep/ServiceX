@@ -8,8 +8,13 @@ with workflow.unsafe.imports_passed_through():
         LaunchPilotsInput,
         PoolInput,
         PoolState,
+        ReserveWorkersInput,
     )
     from servicex_orchestrator.workflows.common import orchestrator_activity
+
+
+# The worker budget drops a pool that hasn't reported for this many reconciles
+LEASE_RECONCILES = 3
 
 
 @workflow.defn
@@ -18,7 +23,10 @@ class PoolManagerWorkflow:
 
     Id `pool-<request_id>`. It only ever adds pilots; pilots exit on their own once
     the queue goes idle, so no pod is killed mid-file. The parent reports the backlog
-    with `backlog(n, seq)`. When canceled it deletes every pilot of the request.
+    with `backlog(n, seq)`. Each reconcile also asks WorkerBudgetWorkflow how many
+    pilots it may have under the cluster-wide cap; the budget signals `wake` when
+    slots free up for it. When canceled it deletes every pilot of the request and
+    gives its slots back to the budget.
     """
 
     @workflow.init
@@ -35,6 +43,11 @@ class PoolManagerWorkflow:
             return
         self._backlog_seq = seq
         self._outstanding = outstanding
+        self._changed = True
+
+    @workflow.signal
+    def wake(self) -> None:
+        """The worker budget has slots for us: reconcile now, not on the timer."""
         self._changed = True
 
     @workflow.query
@@ -61,6 +74,8 @@ class PoolManagerWorkflow:
         except asyncio.CancelledError:
             workflow.logger.info("Pool for %s canceled, deleting pilots", request_id)
             await orchestrator_activity("delete_pool", input.spec)
+            # Only once the pilots are gone, so the slots aren't counted twice
+            await orchestrator_activity("release_workers", request_id)
             raise
 
         await workflow.wait_condition(workflow.all_handlers_finished)
@@ -79,7 +94,20 @@ class PoolManagerWorkflow:
         live: int = await orchestrator_activity(
             "count_live_pilots", input.spec.request_id, result_type=int
         )
-        desired = min(self._outstanding, input.max_workers)
+        demand = min(self._outstanding, input.max_workers)
+        granted: int = await orchestrator_activity(
+            "reserve_workers",
+            ReserveWorkersInput(
+                request_id=input.spec.request_id,
+                pool_workflow_id=workflow.info().workflow_id,
+                demand=demand,
+                live=live,
+                reconcile_seconds=input.reconcile_seconds,
+                lease_seconds=LEASE_RECONCILES * input.reconcile_seconds,
+            ),
+            result_type=int,
+        )
+        desired = min(demand, granted)
         if live < desired:
             # A new generation per launch keeps Job names unique, and lets a retried
             # launch_pilots hit AlreadyExists instead of creating extra pilots.

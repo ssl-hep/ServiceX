@@ -21,6 +21,10 @@ def transform_task_queue(request_id: str) -> str:
     return f"transform-{request_id}"
 
 
+# The singleton that shares MAX_TOTAL_WORKERS between the request pools
+WORKER_BUDGET_WORKFLOW_ID = "worker-budget"
+
+
 def _split_list(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
 
@@ -55,6 +59,9 @@ class Settings:
     # settings read from `transformer_config_file`.
     worker_backend: str = STUB_BACKEND
     transformer_config_file: Optional[str] = None
+    # Most transformer pilots running at once across every request, handed out in
+    # request order by WorkerBudgetWorkflow. 0 for no cluster-wide cap.
+    max_total_workers: int = 0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
@@ -76,4 +83,5 @@ class Settings:
             db_max_overflow=int(env.get("DB_MAX_OVERFLOW", "5")),
             worker_backend=env.get("WORKER_BACKEND", STUB_BACKEND).strip().lower(),
             transformer_config_file=env.get("TRANSFORMER_CONFIG_FILE") or None,
+            max_total_workers=int(env.get("MAX_TOTAL_WORKERS") or 0),
         )

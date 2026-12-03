@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Every transform request runs as a Temporal workflow on the ServiceX orchestrator, and every
   DID finder runs as a Temporal worker. Transformers are Kubernetes Job pilots launched by the
-  orchestrator, capped per request by the new `transformer.maxWorkers` Helm value.
+  orchestrator, capped per request by the new `transformer.maxWorkers` Helm value and,
+  optionally, across all requests by `transformer.maxTotalWorkers`, which the orchestrator
+  hands out oldest request first.
 - The transformation page's worker count now counts a request's running transformer pilots.
 - The `kubernetes-cleanup` task now only deletes stale generated-code ConfigMaps.
 

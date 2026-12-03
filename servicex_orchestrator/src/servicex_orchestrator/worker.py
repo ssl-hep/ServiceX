@@ -201,6 +201,11 @@ async def _run(settings: Settings, engine: AsyncEngine) -> None:
         settings.temporal_namespace,
         settings.temporal_address,
     )
+    if settings.max_total_workers > 0:
+        logger.info(
+            "At most %d transformer pilots across all requests",
+            settings.max_total_workers,
+        )
     if settings.stub_did_finder_schemes:
         logger.warning(
             "Serving STUB dataset lookups for DID schemes %s",

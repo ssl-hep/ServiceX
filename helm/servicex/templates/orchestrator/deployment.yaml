@@ -75,6 +75,9 @@ spec:
             value: {{ .Values.orchestrator.workerBackend | quote }}
           - name: TRANSFORMER_CONFIG_FILE
             value: /etc/servicex-orchestrator/transformer.json
+          # Cap on pilots across all requests, shared by the worker budget
+          - name: MAX_TOTAL_WORKERS
+            value: {{ .Values.transformer.maxTotalWorkers | default 0 | quote }}
           {{- if .Values.objectStore.enabled }}
           # Passed on to the pilots, which write their output to the object store
           {{- if .Values.secrets }}
