@@ -136,7 +136,8 @@ result destination/format, the user's `workers` hint.
 6. **Finish.** Once the lookup is `complete` and every batch child has returned, an
    activity `finalize_request` sets the status to `complete` (or `fatal` / `bad_dataset`),
    then the workflow cancels the pool manager, which scales to zero, and runs the
-   `cleanup_request` activity (ConfigMap, any leftover transformer Jobs, temp secrets).
+   `cleanup_request` activity (the generated-code directory, any leftover transformer
+   Jobs, temp secrets).
 7. **History hygiene.** After every K batch children, or when
    `workflow.info().is_continue_as_new_suggested()` says so, `continue_as_new` with
    `{cursor, counters, lookup_done, pool_handle}`.
@@ -230,8 +231,9 @@ if live < desired:
 - Job settings: `backoffLimit: 0` (Temporal retries the file, so Kubernetes must not
   restart the pod), `restartPolicy: Never`, `ttlSecondsAfterFinished: 300`, and
   `activeDeadlineSeconds` as a backstop. The pod template (science container, sidecar,
-  Vector, volumes, x509 secret, generated-code ConfigMap) is what
+  Vector, volumes, x509 secret, generated code) is what
   `TransformerManager.create_job_object` builds today, moved from a Deployment to a Job.
+  The generated code moves from a ConfigMap to the shared volume (§4.5).
 - If a pilot crashes (OOM, eviction), its in-flight file times out on heartbeat and is
   retried on another pilot. The next reconcile replaces the pilot if work remains.
 - A pilot can also exit after `WORKER_MAX_FILES` or `WORKER_MAX_LIFETIME` (optional),
@@ -257,25 +259,55 @@ store (§5.2). So HTCondor needs a new backend, a wrapper script that does what 
 does, and a way for each pilot to get its code, credentials and network access. The
 science images are published for Apptainer, for example on `unpacked.cern.ch`.
 
-#### Generated code without the ConfigMap
+#### Generated code on a shared volume
 
-The code generator already returns a zip. Today `code_gen_adapter.py` unpacks it into
-the `<request_id>-generated-source` ConfigMap.
+The code generator already builds a zip. Today it returns the zip to the app, and
+`code_gen_adapter.py` unpacks it into the `<request_id>-generated-source` ConfigMap.
+Instead, the code generators write the code to a shared volume. Kubernetes pilots
+mount it, and HTCondor pilots get the zip through HTCondor's own file transfer. The
+pilots never fetch code from the object store, so this keeps working on an HTCondor
+pool that can't reach the object store at all (for example, one that only gets output
+back through HTCondor's transfer). It also drops the 1 MiB ConfigMap size limit.
 
-- At submit, the app uploads the zip as it is to an internal bucket, for example
-  `servicex-generated/<request_id>.zip`. Not the request's own bucket, where it would
-  appear in the user's results.
-- `PoolSpec.generated_code_cm` becomes `generated_code_object`. The pilot gets it as
-  `GENERATED_CODE_OBJECT`.
-- At start-up, before it waits for the capabilities file, the pilot downloads the zip
-  and unpacks it into `$SHARED_DIR/generated`. It already holds object-store
-  credentials. The science command waits for that directory, as it waits for
-  `proxy-exporter.sh` today.
-- `cleanup_request` deletes the zip.
-- Do this for `KubernetesJobBackend` as well, so both backends share one path (§12 Q5b).
-  A site using the volume destination with no object store would then have nowhere to
-  keep the code: either require an object store, or keep the ConfigMap as a
-  Kubernetes-only fallback.
+- **The volume.** The chart creates one `ReadWriteMany` PVC, `servicex-generated-code`
+  (storage class set in the values). It is mounted read-write by every code generator
+  and by the orchestrator, and read-only by the Kubernetes pilots. A PVC is namespaced,
+  so the transformer namespace must be the release namespace, or a site binds a second
+  PVC to the same backing store (an NFS PV, say). On a one-node dev cluster (kind,
+  OrbStack) a `ReadWriteOnce` volume is enough.
+- **Layout.** One directory per request:
+  ```
+  <root>/<request_id>/
+      generated/        # the unpacked zip: what the ConfigMap held
+      generated.zip     # the zip as the generator built it, for HTCondor
+  ```
+- **The code generators write it.** The app adds `request_id` to the body of
+  `POST /servicex/generated-code`. `servicex_code_gen_lib` writes both forms into
+  `<root>/<request_id>.tmp-<uuid>/` and renames that to `<root>/<request_id>/`, so a
+  reader never sees half a tree. If the directory already exists (the app's
+  `servicex_retry` re-posted), it is replaced. The response keeps the image, language
+  and command parts and drops the zip part. This needs a release of the external
+  `servicex_code_gen_lib`; the five generators only pin it and mount the volume.
+- **The app** no longer creates a ConfigMap. Codegen is still synchronous in submit
+  (§12 Q4), so the directory exists before the workflow starts and before any pilot
+  launches.
+- **`PoolSpec.generated_code_cm` becomes `generated_code_dir`** (`<request_id>`,
+  relative to the volume root). Each backend turns it into something its pilots can use:
+  - `KubernetesJobBackend` mounts the PVC read-only with `subPath: <request_id>/generated`
+    at `/generated`, in place of the ConfigMap volume. The science command and
+    `transformer_capabilities.json` are unchanged.
+  - `HTCondorBackend` sets `transfer_input_files = <root>/<request_id>/generated.zip`
+    on the submit and submits with `spool=True`, so the schedd takes a copy at submit
+    time. The execute node needs no access to the volume or the object store.
+    `condor_pilot.sh` unpacks the zip into `$SCRATCH/generated` before it starts either
+    container (using the sidecar image's Python, `python -m zipfile -e`, so the execute
+    node needs nothing beyond Apptainer).
+- **Cleanup.** `cleanup_request` deletes `<root>/<request_id>/`.
+  `kubernetes_resource_cleanup` also sweeps directories whose request is finished or
+  doesn't exist (a submit that failed after codegen, or a `*.tmp-*` left by a crashed
+  generator).
+- Both backends use this path, so the Kubernetes path changes first and the HTCondor
+  backend needs nothing new for code delivery (§12 Q5b).
 
 #### The job: a wrapper script in place of the pod
 
@@ -317,7 +349,7 @@ authenticated with an IDTOKEN mounted from a Secret.
 | `launch_pilots` | One `schedd.submit(sub, count=n, spool=True)` per generation (a single cluster), then `schedd.spool(result)`. Jobs carry `+ServiceXRequestId`, `+ServiceXGeneration`, and the pilot name `transformer-<id>-<gen>-$(ProcId)`. Idempotency: first look in the queue and history (`match=1`) for a job of this request and generation, and if there is one, return. Submitting a cluster is one schedd transaction, so a retry finds all of the generation or none of it |
 | `count_live_pilots` | Jobs with `ServiceXRequestId == "<id>"` and `JobStatus` Idle, Running, Transferring Output or Suspended (1, 2, 6, 7). Idle counts as live, like a Pending pod |
 | `delete_pool` | `schedd.act(JobAction.Remove, constraint)`. The job gets SIGTERM; `kill_sig_timeout` plays the part of the grace period |
-| `cleanup_request` | `delete_pool`, then delete the generated-code zip |
+| `cleanup_request` | `delete_pool`, then delete the request's generated-code directory |
 
 The submit description stands in for the Job spec:
 - `max_retries = 0`, as `backoffLimit: 0`: Temporal retries the file.
@@ -386,7 +418,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
 
 #### Order of work
 
-1. Generated code through the object store, for both backends.
+1. Generated code on the shared volume, for both backends (needs a
+   `servicex_code_gen_lib` release).
 2. Unix socket in place of port 8081.
 3. Pilot TLS settings and `WORKER_MAX_LIFETIME`.
 4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at
@@ -544,8 +577,9 @@ replicas.
 | `transformer_sidecar` | Replace Celery with a `temporalio` worker that runs as a pilot (idle-exit, `stop.` to the science container); split `transform_file` so the core is plain Python and the activity wrapper adds heartbeating and error classification; new object naming; remove `ServiceXAdapter` calls to the app; drop the upload *process* (it existed only to coexist with Celery's prefork) |
 | `servicex_did_finder_lib` (external) | Add the `DIDFinderWorker` Temporal entrypoint; keep the Celery entrypoint for one release for the cutover. **Ben cuts the release; the finders pin the RC he names.** |
 | `did_finder_*` | Switch the entrypoint; emit `file_key` |
-| `helm/` | Temporal subchart, orchestrator Deployment + RBAC (it now creates the transformer Jobs in place of the app), drop RabbitMQ/HPA, add `transformer.maxWorkers` / `idleTimeout` |
-| `kubernetes_resource_cleanup` | Sweep orphaned transformer *Jobs* (label `servicex/request-id` of a finished request) in place of Deployments/HPAs |
+| `servicex_code_gen_lib` (external) + `code_generator_*` | Write the generated code for a `request_id` to the shared volume (§4.5) instead of returning the zip. Ben cuts the lib release; the generators pin it and mount the volume |
+| `helm/` | Temporal subchart, orchestrator Deployment + RBAC (it now creates the transformer Jobs in place of the app), drop RabbitMQ/HPA, add `transformer.maxWorkers` / `idleTimeout`, the RWX generated-code PVC mounted by the code generators, the orchestrator and the pilots |
+| `kubernetes_resource_cleanup` | Sweep orphaned transformer *Jobs* (label `servicex/request-id` of a finished request) in place of Deployments/HPAs, and orphaned generated-code directories |
 | Docs | Rewrite the RabbitMQ / Celery / Transformers sections of `docs/development/architecture.md` |
 
 ## 10. Phased delivery
@@ -600,12 +634,14 @@ output naming (see *Decisions so far* at the top).
 4. **Codegen placement.** I propose keeping codegen and image validation synchronous in
    `POST /submit`, so syntax errors come back as an immediate 400. Agree?
 5. **HTCondor preconditions.** Off-cluster pilots need (a) the Temporal frontend exposed
-   with mTLS, (b) the generated code delivered without a ConfigMap (object store or in the
-   activity input), (c) the x509 proxy and object-store credentials. Should we do (b) now
-   so the K8s Job path already matches? §4.5 proposes an answer to each: (a) an
-   mTLS-terminating gRPC proxy that allows only worker RPCs, (b) the zip in the object
-   store for both backends, (c) spooled sandbox files, with pilot lifetime capped by
-   the proxy's.
+   with mTLS, (b) the generated code delivered without a ConfigMap, (c) the x509 proxy
+   and object-store credentials. Should we do (b) now so the K8s Job path already
+   matches? §4.5 proposes an answer to each: (a) an mTLS-terminating gRPC proxy that
+   allows only worker RPCs, (b) the code generators write to a shared RWX volume that
+   Kubernetes pilots mount and from which HTCondor spools the zip as a transfer input,
+   so pilots never need the object store for code, (c) spooled sandbox files, with pilot
+   lifetime capped by the proxy's. For (b), does every site have an RWX storage class,
+   and is the transformer namespace always the release namespace?
 6. **Retry budget and fail-fast.** Max attempts per file (I suggest 5)? Fail-fast
    thresholds (the first N files all hit code errors, or failure ratio > X%)?
 7. **`file_key` for each finder.** Rucio `scope:name` is clear. What is the stable
