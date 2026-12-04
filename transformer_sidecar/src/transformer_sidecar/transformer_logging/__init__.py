@@ -158,17 +158,10 @@ def _initialize_vector_logging(log):
         return
 
     if _vector_listener is None:
-        vector_handler = logstash.TCPLogstashHandler(
-            vector_host, int(vector_port), version=1
-        )
-        vector_handler.setFormatter(VectorFormatter("vector", None, None))
-        vector_handler.setLevel(log.level)
-
         _vector_queue = queue.Queue(-1)
-        _vector_listener = QueueListener(
-            _vector_queue, vector_handler, respect_handler_level=True
+        _vector_listener = _start_vector_listener(
+            _vector_queue, vector_host, int(vector_port), log.level
         )
-        _vector_listener.start()
 
     # basicConfig(force=True) only closes the root logger's handlers, so a
     # handler this function attached to some other logger can still be here.
@@ -186,3 +179,45 @@ def _initialize_vector_logging(log):
     # that logged it, and the listener sees it already attributed.
     queue_handler.addFilter(RequestIdFilter())
     log.addHandler(queue_handler)
+
+
+def _start_vector_listener(log_queue, host, port, level):
+    vector_handler = logstash.TCPLogstashHandler(host, port, version=1)
+    vector_handler.setFormatter(VectorFormatter("vector", None, None))
+    vector_handler.setLevel(level)
+    listener = QueueListener(log_queue, vector_handler, respect_handler_level=True)
+    listener.start()
+    return listener
+
+
+def _all_loggers():
+    yield logging.getLogger()
+    for log in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(log, logging.Logger):
+            yield log
+
+
+def _restart_vector_listener_after_fork():
+    """
+    Celery runs tasks in a forked child, which does not inherit the listener
+    thread. Give the child its own queue and listener.
+    """
+    global _vector_queue, _vector_listener
+
+    if _vector_listener is None:
+        return
+
+    old_queue = _vector_queue
+    old_handler = _vector_listener.handlers[0]
+
+    _vector_queue = queue.Queue(-1)
+    _vector_listener = _start_vector_listener(
+        _vector_queue, old_handler.host, old_handler.port, old_handler.level
+    )
+    for log in _all_loggers():
+        for handler in log.handlers:
+            if isinstance(handler, QueueHandler) and handler.queue is old_queue:
+                handler.queue = _vector_queue
+
+
+os.register_at_fork(after_in_child=_restart_vector_listener_after_fork)

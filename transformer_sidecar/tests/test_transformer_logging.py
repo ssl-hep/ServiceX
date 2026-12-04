@@ -1,7 +1,11 @@
 import json
 import logging
+import os
 import queue
+import socketserver
 import sys
+import threading
+import time
 
 import logstash
 import pytest
@@ -349,3 +353,72 @@ def test_initialize_logging_adds_logstash_handler(
     assert any(
         isinstance(f, transformer_logging.RequestIdFilter) for f in handler.filters
     )
+
+
+def test_restart_after_fork_replaces_queue_and_listener(vector_env):
+    log = logging.getLogger("test-fork-swap")
+    log.handlers.clear()
+    initialize_logging(log)
+    parent_queue = transformer_logging._vector_queue
+    parent_listener = transformer_logging._vector_listener
+
+    transformer_logging._restart_vector_listener_after_fork()
+
+    try:
+        child_listener = transformer_logging._vector_listener
+        assert transformer_logging._vector_queue is not parent_queue
+        assert child_listener is not parent_listener
+        assert child_listener._thread.is_alive()
+        assert child_listener.handlers[0].port == 9000
+        assert _queue_handlers(log)[0].queue is transformer_logging._vector_queue
+    finally:
+        parent_listener.stop()
+
+
+@pytest.fixture
+def vector_server(monkeypatch, no_vector_listener):
+    received = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            for line in self.rfile:
+                received.append(json.loads(line))
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("VECTOR_HOST", "127.0.0.1")
+    monkeypatch.setenv("VECTOR_PORT", str(server.server_address[1]))
+    yield received
+    server.shutdown()
+    server.server_close()
+
+
+def test_forked_child_logs_reach_vector(vector_server):
+    log = logging.getLogger("test-fork-end-to-end")
+    log.handlers.clear()
+    log.propagate = False
+    initialize_logging(log)
+    log.info("from parent")
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            log.info("from child")
+            # Bounded wait: queue.join() would hang if the listener is missing
+            deadline = time.time() + 5
+            while transformer_logging._vector_queue.unfinished_tasks:
+                if time.time() > deadline:
+                    break
+                time.sleep(0.05)
+        finally:
+            os._exit(0)
+    os.waitpid(pid, 0)
+
+    deadline = time.time() + 5
+    while len(vector_server) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    assert {event["message"] for event in vector_server} == {
+        "from parent",
+        "from child",
+    }
