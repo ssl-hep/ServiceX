@@ -47,6 +47,7 @@ class TestServicexInfo(ResourceTestBase):
                 "cancel_transform_post_method",
                 "generate_file_urls",
                 "bearer_exchange",
+                "log_messages_api",
             ],
         }  # noqa: E501
 
@@ -69,6 +70,7 @@ class TestServicexInfo(ResourceTestBase):
                 "cancel_transform_post_method",
                 "generate_file_urls",
                 "bearer_exchange",
+                "log_messages_api",
                 "oauth_device_flow",
             ],
         }  # noqa: E501
