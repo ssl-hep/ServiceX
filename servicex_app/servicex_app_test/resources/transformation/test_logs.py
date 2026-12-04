@@ -1,12 +1,10 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from pytest import fixture, mark
 
-from servicex_app.models import LogMessage, db
+from servicex_app.models import LogMessage
 from servicex_app_test.resource_test_base import ResourceTestBase
-
-BASE_TIME = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-ALL_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+from servicex_app_test.resources.log_seeding import ALL_LEVELS, BASE_TIME, seed_logs
 
 
 class TestTransformationLogs(ResourceTestBase):
@@ -28,49 +26,8 @@ class TestTransformationLogs(ResourceTestBase):
 
     @staticmethod
     def _seed_logs(client, request_id, levels, components=None):
-        """
-        Insert one LogMessage row per entry in `levels` for `request_id`.
-
-        Record i is shaped so tests can assert on it without reading it back:
-          - id is "<request_id>-<i:03d>". The zero padding keeps string order
-            the same as insertion order, matching for_request's id tiebreaker.
-          - timestamp is BASE_TIME + i seconds, so insertion order is time
-            order, and a `since` of BASE_TIME + n seconds keeps records n+1
-            onward.
-          - level_no is derived from the level name, the same way the Vector
-            aggregator does it, so the `level` filter runs against real values.
-            An unknown name gets 0.
-          - message is "message <i>", so tests can check which records came
-            back and in what order.
-          - extra is {"n": i}, to check that the JSON column round-trips.
-          - logger is always "servicex.transformer".
-
-        `components`, when given, sets each record's component, one entry per
-        level. Without it every record's component is "transformer".
-
-        Timestamps are timezone-aware UTC, to match the timestamptz column.
-        SQLite stores them without an offset, which is why the resource
-        converts `since` to UTC before comparing.
-
-        The rows are committed in their own app context, so they are visible
-        to the requests the test client makes afterwards.
-        """
-        with client.application.app_context():
-            for i, level in enumerate(levels):
-                db.session.add(
-                    LogMessage(
-                        id=f"{request_id}-{i:03d}",
-                        timestamp=BASE_TIME + timedelta(seconds=i),
-                        level=level,
-                        level_no=LogMessage.LEVELS.get(level, 0),
-                        logger="servicex.transformer",
-                        component=components[i] if components else "transformer",
-                        message=f"message {i}",
-                        extra={"n": i},
-                        request_id=request_id,
-                    )
-                )
-            db.session.commit()
+        """Seed records for one transform; see log_seeding.seed_logs."""
+        seed_logs(client, levels, components, request_id=request_id)
 
     def test_not_found(self, client, mocker):
         mock_tr_cls = mocker.patch(f"{self.module}.TransformRequest")

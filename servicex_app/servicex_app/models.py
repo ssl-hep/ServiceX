@@ -33,7 +33,7 @@ from enum import Enum
 from typing import Iterable, List, Optional, Union
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import DateTime, false, func
+from sqlalchemy import ColumnElement, DateTime, false, func
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm.exc import NoResultFound
@@ -681,8 +681,9 @@ class LogMessage(db.Model):
         # deliberately not in here: as a key column it would break that
         # ordering, and as an INCLUDE it buys nothing measurable, because the
         # grid selects whole rows and so visits the heap either way.
-        # dataset_id needs no second column at all: those records are only ever
-        # matched and purged.
+        # dataset_id needs no second column: a dataset's DID finder records
+        # are few enough that sorting them for the REST logs endpoint is
+        # cheap, so they are matched here and ordered in memory.
         db.Index(
             "ix_log_messages_request_id",
             request_id,
@@ -708,28 +709,67 @@ class LogMessage(db.Model):
         return cls.LEVELS.get(name.upper())
 
     @classmethod
-    def for_request(
-        cls,
-        request_id: Optional[str],
-        min_level_no: Optional[int] = None,
-        component: Optional[str] = None,
-        since: Optional[datetime] = None,
-        newest_first: bool = True,
-    ):
+    def for_request(cls, request_id: Optional[str], **filters):
         """
-        Query for a transform's log records, ready to paginate.
-
-        min_level_no keeps records at that severity and above; component keeps
-        only records from that component; since keeps records strictly newer
-        than it. id breaks timestamp ties so page boundaries are stable.
+        Query for a transform's log records, ready to paginate. See _filtered
+        for the filters.
 
         An empty request_id matches nothing - filtering on None would match
         every DID finder record instead.
         """
         if not request_id:
             return cls.query.filter(false())
+        return cls._filtered(cls.request_id == request_id, **filters)
 
-        query = cls.query.filter(cls.request_id == request_id)
+    @classmethod
+    def for_dataset(cls, dataset_id: Optional[int], **filters):
+        """
+        Query for a dataset's DID finder log records, ready to paginate. See
+        _filtered for the filters.
+
+        A null dataset_id matches nothing - filtering on None would match
+        every transform record instead.
+        """
+        if dataset_id is None:
+            return cls.query.filter(false())
+        return cls._filtered(cls.dataset_id == dataset_id, **filters)
+
+    @classmethod
+    def _filtered(
+        cls,
+        owner_criterion: ColumnElement[bool],
+        *,
+        min_level_no: Optional[int] = None,
+        component: Optional[str] = None,
+        since: Optional[datetime] = None,
+        newest_first: bool = True,
+    ):
+        """
+        The records matching owner_criterion, narrowed by the optional filters.
+
+        owner_criterion is a SQLAlchemy boolean expression that picks out the
+        records belonging to one owner, i.e. the WHERE clause that scopes the
+        query before any filter is applied. Every record has exactly one owner,
+        either a transform or a dataset (see the class docstring), so in
+        practice it is one of:
+
+          - cls.request_id == "<uuid>"  a transform's records (for_request)
+          - cls.dataset_id == 42        a dataset's DID finder records
+                                        (for_dataset)
+
+        It is an expression rather than an id so this method does not need to
+        know which column it is filtering on, and the two public entry points
+        share all of the narrowing and ordering below. Those entry points are
+        also where a missing id is turned into a match-nothing query: passing
+        `cls.request_id == None` here would become `request_id IS NULL`, which
+        matches every DID finder record, so callers must never build an owner
+        criterion from a null id.
+
+        min_level_no keeps records at that severity and above; component keeps
+        only records from that component; since keeps records strictly newer
+        than it. id breaks timestamp ties so page boundaries are stable.
+        """
+        query = cls.query.filter(owner_criterion)
         if min_level_no is not None:
             query = query.filter(cls.level_no >= min_level_no)
         if component:

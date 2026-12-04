@@ -19,12 +19,15 @@ from servicex_app.models import (
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
     """Create and configure a test Flask application."""
     # Get the directory where the current file is located
     current_dir = Path(__file__).parent
 
     os.environ["APP_CONFIG_FILE"] = str(current_dir / "test.config")
+    # create_app refuses to start without this. Set it here rather than rely
+    # on an earlier test (ResourceTestBase._test_client) having set it.
+    monkeypatch.setenv("ALLOWED_IMAGE_PREFIXES", '["sslhep/"]')
     app = servicex_app.create_app()
     app.config["TESTING"] = True
     # app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
@@ -248,7 +251,9 @@ class TestLogMessage:
         assert LogMessage(message="x").to_json()["timestamp"] is None
 
     @mark.parametrize("request_id", [None, ""])
-    def test_for_request_without_id_matches_nothing(self, request_id, mocker):
+    def test_for_request_without_id_matches_nothing(
+        self, request_id, mocker, app_context
+    ):
         """Filtering on a null request_id would match every DID finder record,
         so an empty id must not filter on request_id at all."""
         mock_query = mocker.patch.object(LogMessage, "query")
@@ -257,6 +262,23 @@ class TestLogMessage:
         (criterion,), _ = mock_query.filter.call_args
         assert str(criterion) == "false"
         assert result is mock_query.filter.return_value
+
+    def test_for_dataset_without_id_matches_nothing(self, mocker, app_context):
+        """Filtering on a null dataset_id would match every transform record."""
+        mock_query = mocker.patch.object(LogMessage, "query")
+        result = LogMessage.for_dataset(None)
+
+        (criterion,), _ = mock_query.filter.call_args
+        assert str(criterion) == "false"
+        assert result is mock_query.filter.return_value
+
+    def test_for_dataset_zero_is_a_real_id(self, mocker, app_context):
+        """0 is falsy but is still a dataset id, so it must be filtered on."""
+        mock_query = mocker.patch.object(LogMessage, "query")
+        LogMessage.for_dataset(0)
+
+        (criterion,), _ = mock_query.filter.call_args
+        assert str(criterion) != "false"
 
     def test_delete_by_request_id(self, mocker):
         with patch("servicex_app.models.db") as mock_db:

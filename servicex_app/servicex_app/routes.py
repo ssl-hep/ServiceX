@@ -30,6 +30,7 @@ from flask import current_app as app
 from servicex_app.resources.datasets.delete_dataset import DeleteDataset
 from servicex_app.resources.datasets.get_all import AllDatasets
 from servicex_app.resources.datasets.get_one import OneDataset
+from servicex_app.resources.datasets.logs import DatasetLogs
 from servicex_app.resources.transformation.delete import DeleteTransform
 from servicex_app.resources.internal.data_lifecycle_ops import DataLifecycleOps
 from servicex_app.resources.internal.dataset_lifecycle_ops import DatasetLifecycleOps
@@ -173,6 +174,7 @@ def add_routes(
     api.add_resource(AllDatasets, "/servicex/datasets")
     api.add_resource(OneDataset, "/servicex/datasets/<int:dataset_id>")
     api.add_resource(DeleteDataset, "/servicex/datasets/<int:dataset_id>")
+    api.add_resource(DatasetLogs, "/servicex/datasets/<int:dataset_id>/logs")
 
     prefix = "/servicex/transformation"
     api.add_resource(SubmitTransformationRequest, prefix)
