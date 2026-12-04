@@ -64,9 +64,9 @@ parameters for the [rabbitMQ](https://github.com/bitnami/charts/tree/master/bitn
 | `app.ingress.tls.secretName`                 | Name of TLS Secret used for ServiceX API server                                                                                                                                                                                    | `{{.Release.Name}}-app-tls`                    |
 | `app.ingress.tls.clusterIssuer`              | Specify a ClusterIssuer if using cert-manager                                                                                                                                                                                      | -                                              |
 | `app.resources`                              | Kubernetes pod resource spec for CPU and memory requests/limits                                                                                                                                                                    | 100m/256Mi requests, 1/1Gi limits              |
-| `app.startupProbe`                           | Startup probe for the app container. Covers the db migrations at boot. Set to null to disable                                                                                                                                      | `GET /servicex`, 10s x 60                      |
-| `app.readinessProbe`                         | Readiness probe for the app container. Set to null to disable                                                                                                                                                                      | `GET /servicex`, 10s x 3                       |
-| `app.livenessProbe`                          | Liveness probe for the app container. Set to null to disable                                                                                                                                                                       | `GET /servicex`, 30s x 5                       |
+| `app.startupProbe`                           | Startup probe for the app container, a [Kubernetes Probe](https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Probe) object (see [Probes](#probes)). Covers the db migrations at boot. Set to null to disable         | `GET /servicex`, 10s x 60                      |
+| `app.readinessProbe`                         | Readiness probe for the app container, a [Kubernetes Probe](https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Probe) object (see [Probes](#probes)). Set to null to disable                                         | `GET /servicex`, 10s x 3                       |
+| `app.livenessProbe`                          | Liveness probe for the app container, a [Kubernetes Probe](https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Probe) object (see [Probes](#probes)). Set to null to disable                                          | `GET /servicex`, 30s x 5                       |
 | `app.nodeSelector`                           | Kubernetes nodeSelector for app pod scheduling                                                                                                                                                                                     | `{}`                                           |
 | `app.tolerations`                            | Kubernetes tolerations for app pod scheduling                                                                                                                                                                                      | `[]`                                           |
 | `app.affinity`                               | Kubernetes affinity rules for app pod scheduling                                                                                                                                                                                   | `{}`                                           |
@@ -195,3 +195,23 @@ parameters for the [rabbitMQ](https://github.com/bitnami/charts/tree/master/bitn
 | `scheduledTasks.kubernetesCleanup.enabled`                      | Run a job to clean up transformers and other Kubernetes resources older than a certain age                                                                                                                                | true                                          |
 | `scheduledTasks.kubernetesCleanup.schedule`                      | Schedule for Kubernetes resources cleanup job. See [reference](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#cron-schedule-syntax) for details on fields | `0 0 * * *` (midnight)                |
 | `scheduledTasks.kubernetesCleanup.maxAge`                     | Maximum age for Kubernetes resources, in hours                                                                                                                                                                                                | 168                                             |
+
+## Probes
+
+`app.startupProbe`, `app.readinessProbe` and `app.livenessProbe` each take a
+[Kubernetes Probe](https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Probe)
+object, which is passed to the app container unchanged. The defaults are in
+`helm/servicex/values.yaml`; for example, the default startup probe is:
+
+```yaml
+app:
+  startupProbe:
+    httpGet:
+      path: /servicex
+      port: 5000
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 60
+```
+
+Set a probe to `null` to disable it.
