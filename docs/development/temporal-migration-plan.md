@@ -289,7 +289,7 @@ back through HTCondor's transfer). It also drops the 1 MiB ConfigMap size limit.
   and command parts and drops the zip part. This needs a release of the external
   `servicex_code_gen_lib`; the five generators only pin it and mount the volume.
 - **The app** no longer creates a ConfigMap. Codegen is still synchronous in submit
-  (§12 Q4), so the directory exists before the workflow starts and before any pilot
+  (§13 Q4), so the directory exists before the workflow starts and before any pilot
   launches.
 - **`PoolSpec.generated_code_cm` becomes `generated_code_dir`** (`<request_id>`,
   relative to the volume root). Each backend turns it into something its pilots can use:
@@ -307,7 +307,7 @@ back through HTCondor's transfer). It also drops the 1 MiB ConfigMap size limit.
   doesn't exist (a submit that failed after codegen, or a `*.tmp-*` left by a crashed
   generator).
 - Both backends use this path, so the Kubernetes path changes first and the HTCondor
-  backend needs nothing new for code delivery (§12 Q5b).
+  backend needs nothing new for code delivery (§13 Q5b).
 
 #### The job: a wrapper script in place of the pod
 
@@ -546,8 +546,148 @@ replicas.
   today.
 - Dataset errors make the request `bad_dataset`. Infrastructure failure past every retry
   makes it `fatal`, with the cause stored on the request.
+- Before a request ends `bad_dataset` or `fatal`, an LLM agent can diagnose the cause
+  (§8).
 
-## 8. Infrastructure
+## 8. Agent-assisted diagnosis
+
+> Status: not started. This section is the design; nothing below is implemented yet.
+
+When a request fails today, the user gets a terse status, and someone who knows Rucio,
+AMI and the code generators has to work out why. An LLM agent with read access to those
+systems can do much of that work, at the moment the failure happens. The two cases we
+start with:
+
+- **Empty or missing Rucio datasets.** The agent asks Rucio and AMI what happened and
+  suggests a replacement.
+- **Compile errors in the generated code,** once `TransformCodeError` is trapped (§5.2).
+
+**Principle.** The agent explains a failure, suggests a fix and may *propose* an action.
+Workflow code decides whether the action runs, from a fixed list per issue. By default
+the agent is advisory only. If it is turned off, fails or times out, the workflow ends
+the request as it does today, so the agent is never on the critical path. It never
+changes the physics: it doesn't substitute datasets or edit the user's code.
+
+### 8.1 Temporal hooks for an agent
+
+Temporal makes this a small addition, because a workflow can stop at a decision point,
+wait durably for an answer from outside, and record what happened.
+
+- **Decision points.** Where a request would end badly (a lookup failed or found no
+  files, fail-fast tripped, lookup retries ran out), the workflow calls
+  `diagnose_and_decide(issue)` before `finalize_request`.
+- **The agent runs in a child workflow.** `DiagnosisWorkflow` (id
+  `diagnose-<request_id>-<issue>`) runs a `diagnose` activity on its own task queue,
+  `servicex-agent`, served by a new `servicex-agent` deployment.
+  - Only that deployment holds the Anthropic API key and the MCP gateway token. The
+    orchestrator and the pilots never see them.
+  - All LLM calls are in the activity, never in workflow code, so replay stays
+    deterministic.
+  - The input the agent saw and the structured `Diagnosis` it returned are in the
+    workflow history: an audit trail for free.
+  - `start_to_close` about 10 min, a heartbeat while the agent loop runs, at most 2
+    attempts, and a token budget per diagnosis.
+- **An update brings the decision back:** `resolve(Resolution)` on
+  `TransformRequestWorkflow`, from the agent or an operator (the `temporal` CLI, the
+  Web UI, later an admin endpoint).
+  - Its validator rejects any action not allowed for the open issue, or any call when no
+    issue is open.
+  - The caller gets the outcome back, unlike a signal, and the update id makes a retried
+    call harmless.
+- **A durable wait.** When the issue's policy allows an action, the workflow waits on
+  `wait_condition(resolution is set, timeout=AGENT_DECISION_TIMEOUT)`. A waiting
+  workflow uses no worker. On timeout it takes the default: fail as today.
+- **Discovery.** Search attributes `ServiceXIssue` (keyword) and `ServiceXAwaiting`
+  (bool), set with `upsert_search_attributes`, let ops and the agent list stuck requests
+  with a visibility query. The `status` query gains the open issue and the diagnosis.
+- **The user sees the result.** The diagnosis summary goes into the request's
+  `failure_description`, and the full `Diagnosis` into a new `requests.diagnosis` JSONB
+  column for the UI. Optionally it is posted to the existing Slack webhook for ops.
+- **Rollout.** The new branches sit behind `workflow.patched("agent-diagnosis")` and the
+  Helm value `agent.enabled` (default off). When off, `diagnose_and_decide` returns at
+  once.
+
+### 8.2 Empty or missing Rucio datasets
+
+- **Prerequisite, worth doing without an agent.** Today a lookup that finds no files
+  marks the dataset `complete` (the Rucio finder returns quietly for an empty container
+  or dataset), the request ends `complete` with 0 files and no message, and the empty
+  result stays cached. Instead:
+  - `servicex_did_finder_lib` gains `EmptyDatasetException`, raised as a non-retryable
+    `DatasetEmpty`.
+  - `DatasetLookupWorkflow` maps it to a new dataset status `empty`, and the request
+    ends `bad_dataset` with "dataset has no files".
+  - An `empty` or `does_not_exist` row is never reused as a cache hit.
+- **Tools.** The read-only `rucio_*` and `ami_*` tools on the UChicago AF MCP gateway
+  (`rucio-mcp`, `ami-mcp`; https://mcp-portal.af.uchicago.edu), through the MCP
+  connector in a Messages API tool loop. Plus a local read-only tool for the request and
+  dataset rows.
+- **What it works out:**
+  - the DID was deleted (lifetime expired), obsoleted, or never existed (a typo)
+  - the replicas are on tape only, or on no available RSE
+  - AMI shows a newer production tag that supersedes it
+  - Rucio itself had a transient problem
+- **Output:** a structured `Diagnosis` with `category`, `explanation`, `candidates[]`
+  (did, reason, n_files, events, confidence) and `proposed_action`.
+- **Allowed actions:**
+  - `fail_with_advice` (the default): the candidates go into the error message, and the
+    user resubmits.
+  - `retry_lookup`: for a transient problem, run `DatasetLookupWorkflow` again.
+  - `request_replication`: a staging rule from tape. It needs operator approval through
+    `resolve`, since it writes to Rucio under the robot's quota.
+- **The agent never substitutes a dataset.** Which DID to analyse is the user's physics
+  choice.
+
+### 8.3 Compile and transform-code errors
+
+- **Prerequisite:** the `TransformCodeError` trap (§5.2) and fail-fast (§7).
+- When fail-fast trips, the workflow cancels outstanding batches as §7 says, then
+  diagnoses before it ends the request `fatal`.
+- **Inputs, all read-only local tools:**
+  - the generated code, from the shared volume (`<root>/<request_id>/generated/`, §4.5)
+  - `log_body` and `error_info` from the failed files' `FileResult`
+  - the selection query, the code generator and the image
+- **What it works out:**
+  - a mistake in the user's query: explain it and suggest a corrected query
+  - a code-generator bug: draft an issue with a minimal reproducer
+  - an image or release mismatch
+  - a site problem: CVMFS, the x509 proxy, a library missing on the node
+- **Allowed actions:**
+  - `fail_with_advice` (the default)
+  - for a site problem only, `pause_and_page_ops`: the request waits under the durable
+    timer while ops fixes the site, and `resolve` with `resume` retries the failed files
+- **The agent never edits or regenerates the user's code.**
+
+### 8.4 Identity, access and data
+
+- **Gateway identity.** A dedicated ServiceX robot identity on the UChicago gateway,
+  with the robot x509 proxy ServiceX already has (`x509_secrets`) linked to it.
+  - Its token (`mcp_pat_…`) is restricted to Rucio and AMI read permissions, mounted
+    from a Secret only into `servicex-agent`, and rotated before its 90-day expiry.
+  - Gateway tokens act "as you" today, with no service accounts, so this needs the AF
+    team's agreement.
+- **Only read tools reach the model.** A write, such as a replication rule, is a
+  ServiceX action: an orchestrator activity makes it after `resolve` approves it.
+- **Data sent to Anthropic:** the selection query, the generated code, dataset names and
+  log tails. Check that the experiments allow this. A per-deployment setting can limit it
+  to dataset names.
+- **Model and loop.** `claude-opus-5-5`, with structured output for `Diagnosis`. The
+  loop is the Anthropic SDK's tool runner inside the activity, because the activity
+  already gives us retries and durability, and the local tools need cluster access.
+- **Cost.** One diagnosis per issue per request, reused by `(issue, dataset_id)`, so ten
+  requests for the same empty DID share one diagnosis.
+
+### 8.5 Order of work
+
+1. Empty dataset → `bad_dataset`, and no cache hit on an empty row. Needs a
+   `servicex_did_finder_lib` release.
+2. The hooks with a stub agent: `DiagnosisWorkflow`, the `resolve` update, the search
+   attributes, the `requests.diagnosis` column.
+3. The Rucio/AMI agent through the gateway.
+4. The `TransformCodeError` trap and fail-fast (already planned), then the code-error
+   agent.
+
+## 9. Infrastructure
 
 - **Temporal server** is self-hosted as a dependency of the ServiceX chart
   (`temporalio/temporal` subchart, gated by `temporal.enabled`), with `temporal.address`
@@ -568,7 +708,7 @@ replicas.
 - Local dev: `temporal server start-dev` in the `Procfile`/overmind setup in place of
   RabbitMQ.
 
-## 9. Code changes by component
+## 10. Code changes by component
 
 | Component | Change |
 |---|---|
@@ -576,13 +716,14 @@ replicas.
 | new `servicex_app/orchestrator/` | workflows, orchestrator activities, the `WorkerBackend` interface + `KubernetesJobBackend` (pod template extracted from `transformer_manager.py`), worker entrypoint |
 | `transformer_sidecar` | Replace Celery with a `temporalio` worker that runs as a pilot (idle-exit, `stop.` to the science container); split `transform_file` so the core is plain Python and the activity wrapper adds heartbeating and error classification; new object naming; remove `ServiceXAdapter` calls to the app; drop the upload *process* (it existed only to coexist with Celery's prefork) |
 | `servicex_did_finder_lib` (external) | Add the `DIDFinderWorker` Temporal entrypoint; keep the Celery entrypoint for one release for the cutover. **Ben cuts the release; the finders pin the RC he names.** |
-| `did_finder_*` | Switch the entrypoint; emit `file_key` |
+| `did_finder_*` | Switch the entrypoint; emit `file_key`; raise `EmptyDatasetException` on zero files (§8.2) |
 | `servicex_code_gen_lib` (external) + `code_generator_*` | Write the generated code for a `request_id` to the shared volume (§4.5) instead of returning the zip. Ben cuts the lib release; the generators pin it and mount the volume |
 | `helm/` | Temporal subchart, orchestrator Deployment + RBAC (it now creates the transformer Jobs in place of the app), drop RabbitMQ/HPA, add `transformer.maxWorkers` / `idleTimeout`, the RWX generated-code PVC mounted by the code generators, the orchestrator and the pilots |
+| new `servicex_agent` | Temporal worker on `servicex-agent`: the `diagnose` activity (Anthropic SDK tool runner, UChicago MCP gateway, local read-only tools). `DiagnosisWorkflow`, the `resolve` update and the search attributes live in the orchestrator (§8) |
 | `kubernetes_resource_cleanup` | Sweep orphaned transformer *Jobs* (label `servicex/request-id` of a finished request) in place of Deployments/HPAs, and orphaned generated-code directories |
 | Docs | Rewrite the RabbitMQ / Celery / Transformers sections of `docs/development/architecture.md` |
 
-## 10. Phased delivery
+## 11. Phased delivery
 
 1. **Foundations.** Temporal in Helm and local dev; orchestrator skeleton; Alembic
    migration (`file_key` + unique, `workflow_id`); output naming by
@@ -599,7 +740,7 @@ replicas.
    the docs. *Done.*
 6. **(Future) HTCondor backend.** See §4.5 for the design and the order of work.
 
-## 11. Testing
+## 12. Testing
 
 - Unit-test workflows with `temporalio.testing.WorkflowEnvironment.start_time_skipping()`
   and mocked activities. Scenarios: an already-cached dataset; two concurrent requests
@@ -608,13 +749,14 @@ replicas.
   Job pile-up); `launch_pilots` retried (no extra Jobs); a worker killed mid-file
   (heartbeat timeout → retry → one output object, one result row); every replica bad (file `failure`, request still completes);
   fail-fast; cancel during lookup and during transforms (cleanup runs); continue-as-new
-  boundaries.
+  boundaries; agent diagnosis turned off, failing or timing out (the request ends as it
+  would without it), and `resolve` rejected for an action the issue doesn't allow.
 - Replay tests against recorded histories in CI, to catch non-determinism before deploys.
   Use `workflow.patched()` / worker versioning for changes to running workflows.
 - Integration: kind cluster with `temporal server start-dev`, a CERN Open Data request
   end to end; chaos with `kubectl delete pod` on transformers and DID finders.
 
-## 12. Open questions
+## 13. Open questions
 
 Resolved: hosting, completion reporting, pool scope, max workers, pod lifecycle and
 output naming (see *Decisions so far* at the top).
@@ -656,3 +798,11 @@ output naming (see *Decisions so far* at the top).
 11. **Volume (posix) destination.** Is it still in use? Its output names need the same
     `file_key` change, and partial writes to a shared filesystem aren't atomic the way S3
     PUTs are, so we would write to a temp name and rename.
+12. **Agent identity on the UChicago gateway.** Will the AF team issue a ServiceX robot
+    identity? Gateway tokens act "as you" today (§8.4).
+13. **Sending data to an external LLM.** Are the selection query, generated code,
+    dataset names and log tails acceptable to send to Anthropic, for ATLAS and for CMS?
+14. **Agent authority.** Should `retry_lookup` or `request_replication` ever run without
+    an operator's approval, or is the agent always advisory?
+15. **`AGENT_DECISION_TIMEOUT`.** How long may a request wait for an operator before it
+    fails as it would today?
