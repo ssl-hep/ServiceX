@@ -33,7 +33,7 @@ from enum import Enum
 from typing import Iterable, List, Optional, Union
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import DateTime, func
+from sqlalchemy import DateTime, false, func
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm.exc import NoResultFound
@@ -671,6 +671,9 @@ class LogMessage(db.Model):
     # grid's filter dropdown.
     LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
+    # Default page size shared by the web log grid and the REST logs endpoint.
+    PAGE_SIZE = 50
+
     __table_args__ = (
         # timestamp DESC rides along so the web log grid's "one transform,
         # newest first, 50 at a time" read is answered straight from the index
@@ -692,6 +695,62 @@ class LogMessage(db.Model):
             postgresql_where=dataset_id.isnot(None),
         ),
     )
+
+    @classmethod
+    def level_no_for(cls, name: Optional[str]) -> Optional[int]:
+        """
+        The numeric severity for a level name, case insensitive. None for an
+        empty or unrecognized name, leaving callers to decide whether that is
+        "no filter" (the web grid) or a bad request (the REST endpoint).
+        """
+        if not name:
+            return None
+        return cls.LEVELS.get(name.upper())
+
+    @classmethod
+    def for_request(
+        cls,
+        request_id: Optional[str],
+        min_level_no: Optional[int] = None,
+        component: Optional[str] = None,
+        since: Optional[datetime] = None,
+        newest_first: bool = True,
+    ):
+        """
+        Query for a transform's log records, ready to paginate.
+
+        min_level_no keeps records at that severity and above; component keeps
+        only records from that component; since keeps records strictly newer
+        than it. id breaks timestamp ties so page boundaries are stable.
+
+        An empty request_id matches nothing - filtering on None would match
+        every DID finder record instead.
+        """
+        if not request_id:
+            return cls.query.filter(false())
+
+        query = cls.query.filter(cls.request_id == request_id)
+        if min_level_no is not None:
+            query = query.filter(cls.level_no >= min_level_no)
+        if component:
+            query = query.filter(cls.component == component)
+        if since is not None:
+            query = query.filter(cls.timestamp > since)
+
+        if newest_first:
+            return query.order_by(cls.timestamp.desc(), cls.id.desc())
+        return query.order_by(cls.timestamp.asc(), cls.id.asc())
+
+    def to_json(self) -> dict:
+        return {
+            "timestamp": self.timestamp.isoformat() if self.timestamp else None,
+            "level": self.level,
+            "level_no": self.level_no,
+            "logger": self.logger,
+            "component": self.component,
+            "message": self.message,
+            "extra": self.extra,
+        }
 
     @classmethod
     def _delete_by(cls, session, **criteria) -> int:

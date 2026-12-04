@@ -63,6 +63,7 @@ def add_routes(
 
     from servicex_app.resources.transformation.submit import SubmitTransformationRequest
     from servicex_app.resources.transformation.status import TransformationStatus
+    from servicex_app.resources.transformation.logs import TransformationLogs
     from servicex_app.resources.transformation.cancel import CancelTransform
     from servicex_app.resources.transformation.cancel_all import CancelAllTransforms
     from servicex_app.resources.transformation.get_all import AllTransformationRequests
@@ -189,6 +190,7 @@ def add_routes(
     api.add_resource(DeleteTransform, prefix)
 
     api.add_resource(TransformationStatus, prefix + "/status")
+    api.add_resource(TransformationLogs, prefix + "/logs")
 
     DeploymentStatus.make_api(transformer_manager)
     api.add_resource(DeploymentStatus, prefix + "/deployment-status")
