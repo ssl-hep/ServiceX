@@ -375,6 +375,13 @@ def test_restart_after_fork_replaces_queue_and_listener(vector_env):
         parent_listener.stop()
 
 
+def test_restart_after_fork_without_vector_is_a_noop(no_vector_listener):
+    transformer_logging._restart_vector_listener_after_fork()
+
+    assert transformer_logging._vector_listener is None
+    assert transformer_logging._vector_queue is None
+
+
 @pytest.fixture
 def vector_server(monkeypatch, no_vector_listener):
     received = []
