@@ -313,13 +313,14 @@ rather than a socket. `transformer_manager.py` gives each pod a `vector` contain
 
 - **the python transformer sidecar**, over a localhost socket, exactly as the app talks to
   the aggregator (`component = "transformer_sidecar"`);
-- **the science container's stdout**, which `watch.sh` tees into `science.*.log` chunks on
-  the shared output volume for Vector to tail (`component = "science"`). Vector deletes each
-  chunk once it has read it, which is what keeps that volume from growing for the life of
-  the pod. Each chunk starts with a `servicex-chunk <name>` header that the transformer
-  Vector drops. Vector tells files apart by a checksum of their first line, and runs of the
-  same science image often start with the same output, so without the header Vector would
-  confuse two chunks and silently skip the start of the newer one.
+- **the science container's stdout**, which `watch.sh` tees into `science.<file
+  id>.<ns>.log` chunks on the shared output volume for Vector to tail (`component =
+  "science"`). Vector deletes each chunk once it has read it, which is what keeps that
+  volume from growing for the life of the pod. Each chunk starts with a `servicex-chunk
+  <name>` header that the transformer Vector drops. Vector tells files apart by a checksum
+  of their first line, and runs of the same science image often start with the same
+  output, so without the header Vector would confuse two chunks and silently skip the
+  start of the newer one.
 
 That container's only sink is the aggregator, over Vector's native protocol. It never talks
 to Postgres, which is what keeps database credentials out of pods that also run
@@ -339,6 +340,12 @@ filters on, so transformer logs outlive the pods that produced them. DID finder 
 keyed on `dataset_id` instead — a DID lookup belongs to a dataset, and the same lookup may
 serve several requests — so their `request_id` is null and the request page does not show
 them yet. `TransformRequest.did_id` is the foreign key that would join the two.
+
+Rows about one input file also carry its `file_id` in `extra`, so one file's records can
+be told apart from the rest of the transform's. App and sidecar rows set it at their call
+sites. Science output has no call site, so the transformer Vector copies the id from the
+chunk's file name. It is never inferred from timing: Vector stamps a line when it reads it,
+which can be seconds after the line was written and after the next file has started.
 
 A DID finder row only carries a `dataset_id` if its call site passed one in `extra`. Log
 lines from celery, kombu and rucio therefore land unattributed.

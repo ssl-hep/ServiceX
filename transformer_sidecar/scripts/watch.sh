@@ -51,6 +51,7 @@ while [[ $nc_PID ]] ; do
     download_path=$(echo $line | jq -r '.downloadPath')
     output_file=$(echo $line | jq -r '.safeOutputFileName')
     output_format=$(echo $line | jq -r '."result-format"')
+    file_id=$(echo $line | jq -r '."file-id"')
 
     echo "Attempting $download_path -> $output_file with $output_format format"
     # abc.log is truncated per input file - the sidecar parses it for transform
@@ -72,7 +73,10 @@ while [[ $nc_PID ]] ; do
     # The header is written before the run, so tee has to append (-a) to keep
     # it - which means it also appends to abc.log, so abc.log is truncated here
     # explicitly instead.
-    chunk="$path/science.$(date +%s%N).log"
+    #
+    # The chunk name carries the file id, which the Vector config attaches to
+    # every line so they are matched to the file that wrote them.
+    chunk="$path/science.$file_id.$(date +%s%N).log"
     chunk_header="servicex-chunk $(basename "$chunk")"
     printf '%s\n' "$chunk_header" > "$chunk"
     : > "$path/abc.log"
