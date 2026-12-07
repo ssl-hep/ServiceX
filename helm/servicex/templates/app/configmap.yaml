@@ -5,13 +5,13 @@ metadata:
   labels:
     heritage: {{ .Release.Service }}
     release: {{ .Release.Name }}
-    chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+    chart: {{ include "servicex.chart" . }}
     app: {{ .Release.Name }}
 data:
   app.conf: |
     INSTANCE_NAME = '{{ .Release.Name }}'
 
-    CHART = '{{ .Chart.Name }}-{{ .Chart.Version }}'
+    CHART = '{{ include "servicex.chart" . }}'
     APP_IMAGE_TAG = '{{ .Values.app.tag }}'
 
     # Application environment and local development settings
