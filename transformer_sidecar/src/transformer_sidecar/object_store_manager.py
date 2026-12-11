@@ -74,7 +74,7 @@ class ObjectStoreManager:
             and e.code in ["SlowDown", "ServiceUnavailable", "Throttling"]
         ),
         wait=wait_exponential(multiplier=3, exp_base=4) + wait_random(min=1, max=3),
-        before=before_log(logging.getLogger(__name__), logging.INFO),
+        before=before_log(logging.getLogger(__name__), logging.DEBUG),
     )
     def _upload_file_with_retry(self, bucket, object_name, path):
         """
@@ -98,11 +98,6 @@ class ObjectStoreManager:
             # The retry logic will return the exception rather than raise it
             if isinstance(result, Exception):
                 raise result
-
-            self.logger.info(
-                "OSM > created object.",
-                extra={"request_id": bucket, "object_name": result.object_name},
-            )
 
         except (RetryError, S3Error) as e:
             # If a non-retryable S3Error is raised it will come here. If we

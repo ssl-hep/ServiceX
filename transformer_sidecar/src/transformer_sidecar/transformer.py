@@ -202,11 +202,12 @@ def transform_file(
             science_container_response = science_container.await_response()
 
             transform_request["status"] = science_container_response
-            logger.info(
-                "Science container completed with status %s"
-                % science_container_response,
-                extra=log_extra,
-            )
+            if science_container_response != "success":
+                logger.warning(
+                    "Science container completed with status %s"
+                    % science_container_response,
+                    extra=log_extra,
+                )
 
             # Grab the logs
             transformer_stats = fill_stats_parser(
@@ -256,7 +257,6 @@ def transform_file(
                         servicex.put_file_complete(rec)
 
                     transform_success = True
-                    logger.info("Transformer stats.", extra=log_extra)
                     science_container.confirm()
                     break
                 else:
