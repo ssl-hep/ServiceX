@@ -43,6 +43,10 @@ import kombu
 import psutil as psutil
 from celery import Celery, shared_task
 from celery.signals import after_setup_logger
+from celery.worker import strategy, consumer
+from celery.app import trace
+from celery.apps import worker
+import logging
 
 from transformer_sidecar.object_store_manager import (
     ObjectStoreError,
@@ -88,7 +92,7 @@ PLACE = {
 
 
 start_time = timeit.default_timer()
-logger = initialize_logging()
+logger = initialize_logging(logging.getLogger("sidecar"), logging.DEBUG)
 
 
 @shared_task(
@@ -142,7 +146,7 @@ def transform_file(
     # adding cache prefix
     _file_paths = prepend_xcache(_file_paths)
 
-    logger.info(
+    logger.debug(
         "got transform request.",
         extra={**log_extra, "replicas": _file_paths, "result_path": result_destination},
     )
@@ -164,7 +168,7 @@ def transform_file(
     try:
         # Loop through the replicas
         for _file_path in _file_paths:
-            logger.info(
+            logger.debug(
                 "trying to transform file",
                 extra={
                     **log_extra,
@@ -202,11 +206,12 @@ def transform_file(
             science_container_response = science_container.await_response()
 
             transform_request["status"] = science_container_response
-            logger.info(
-                "Science container completed with status %s"
-                % science_container_response,
-                extra=log_extra,
-            )
+            if science_container_response != "success.":
+                logger.warning(
+                    "Science container completed with status %s"
+                    % science_container_response,
+                    extra=log_extra,
+                )
 
             # Grab the logs
             transformer_stats = fill_stats_parser(
@@ -256,7 +261,6 @@ def transform_file(
                         servicex.put_file_complete(rec)
 
                     transform_success = True
-                    logger.info("Transformer stats.", extra=log_extra)
                     science_container.confirm()
                     break
                 else:
@@ -295,7 +299,7 @@ def transform_file(
             iowait=stop_process_info.iowait - start_process_info.iowait,
         )
 
-        logger.info(
+        logger.debug(
             "File processed.",
             extra={
                 **log_extra,
@@ -337,7 +341,7 @@ def convert_to_parquet(source_path: Path) -> Optional[Path]:
     import uproot
     import awkward as ak
 
-    logger.info(
+    logger.debug(
         "Converting ROOT to Parquet.",
         extra={"request_id": request_id, "input_path": str(source_path)},
     )
@@ -376,7 +380,7 @@ def convert_to_rntuple(source_path: Path) -> Optional[Path]:
     """
     import uproot
 
-    logger.info(
+    logger.debug(
         "Converting ROOT TTree to RNTuple.",
         extra={"request_id": request_id, "input_path": source_path},
     )
@@ -416,19 +420,10 @@ def upload_file(
     object_store = ObjectStoreManager()
     object_name = rec.s3_object_name
 
-    logger.info(
-        "Uploading file to object store.",
-        extra={
-            "request_id": request_id,
-            "file_id": rec.file_id,
-            "place": PLACE,
-            "object_name": object_name,
-        },
-    )
     t0 = time.time()
     try:
         object_store.upload_file(request_id, object_name, source_path.as_posix())
-        logger.info(
+        logger.debug(
             "File uploaded to object store.",
             extra={
                 "request_id": request_id,
@@ -480,7 +475,6 @@ def read_capabilities_file() -> dict[str, str]:
     The capabilities file is mounted in the pod at startup. It's possible for
     the code to start before the file is available. We'll wait for it here.
     """
-    logger.debug("Waiting for capabilities file", extra={"request_id": request_id})
     capabilities_file_path = Path(
         os.path.join(shared_dir, "transformer_capabilities.json")
     )
@@ -492,7 +486,7 @@ def read_capabilities_file() -> dict[str, str]:
 
 
 def init(args: Union[Namespace, SimpleNamespace], app: Celery) -> None:
-    global convert_root_to_parquet, convert_root_to_rntuple, startup_time
+    global convert_root_to_parquet, convert_root_to_rntuple
     global object_store, posix_path, science_container
     global shared_dir, transformer_capabilities, request_id, celery_app
 
@@ -534,23 +528,7 @@ def init(args: Union[Namespace, SimpleNamespace], app: Celery) -> None:
         and "root-rntuple" not in transformer_capabilities["file-formats"]
     )
 
-    startup_time = get_process_info()
-    logger.info(
-        "Startup finished.",
-        extra={
-            "request_id": request_id,
-            "user": startup_time.user,
-            "sys": startup_time.system,
-            "iowait": startup_time.iowait,
-            "place": PLACE,
-        },
-    )
-
     science_container = ScienceContainerCommand(request_id=request_id)
-    logger.debug(
-        "Connected to science container",
-        extra={"request_id": request_id, "place": PLACE},
-    )
 
     app.worker_main(
         argv=[
@@ -684,6 +662,14 @@ if __name__ == "__main__":  # pragma: no cover
 
     parser = TransformerArgumentParser(description="ServiceX Transformer")
     _args = parser.parse_args()
+
+    # suppress various celery INFO messages
+    strategy.logger.setLevel(logging.WARNING)
+    trace.logger.setLevel(logging.WARNING)
+    consumer.connection.logger.setLevel(logging.WARNING)
+    consumer.consumer.logger.setLevel(logging.WARNING)
+    worker.logger.setLevel(logging.WARNING)
+
     app = Celery("transformer_sidecar", broker=_args.rabbit_uri)
     app.conf.task_queues = [
         kombu.Queue(
@@ -700,10 +686,6 @@ if __name__ == "__main__":  # pragma: no cover
     app.conf.broker_connection_retry_on_startup = True
     init(_args, app)
 
-    logger.debug(
-        "Shutting down transformer",
-        extra={"request_id": request_id, "place": PLACE},
-    )
     science_container.close()
 
     exit(0)

@@ -106,7 +106,7 @@ class TransformerFileComplete(ServiceXResource):
             "object_name": info["s3-object-name"],
         }
 
-        logger.info("FileComplete", extra={**log_extra, "metric": info})
+        logger.debug("FileComplete", extra={**log_extra, "metric": info})
         try:
             session = db.session
 
@@ -141,7 +141,7 @@ class TransformerFileComplete(ServiceXResource):
                         self.transformer_manager,
                     )
 
-            current_app.logger.info(
+            current_app.logger.debug(
                 "FileComplete. Request state.",
                 extra={
                     **log_extra,
