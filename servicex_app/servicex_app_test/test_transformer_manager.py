@@ -697,6 +697,7 @@ class TestTransformerManager(ResourceTestBase):
         assert vector.image == "timberio/vector:0.48.0-debian"
         assert vector.image_pull_policy == "IfNotPresent"
         assert vector.args == ["--config", "/etc/vector/vector.yaml"]
+        assert vector.lifecycle.pre_stop._exec.command == ["sleep", "15"]
 
         volume_names = {v.name for v in spec.volumes}
         assert {"vector-config", "vector-data"} <= volume_names

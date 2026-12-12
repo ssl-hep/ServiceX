@@ -70,6 +70,19 @@ data:
           if match(msg, r'(?i)(error|exception|fatal|critical|traceback)\b') {
             lvl = "ERROR"
           }
+          extra = {
+            "place": {
+              "pod": "${POD_NAME-unknown}",
+              "host": "${HOST_NAME-unknown}"
+            }
+          }
+          # watch.sh names each chunk science.<file id>.<ns>.log. Lines can be
+          # read a few seconds after they were written, so they are matched
+          # to their file by this id rather than by time.
+          chunk, err = parse_regex(to_string(.file) ?? "", r'science\.(?P<id>\d+)\.\d+\.log$')
+          if err == null {
+            extra.file_id = to_int!(chunk.id)
+          }
           . = {
             "timestamp": format_timestamp!(now(), format: "%+"),
             "level": lvl,
@@ -78,12 +91,7 @@ data:
             "component": "science",
             "message": msg,
             "request_id": "${REQUEST_ID}",
-            "extra": {
-              "place": {
-                "pod": "${POD_NAME-unknown}",
-                "host": "${HOST_NAME-unknown}"
-              }
-            }
+            "extra": extra
           }
     sinks:
       aggregator:

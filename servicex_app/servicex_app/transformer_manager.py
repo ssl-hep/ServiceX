@@ -540,6 +540,14 @@ class TransformerManager:
             # "Too many open files". Transformer pods are short-lived and pick up
             # a new ConfigMap when they are next created.
             args=["--config", "/etc/vector/vector.yaml"],
+            # Vector stops tailing files as soon as it is signalled, and polls a
+            # quiet file only every 10s, so give it time to read the last file's
+            # output before the pod goes away.
+            lifecycle=client.V1Lifecycle(
+                pre_stop=client.V1LifecycleHandler(
+                    _exec=client.V1ExecAction(command=["sleep", "15"])
+                )
+            ),
             env=env,
             volume_mounts=volume_mounts,
             resources=resources,
