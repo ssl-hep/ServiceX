@@ -14,6 +14,11 @@ spec:
         helm.sh/chart: {{ include "servicex.chart" . }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/app/configmap.yaml") . | sha256sum }}
+        {{- if .Values.app.metrics.enabled }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "5000"
+        prometheus.io/path: "/metrics"
+        {{- end }}
         {{- with .Values.app.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
