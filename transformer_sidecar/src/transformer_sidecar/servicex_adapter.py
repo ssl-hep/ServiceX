@@ -112,7 +112,7 @@ class ServiceXAdapter:
                     tries=MAX_RETRIES,
                     delay=RETRY_DELAY,
                 )
-                self.logger.info(
+                self.logger.debug(
                     "Put file complete.",
                     extra={
                         "request_id": rec.request_id,
