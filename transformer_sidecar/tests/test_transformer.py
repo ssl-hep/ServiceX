@@ -153,7 +153,7 @@ def test_transformer_init(
                 "--without-mingle",
                 "--without-gossip",
                 "--without-heartbeat",
-                "--loglevel=debug",
+                "--loglevel=info",
                 "-Q",
                 "transformer-1234",
                 "-n",

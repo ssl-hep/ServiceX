@@ -43,6 +43,9 @@ import kombu
 import psutil as psutil
 from celery import Celery, shared_task
 from celery.signals import after_setup_logger
+from celery.worker import strategy
+from celery.app import trace
+import logging
 
 from transformer_sidecar.object_store_manager import (
     ObjectStoreError,
@@ -559,7 +562,7 @@ def init(args: Union[Namespace, SimpleNamespace], app: Celery) -> None:
             "--without-mingle",
             "--without-gossip",
             "--without-heartbeat",
-            "--loglevel=debug",
+            "--loglevel=info",
             "-Q",
             f"transformer-{args.request_id}",
             "-n",
@@ -684,6 +687,9 @@ if __name__ == "__main__":  # pragma: no cover
 
     parser = TransformerArgumentParser(description="ServiceX Transformer")
     _args = parser.parse_args()
+    # suppress task received and completed messages
+    strategy.logger.setLevel(logging.WARNING)
+    trace.logger.setLevel(logging.WARNING)
     app = Celery("transformer_sidecar", broker=_args.rabbit_uri)
     app.conf.task_queues = [
         kombu.Queue(
