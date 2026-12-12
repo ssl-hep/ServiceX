@@ -202,7 +202,7 @@ def transform_file(
             science_container_response = science_container.await_response()
 
             transform_request["status"] = science_container_response
-            if science_container_response != "success":
+            if science_container_response != "success.":
                 logger.warning(
                     "Science container completed with status %s"
                     % science_container_response,
