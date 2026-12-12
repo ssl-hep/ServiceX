@@ -535,7 +535,7 @@ def init(args: Union[Namespace, SimpleNamespace], app: Celery) -> None:
     )
 
     startup_time = get_process_info()
-    logger.info(
+    logger.debug(
         "Startup finished.",
         extra={
             "request_id": request_id,
@@ -559,7 +559,7 @@ def init(args: Union[Namespace, SimpleNamespace], app: Celery) -> None:
             "--without-mingle",
             "--without-gossip",
             "--without-heartbeat",
-            "--loglevel=info",
+            "--loglevel=debug",
             "-Q",
             f"transformer-{args.request_id}",
             "-n",
