@@ -1,12 +1,12 @@
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import text
 
 import pytest
-from pytest import fixture
+from pytest import fixture, mark
 
 import servicex_app
 from servicex_app.models import (
@@ -19,12 +19,15 @@ from servicex_app.models import (
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
     """Create and configure a test Flask application."""
     # Get the directory where the current file is located
     current_dir = Path(__file__).parent
 
     os.environ["APP_CONFIG_FILE"] = str(current_dir / "test.config")
+    # create_app refuses to start without this. Set it here rather than rely
+    # on an earlier test (ResourceTestBase._test_client) having set it.
+    monkeypatch.setenv("ALLOWED_IMAGE_PREFIXES", '["sslhep/"]')
     app = servicex_app.create_app()
     app.config["TESTING"] = True
     # app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
@@ -207,6 +210,76 @@ class TestTransformRequestPurge:
 
 
 class TestLogMessage:
+    @mark.parametrize(
+        "name, expected",
+        [
+            ("WARNING", 30),
+            ("warning", 30),
+            ("Debug", 10),
+            ("BOGUS", None),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_level_no_for(self, name, expected):
+        assert LogMessage.level_no_for(name) == expected
+
+    def test_to_json(self):
+        msg = LogMessage(
+            id="abc",
+            timestamp=datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+            level="ERROR",
+            level_no=40,
+            logger="servicex",
+            instance="pod-1",
+            component="app",
+            message="boom",
+            request_id="1234",
+            extra={"file_id": 7},
+        )
+        assert msg.to_json() == {
+            "timestamp": "2026-01-01T12:00:00+00:00",
+            "level": "ERROR",
+            "level_no": 40,
+            "logger": "servicex",
+            "component": "app",
+            "message": "boom",
+            "extra": {"file_id": 7},
+        }
+
+    def test_to_json_without_timestamp(self):
+        assert LogMessage(message="x").to_json()["timestamp"] is None
+
+    @mark.parametrize("request_id", [None, ""])
+    def test_for_request_without_id_matches_nothing(
+        self, request_id, mocker, app_context
+    ):
+        """Filtering on a null request_id would match every DID finder record,
+        so an empty id must not filter on request_id at all."""
+        mock_query = mocker.patch.object(LogMessage, "query")
+        result = LogMessage.for_request(request_id)
+
+        (criterion,), _ = mock_query.filter.call_args
+        assert str(criterion) == "false"
+        assert result is mock_query.filter.return_value
+
+    def test_for_dataset_without_id_matches_nothing(self, mocker, app_context):
+        """Filtering on a null dataset_id would match every transform record."""
+        mock_query = mocker.patch.object(LogMessage, "query")
+        result = LogMessage.for_dataset(None)
+
+        (criterion,), _ = mock_query.filter.call_args
+        assert str(criterion) == "false"
+        assert result is mock_query.filter.return_value
+
+    def test_for_dataset_zero_is_a_real_id(self, mocker, app_context):
+        """0 is falsy but is still a dataset id, so it must be filtered on."""
+        mock_query = mocker.patch.object(LogMessage, "query")
+        LogMessage.for_dataset(0)
+
+        (criterion,), _ = mock_query.filter.call_args
+        assert str(criterion) != "false"
+
     def test_delete_by_request_id(self, mocker):
         with patch("servicex_app.models.db") as mock_db:
             query = mocker.MagicMock()
