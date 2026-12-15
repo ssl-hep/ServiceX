@@ -50,7 +50,9 @@ class VectorFormatter(logstash.formatter.LogstashFormatterBase):
         message = {
             # Logstash's millisecond timestamps can tie a fast failure with
             # the next replica. Preserve PostgreSQL's microsecond precision.
-            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(
+                record.created, timezone.utc
+            ).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "instance": instance,
