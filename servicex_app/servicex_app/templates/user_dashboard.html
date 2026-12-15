@@ -12,7 +12,7 @@
       <h4 class="mb-3 col-auto">Transformation Requests</h4>
       <div class="col-auto d-flex gap-2 align-items-center">
         {% if config["ENABLE_AUTH"] %}
-        <button
+        <button id="cancel-all" hidden
           onclick="if(confirm('Cancel all active transformations?')) fetch('/servicex/transformation/cancel-all', {method: 'POST'}).then(() => location.reload())"
           type="button"
           class="btn btn-danger btn-sm">

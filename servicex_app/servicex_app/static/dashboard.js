@@ -223,6 +223,7 @@
       .tz(moment.tz.guess())
       .format('z');
   }
+  const cancelAll = document.getElementById('cancel-all');
   let previous,
     busy = false;
   async function refresh() {
@@ -251,7 +252,9 @@
         previous = data.table;
       }
       stages.transfer = 'Transfer to ' + data.destination;
-      id('running').textContent = number(data.statuses.Running || 0);
+      const running = data.statuses.Running || 0;
+      id('running').textContent = number(running);
+      if (cancelAll) cancelAll.hidden = running === 0;
       id('workers').textContent = number(data.workers);
       id('remaining').textContent = number(data.remaining);
       id('rate').textContent = rate(data.rate);
@@ -277,6 +280,7 @@
         id('filter').lastElementChild.href = link();
       }
     } catch {
+      if (cancelAll) cancelAll.hidden = true;
       id('sync').textContent = 'Update failed · Retrying in 10s';
       id('sync').className = '';
       id('rate').textContent = '—';
