@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='activity.css') }}">
+<section class="activity col-12" data-source="{{ url_for('file_activity_data', id_=req.id) }}">
+  <a href="{{ url_for('transformation_request', id_=req.id) }}">← {{ req.title or req.request_id }}</a>
+  <div class="activity-line">
+    <h1>File activity</h1>
+    <span id="freshness" role="status">Loading activity…</span>
+    <button id="refresh" type="button">Refresh</button>
+  </div>
+  <div class="activity-card">
+    <div class="activity-line">
+      <strong id="summary">{{ req.status.string_name }}</strong>
+      <span id="results"></span>
+    </div>
+    <div id="distribution" aria-hidden="true"></div>
+    <div id="filters" aria-label="Filter by stage" role="group"></div>
+  </div>
+  {% if not config.get("TRANSFORMER_VECTOR_ENABLED") %}
+  <p class="activity-note warning">Worker log forwarding is disabled. Files may show only their final results.</p>
+  {% endif %}
+  <p class="activity-note">Remote reads can overlap with processing. Rates show recent inbound traffic from the input service’s TCP port, which may include other connections. Routes show the requested replica and cache.</p>
+  <div class="activity-card">
+    <table>
+      <thead><tr><th>Input file</th><th>Last reported stage</th><th>Replica → ServiceX site</th><th>Last event</th></tr></thead>
+      <tbody id="activity-rows"></tbody>
+    </table>
+    <div class="activity-line" id="pager" hidden>
+      <span id="page-info"></span>
+      <button id="prev" type="button">Previous</button>
+      <button id="next" type="button">Next</button>
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='activity.js') }}"></script>
+{% endblock %}

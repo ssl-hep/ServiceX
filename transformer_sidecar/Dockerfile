@@ -1,6 +1,7 @@
 FROM python:3.11
 
 WORKDIR /servicex
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && apt-get clean
 
 RUN python3 -m pip install --upgrade pip
 

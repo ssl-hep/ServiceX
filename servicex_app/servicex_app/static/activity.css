@@ -1,0 +1,35 @@
+.activity {color:#20384c; overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+.activity h1 {font-size:1.85rem; margin:0 auto 0 0; font-weight:650}
+.activity-line, #filters {display:flex; flex-wrap:wrap; gap:10px; align-items:center}
+.activity-line {margin:14px 0 20px}
+.activity-card {background:white; border:1px solid #d6dfe7; border-radius:10px; overflow:hidden}
+.activity-card .activity-line {margin:16px 20px}
+#summary, #page-info {margin-right:auto}
+#distribution {display:flex; height:8px; background:#eef2f6; border-radius:4px; overflow:hidden; margin:0 20px}
+#distribution span, .activity-dot {background:var(--tone)}
+#filters {padding:16px 20px}
+.activity button {font:inherit; font-size:.875rem; color:#284659; background:white; border:1px solid #c8d4de; border-radius:6px; padding:5px 10px}
+.activity button:hover, .activity button[aria-pressed=true] {background:#e8f2ff; border-color:#4076b3; color:#164e91}
+.activity button:disabled {opacity:.5}
+.activity table {width:100%; table-layout:fixed; font-size:.92rem}
+.activity th {background:#f1f5f8; color:#45596a; font-size:.82rem}
+.activity td, .activity th {padding:13px 18px; text-align:left; border-bottom:1px solid #e3eaf0; vertical-align:top}
+.activity th:first-child {width:31%}
+.activity th:nth-child(3) {width:29%}
+.activity th:last-child {width:15%}
+.activity td:first-child {font-weight:600}
+.activity small, .activity-note, #freshness {font-size:.84rem; color:#52687b; font-weight:400}
+.activity small {display:block; margin-top:3px}
+.activity-note {margin:16px 2px}
+.activity-dot {height:9px; width:9px; border-radius:50%; display:inline-block; margin-right:7px}
+.activity .rate {color:#006a59; font-weight:600}
+.activity .warning, #freshness.warning {color:#9c4706}
+@media(max-width:767px){
+  .activity table, .activity tbody, .activity tr, .activity td {display:block}
+  .activity thead {display:none}
+  .activity tr {padding:12px 0; border-bottom:1px solid #d6dfe7}
+  .activity td {border:0; padding:3px 16px}
+  .activity td:last-child:before {content:"Last event · "}
+  .activity h1 {width:100%}
+  #filters {gap:6px; padding:12px}
+}

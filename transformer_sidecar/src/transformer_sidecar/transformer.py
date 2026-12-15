@@ -34,6 +34,7 @@ import time
 import timeit
 import re
 from argparse import Namespace
+from contextlib import nullcontext
 from hashlib import sha1, sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +45,7 @@ import psutil as psutil
 from celery import Celery, shared_task
 from celery.signals import after_setup_logger
 
+from transformer_sidecar.grid_activity import monitor_input
 from transformer_sidecar.object_store_manager import (
     ObjectStoreError,
     ObjectStoreManager,
@@ -199,7 +201,13 @@ def transform_file(
             transform_request["result-format"] = result_format
             science_container.synch()
             science_container.send(transform_request)
-            science_container_response = science_container.await_response()
+            monitor = (
+                monitor_input(_file_path, logger, log_extra)
+                if os.getenv("VECTOR_HOST") and os.getenv("VECTOR_PORT")
+                else nullcontext()
+            )
+            with monitor:
+                science_container_response = science_container.await_response()
 
             transform_request["status"] = science_container_response
             logger.info(

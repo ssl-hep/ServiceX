@@ -1,0 +1,127 @@
+(() => {
+  const byId = id => document.getElementById(id);
+  const source = document.querySelector('.activity').dataset.source;
+  const stages = {
+    waiting: ['Waiting for report', '#9caebb'], starting: ['Starting', '#62778a'],
+    reading: ['Read / process', '#2672cf'], retry: ['Attempt failed', '#bd6910'],
+    writing: ['Preparing output', '#6950ba'], upload: ['Uploading', '#8947b8'],
+    saving: ['Recording result', '#507f95'], done: ['Complete', '#118366'],
+    failed: ['Failed', '#c03742'], error: ['Worker error', '#ac334e'],
+    stopped: ['No result', '#728190']
+  };
+  let selected = '', page = 1, timer, pending, finished = false;
+  const element = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  };
+  function dot(key) {
+    const marker = element('span', '', 'activity-dot');
+    marker.style.setProperty('--tone', stages[key][1]);
+    return marker;
+  }
+  function age(seconds) {
+    if (seconds === null) return '—';
+    if (seconds < 60) return seconds + 's ago';
+    if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
+    return Math.floor(seconds / 3600) + 'h ago';
+  }
+  function row(file) {
+    const tr = element('tr');
+    const name = element('td', file.name);
+    name.append(element('small', 'File ' + file.id));
+    const stage = element('td');
+    stage.append(dot(file.stage), stages[file.stage][0]);
+    if (file.rate !== null) {
+      const rate = file.rate >= 1e6 ? (file.rate / 1e6).toFixed(1) + ' MB/s' :
+        file.rate >= 1000 ? Math.round(file.rate / 1000) + ' kB/s' : file.rate + ' B/s';
+      stage.append(element('small', (file.rate ? 'Receiving ' : 'Idle · ') + rate + ' · TCP ' + file.port, 'rate'));
+    } else if (file.stage === 'reading') {
+      stage.append(element('small', 'No recent network sample'));
+    }
+    if (file.stage === 'upload') stage.append(element('small', 'Worker → object store'));
+    const route = element('td', file.host ? file.host + ' → ' + (file.site || location.hostname) : '—');
+    if (file.cache) route.append(element('small', 'via ' + file.cache));
+    if (file.attempts.length > 1) {
+      route.append(element('small', 'Attempt ' + file.attempts.length + ' · previous: ' +
+        file.attempts.slice(0, -1).join(', '), 'warning'));
+    }
+    const stale = file.age >= 120 && !['done','failed','stopped'].includes(file.stage);
+    tr.append(name, stage, route, element('td', age(file.age), stale ? 'warning' : ''));
+    return tr;
+  }
+  function render(data) {
+    page = data.page;
+    finished = data.finished;
+    const counts = data.counts;
+    const total = Object.values(counts).reduce((a,b) => a+b, 0);
+    byId('summary').textContent = data.status + ' · ' + total.toLocaleString() + ' files';
+    byId('results').textContent = (counts.done || 0) + ' complete · ' + (counts.failed || 0) + ' failed';
+    const filters = byId('filters');
+    const focused = filters.contains(document.activeElement) && document.activeElement.dataset.key;
+    filters.replaceChildren();
+    byId('distribution').replaceChildren();
+    for (const key of ['', ...Object.keys(stages)]) {
+      if (key && !counts[key] && selected !== key) continue;
+      const button = element('button');
+      button.dataset.key = key;
+      button.setAttribute('aria-pressed', key === selected);
+      if (key) {
+        button.append(dot(key), stages[key][0] + ' ' + (counts[key] || 0));
+        const segment = element('span');
+        segment.style.background = stages[key][1];
+        segment.style.flexGrow = counts[key] || 0;
+        byId('distribution').append(segment);
+      } else button.textContent = 'All files';
+      button.onclick = () => {selected = key; page = 1; refresh();};
+      filters.append(button);
+      if (key === focused) button.focus({preventScroll:true});
+    }
+    const body = byId('activity-rows');
+    body.replaceChildren(...data.files.map(row));
+    if (!data.files.length) {
+      const cell = element('td', selected ? 'No files in this stage.' :
+        finished ? 'No file records available.' : 'Waiting for file discovery…');
+      cell.colSpan = 4;
+      body.insertRow().append(cell);
+    }
+    byId('pager').hidden = data.pages === 1;
+    byId('page-info').textContent = 'Page ' + page + ' of ' + data.pages;
+    byId('prev').disabled = page <= 1;
+    byId('next').disabled = page >= data.pages;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (pending) pending.abort();
+    const controller = pending = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    const status = byId('freshness');
+    try {
+      const params = new URLSearchParams({page, stage:selected});
+      const response = await fetch(source + '?' + params, {signal:controller.signal});
+      if (!response.ok || response.redirected) throw Error();
+      const data = await response.json();
+      if (pending !== controller) return;
+      render(data);
+      status.className = '';
+      status.textContent = (finished ? 'Final status' : 'Every 10s') + ' · Updated ' + new Date().toLocaleTimeString();
+    } catch {
+      if (pending !== controller) return;
+      status.className = 'warning';
+      status.textContent = 'Refresh failed. Displayed activity may be out of date.';
+      document.querySelectorAll('.activity .rate').forEach(el => el.remove());
+    } finally {
+      clearTimeout(timeout);
+      if (pending === controller && !finished && !document.hidden) timer = setTimeout(refresh, 10000);
+    }
+  }
+  byId('refresh').onclick = refresh;
+  byId('prev').onclick = () => {page--; refresh();};
+  byId('next').onclick = () => {page++; refresh();};
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (!finished) refresh();
+  });
+  refresh();
+})();

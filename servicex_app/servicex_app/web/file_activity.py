@@ -1,0 +1,209 @@
+"""File activity from the same Vector events and results used by request details."""
+
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+from flask import abort, current_app, jsonify, render_template, request, session
+from sqlalchemy import String, and_, case, cast, func, select
+
+from servicex_app.decorators import is_admin_user, oauth_required
+from servicex_app.models import (
+    DatasetFile as File,
+    LogMessage as Log,
+    TransformationResult as Result,
+    TransformRequest,
+    db,
+)
+
+ATTEMPT = "trying to transform file"
+SAMPLE = "Grid socket sample"
+STAGES = {
+    "got transform request.": "starting",
+    ATTEMPT: "reading",
+    SAMPLE: "reading",
+    "Science container completed with status success.": "writing",
+    "Science container completed with status failure.": "retry",
+    "Uploading file to object store.": "upload",
+    "File uploaded to object store.": "saving",
+    "File processed.": "saving",
+    "Received exception doing transform": "error",
+    "Science container not responding. Shutting down this transformer.": "error",
+}
+PAGE_SIZE = 25
+
+
+def describe(path):
+    # Only expose a basename and hostnames, even for nested XCache URLs.
+    try:
+        outer = urlsplit(path)
+        nested = outer.path.lstrip("/")
+        cached = bool(re.match(r"^(?:roots?|https?|davs)://", nested, re.I))
+        source = urlsplit(nested) if cached else outer
+        return (
+            source.path.split("/")[-1],
+            source.hostname,
+            outer.hostname if cached else None,
+        )
+    except ValueError:
+        return "", None, None
+
+
+def get_request(key):
+    req = TransformRequest.lookup(key)
+    if not req or (
+        current_app.config.get("ENABLE_AUTH")
+        and req.submitted_by != session.get("user_id")
+        and not is_admin_user()
+    ):
+        abort(404)
+    return req
+
+
+@oauth_required
+def file_activity(id_):
+    return render_template(
+        "file_activity.html", req=get_request(id_), title="File activity"
+    )
+
+
+def snapshot(req):
+    # Cast IDs to text so malformed log metadata cannot cause an integer
+    # conversion failure. Vector may receive the same ID as a number or string.
+    key = cast(Log.extra["file_id"].as_string(), String)
+    scope = (
+        Log.request_id == req.request_id,
+        Log.component == "transformer_sidecar",
+        Log.timestamp.isnot(None),
+    )
+    ranked = (
+        select(
+            key.label("fid"),
+            Log.id.label("event"),
+            Log.timestamp.label("stamp"),
+            case(STAGES, value=Log.message).label("phase"),
+            func.row_number()
+            .over(
+                partition_by=key,
+                order_by=(
+                    Log.timestamp.desc(),
+                    case(
+                        {name: i for i, name in enumerate(STAGES)}, value=Log.message
+                    ).desc(),
+                    Log.id.desc(),
+                ),
+            )
+            .label("position"),
+        )
+        .where(*scope, Log.message.in_(STAGES))
+        .subquery()
+    )
+    # On fresh SQLite databases the planner can rescan every historical
+    # event for each file. Materialize just the last event per file first.
+    latest = (
+        select(ranked)
+        .where(ranked.c.position == 1)
+        .cte("latest")
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    stage = case(
+        (Result.transform_status == "success", "done"),
+        (Result.id.isnot(None), "failed"),
+        else_=(
+            "stopped"
+            if req.status.is_complete
+            else func.coalesce(latest.c.phase, "waiting")
+        ),
+    )
+    files = (
+        select(File.id, latest.c.event, latest.c.stamp, stage.label("stage"))
+        .outerjoin(latest, latest.c.fid == cast(File.id, String))
+        .outerjoin(
+            Result, and_(Result.file_id == File.id, Result.request_id == req.request_id)
+        )
+        .where(File.dataset_id == req.did_id)
+        .subquery()
+    )
+    counts = dict(
+        db.session.execute(
+            select(files.c.stage, func.count()).group_by(files.c.stage)
+        ).all()
+    )
+    chosen = request.args.get("stage", "")
+    total = counts.get(chosen, 0) if chosen else sum(counts.values())
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(1, min(pages, request.args.get("page", 1, type=int)))
+    query = (
+        select(files, File.paths, Log.extra, Result.created_at, Result.file_path)
+        .join(File, File.id == files.c.id)
+        .outerjoin(Log, Log.id == files.c.event)
+        .outerjoin(
+            Result,
+            and_(Result.file_id == files.c.id, Result.request_id == req.request_id),
+        )
+    )
+    if chosen:
+        query = query.where(files.c.stage == chosen)
+    inactive = ("waiting", "done", "failed", "stopped")
+    rows = db.session.execute(
+        query.order_by(
+            files.c.stage.in_(inactive), files.c.stamp.desc().nullslast(), File.id
+        )
+        .offset((page - 1) * PAGE_SIZE)
+        .limit(PAGE_SIZE)
+    ).all()
+    attempts = {}
+    if rows:
+        for fid, path in db.session.execute(
+            select(key, Log.extra["input_path"].as_string())
+            .where(
+                *scope, Log.message == ATTEMPT, key.in_([str(row.id) for row in rows])
+            )
+            .order_by(Log.timestamp, Log.id)
+        ):
+            if isinstance(path, str):
+                attempts.setdefault(fid, []).append(describe(path))
+
+    items = []
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        history = attempts.get(str(row.id), [])
+        name, host, cache = history[-1] if history else describe(row.file_path or "")
+        stamp = row.created_at or row.stamp
+        if stamp and not stamp.tzinfo:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        age = max(0, int((now - stamp).total_seconds())) if stamp else None
+        extra = row.extra or {}
+        place = extra.get("place")
+        site = place.get("site") if isinstance(place, dict) else None
+        rate = extra.get("rx_bps") if row.stage == "reading" and age < 30 else None
+        items.append(
+            dict(
+                id=row.id,
+                name=name or describe(row.paths.split(",")[0])[0] or f"File {row.id}",
+                host=host,
+                cache=cache,
+                site=site if site and site != "unknown" else None,
+                attempts=[h or "Local / unknown" for _, h, _ in history],
+                age=age,
+                stage=row.stage,
+                rate=rate if isinstance(rate, int) and rate >= 0 else None,
+                port=extra.get("port") if rate is not None else None,
+            )
+        )
+    return dict(
+        status=req.status.string_name,
+        finished=req.status.is_complete,
+        counts=counts,
+        files=items,
+        page=page,
+        pages=pages,
+        total=total,
+    )
+
+
+@oauth_required
+def file_activity_data(id_):
+    response = jsonify(snapshot(get_request(id_)))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response

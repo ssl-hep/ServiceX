@@ -63,6 +63,9 @@
               (<a id="files-failed-{{ req.request_id }}"
                 href="/transformation-request/{{ req.id }}/results?status=failure">{{ req.files_failed }}</a> failed)
             </div>
+            {% if not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
+            <a href="{{ url_for('file_activity', id_=req.id) }}">File activity</a>
+            {% endif %}
 
       </td>
       <td id="replicas-{{ req.request_id }}">-</td>
