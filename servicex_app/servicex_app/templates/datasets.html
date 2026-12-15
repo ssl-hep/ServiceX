@@ -1,37 +1,56 @@
 {% extends "base.html" %}
-
 {% from 'dataset_table.html' import datasets_table, datasets_table_scripts with context %}
+{% from 'requests_table.html' import column_picker %}
 {% from 'sort_dropdown.html' import sort_dropdown %}
+{% from 'list_controls.html' import date_filter, filter_actions %}
 
 {% block content %}
-
-  <div class="col-12">
-    <div class="content-section">
-      <div class="row justify-content-between align-items-center">
-        <h4 class="mb-3 col-auto">Datasets</h4>
-        <div class="col-auto d-flex align-items-center">
-          <form method="get" class="form-inline mr-3">
-            <input type="hidden" name="sort" value="{{ active_sort }}">
-            <input type="hidden" name="order" value="{{ active_order }}">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" name="show_deleted" value="true"
-                     id="show_deleted" {% if show_deleted %}checked{% endif %}
-                     onchange="this.form.submit()">
-              <label class="form-check-label" for="show_deleted">
-                Show flushed
-              </label>
-            </div>
-          </form>
-          {{ sort_dropdown(dropdown_options, active_sort, active_order) }}
-        </div>
+<link rel="stylesheet" href="{{ url_for('static',filename='dashboard.css') }}">
+<div class="col-12">
+  <div class="content-section request-panel">
+    <div class="row justify-content-between align-items-center">
+      <h4 class="mb-3 col-auto">Datasets <span id="request-count">{{ pagination.total }}</span></h4>
+      <div class="col-auto request-tools">
+        {{ column_picker() }}
+        {{ sort_dropdown(dropdown_options, active_sort, active_order) }}
       </div>
-      {{ datasets_table(pagination, humanize) }}
     </div>
+    <form id="request-filters" method="get" role="search" aria-label="Filter datasets">
+      <input type="hidden" name="sort" value="{{ active_sort }}">
+      <input type="hidden" name="order" value="{{ active_order }}">
+      <input type="hidden" name="tz" value="{{ request.args.get('tz', 'UTC') }}">
+      <label class="request-search">Search datasets
+        <input class="form-control form-control-sm" type="search" name="q"
+          placeholder="Dataset name or ID" value="{{ request.args.get('q', '') }}">
+      </label>
+      {{ date_filter('Last used', date_options) }}
+      <label>Lookup status
+        <select class="form-control form-control-sm" name="status">
+          <option value="">All statuses</option>
+          {% for state, text in lookup_labels.items() %}
+            <option value="{{ state.value }}" {% if request.args.get('status') == state.value %}selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>DID finder
+        <select class="form-control form-control-sm" name="finder">
+          <option value="">All finders</option>
+          {% for name in finders %}
+            <option value="{{ name }}" {% if request.args.get('finder') == name %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="failed-only"><input type="checkbox" name="show_deleted" value="true"
+        id="show_deleted" {% if show_deleted %}checked{% endif %}> Show flushed</label>
+      {{ filter_actions() }}
+    </form>
+    <div id="request-list" data-kind="datasets">{{ datasets_table(pagination, humanize) }}</div>
   </div>
-
+</div>
 {% endblock %}
 
 {% block scripts %}
   {{ super() }}
   {{ datasets_table_scripts() }}
+  <script src="{{ url_for('static',filename='dashboard.js') }}"></script>
 {% endblock %}

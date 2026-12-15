@@ -507,3 +507,27 @@
   user-select: none;
   cursor: col-resize;
 }
+
+.lookup-badge {
+  display: inline-block;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #a23146;
+  background: #ffedf0;
+}
+.lookup-complete {
+  color: #09664f;
+  background: #e4f6ef;
+}
+.lookup-looking, .lookup-created {
+  color: #1e579e;
+  background: #eaf2ff;
+}
+#request-list[data-kind='datasets'] .request-title {
+  font-weight: 500;
+}
+#request-list[data-kind='datasets'] .flask-moment {
+  white-space: normal;
+}

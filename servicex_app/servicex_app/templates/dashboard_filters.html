@@ -1,5 +1,4 @@
-{% set period = request.args.get('date', 'today') %}
-{% set custom = period == 'custom' %}
+{% from 'list_controls.html' import date_filter, filter_actions %}
 <form id="request-filters" method="get" role="search" aria-label="Filter transformation requests">
   <input type="hidden" name="sort" value="{{ active_sort }}">
   <input type="hidden" name="order" value="{{ active_order }}">
@@ -11,13 +10,7 @@
     <input class="form-control form-control-sm" type="search" name="q"
       placeholder="Title, dataset or request ID" value="{{ request.args.get('q', '') }}">
   </label>
-  <label>Submitted
-    <select class="form-control form-control-sm" name="date">
-      {% for key, text in date_options.items() %}
-        <option value="{{ key }}" {% if key == period %}selected{% endif %}>{{ text }}</option>
-      {% endfor %}
-    </select>
-  </label>
+  {{ date_filter('Submitted', date_options) }}
   <label>Status
     <select class="form-control form-control-sm" name="status">
       <option value="">All statuses</option>
@@ -29,12 +22,5 @@
   </label>
   <label class="failed-only"><input type="checkbox" name="failed" value="1"
     {% if request.args.get('failed') == '1' %}checked{% endif %}> Has failed files</label>
-  <div class="filter-actions">
-    <button class="btn btn-sm btn-primary" type="submit">Apply</button>
-    <a href="{{ request.path }}">Reset</a>
-  </div>
-  <fieldset id="request-range" {% if not custom %}hidden disabled{% endif %}>
-    <label>From <input class="form-control form-control-sm" type="date" name="from" required value="{{ request.args.get('from','') }}"></label>
-    <label>Through <input class="form-control form-control-sm" type="date" name="to" required value="{{ request.args.get('to','') }}"></label>
-  </fieldset>
+  {{ filter_actions() }}
 </form>

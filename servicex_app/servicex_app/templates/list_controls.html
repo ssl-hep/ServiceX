@@ -1,0 +1,22 @@
+{% macro date_filter(label, date_options) %}
+  {% set period = request.args.get('date', 'today') %}
+  <label>{{ label }}
+    <select class="form-control form-control-sm" name="date">
+      {% for key, text in date_options.items() %}
+        <option value="{{ key }}" {% if key == period %}selected{% endif %}>{{ text }}</option>
+      {% endfor %}
+    </select>
+  </label>
+{% endmacro %}
+
+{% macro filter_actions() %}
+  {% set custom = request.args.get('date') == 'custom' %}
+  <div class="filter-actions">
+    <button class="btn btn-sm btn-primary" type="submit">Apply</button>
+    <a href="{{ request.path }}">Reset</a>
+  </div>
+  <fieldset id="request-range" {% if not custom %}hidden disabled{% endif %}>
+    <label>From <input class="form-control form-control-sm" type="date" name="from" required value="{{ request.args.get('from','') }}"></label>
+    <label>Through <input class="form-control form-control-sm" type="date" name="to" required value="{{ request.args.get('to','') }}"></label>
+  </fieldset>
+{% endmacro %}

@@ -245,7 +245,7 @@
       label: th.textContent,
       width: Number(th.dataset.width),
     }));
-    const min = 80,
+    const min = container.dataset.kind === 'datasets' ? 52 : 80,
       max = 1600;
     const clamp = (width) => Math.max(min, Math.min(max, Math.round(width)));
     const hidden = new Set();
@@ -388,6 +388,17 @@
     return attach;
   }
   const restoreColumns = requestColumns(document.getElementById('request-list'));
+  if (!id('body')) {
+    // Dataset lists render server-side. Keep calendar days aligned with
+    // the browser's timestamps when navigating, sorting and paging.
+    filters.elements.tz.value = zone;
+    if (filters.elements.date.value !== 'all' && (params.get('tz') || 'UTC') !== zone) {
+      params.set('tz', zone);
+      location.replace(location.pathname + '?' + params.toString());
+    }
+    times();
+    return;
+  }
   const cancelAll = document.getElementById('cancel-all');
   let previous,
     busy = false;
