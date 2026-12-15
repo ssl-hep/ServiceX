@@ -23,22 +23,22 @@
   }
 </style>
 {% set show_activity = not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
-<div class="content-section col-12">
-  <div class="row justify-content-between align-items-center">
-    <h4 class="mb-3 col-auto">Transformation Request</h4>
-  </div>
+<div class="content-section col-12{% if show_activity %} request-overview{% endif %}">
+  <h4 class="mb-3">Transformation Request</h4>
   {% if show_activity %}
   <link rel="stylesheet" href="{{ url_for('static', filename='activity.css') }}">
-  <section class="activity activity-card mb-4" data-source="{{ url_for('file_activity_data', id_=req.id) }}">
+  <section class="activity activity-card stage-card" data-source="{{ url_for('file_activity_data', id_=req.id) }}">
     <div class="activity-line">
       <strong id="summary">Files by stage</strong>
-      <span id="freshness" role="status">Loading activity</span>
-      <button id="refresh" type="button">Refresh</button>
       <a id="view-files" href="{{ url_for('file_activity', id_=req.id) }}">File activity →</a>
     </div>
     <div class="stage-breakdown">
       <svg id="stage-pie" viewBox="-1 -1 2 2" aria-hidden="true" style="display:none"></svg>
       <div id="stage-legend"></div>
+    </div>
+    <div class="activity-line">
+      <span id="freshness" role="status">Loading activity</span>
+      <button id="refresh" type="button">Refresh</button>
     </div>
     {% if not config.get('TRANSFORMER_VECTOR_ENABLED') %}
     <p class="activity-note warning mx-3">Worker log forwarding is disabled. Files may show only their final results.</p>
@@ -46,7 +46,7 @@
   </section>
   <script defer src="{{ url_for('static', filename='activity.js') }}"></script>
   {% endif %}
-  <dl class="row">
+  <dl class="row request-details">
     <dt class="col-sm-3">Title</dt>
     <dd class="col-sm-9">{{ req.title or "Untitled" }}</dd>
 
