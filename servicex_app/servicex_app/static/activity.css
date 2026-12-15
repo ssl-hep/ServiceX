@@ -33,3 +33,15 @@
   .activity h1 {width:100%}
   #filters {gap:6px; padding:12px}
 }
+.stage-breakdown {display:flex; align-items:center; gap:36px; margin:0 20px 20px}
+#stage-pie {width:160px; flex:none}
+#stage-pie a:hover {opacity:.78}
+#stage-legend {flex:1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr)); gap:4px 24px}
+#stage-legend a {display:grid; grid-template-columns:auto 1fr auto 58px; align-items:center; padding:7px 8px; border-bottom:1px solid #e3eaf0; color:inherit}
+#stage-legend a:hover {background:#f1f5f8}
+#stage-legend a span:last-child {text-align:right; color:#52687b; font-size:.86rem}
+@media(max-width:767px){
+  .stage-breakdown {flex-direction:column; gap:10px; margin:0 12px 14px}
+  #stage-legend {width:100%}
+  #stage-pie {width:125px}
+}

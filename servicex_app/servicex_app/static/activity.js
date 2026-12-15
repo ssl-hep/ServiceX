@@ -9,7 +9,9 @@
     failed: ['Failed', '#c03742'], error: ['Worker error', '#ac334e'],
     stopped: ['No result', '#728190']
   };
-  let selected = '', page = 1, timer, pending, finished = false;
+  const pie = byId('stage-pie');
+  const initial = new URLSearchParams(location.search).get('stage');
+  let selected = Object.hasOwn(stages, initial) ? initial : '', page = 1, timer, pending, finished = false;
   const element = (tag, text, cls) => {
     const el = document.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -51,11 +53,61 @@
     tr.append(name, stage, route, element('td', age(file.age), stale ? 'warning' : ''));
     return tr;
   }
+  function renderPie(data, total) {
+    const legend = byId('stage-legend');
+    const focused = document.activeElement.dataset.key;
+    for (const field of ['status', 'files', 'remaining', 'succeeded', 'failed']) {
+      byId('request-' + field).textContent = data[field]?.toLocaleString() ?? '—';
+    }
+    byId('summary').textContent = 'Files by stage · ' + total.toLocaleString() + ' identified';
+    pie.replaceChildren();
+    legend.replaceChildren();
+    pie.style.display = total ? 'block' : 'none';
+    if (!total) {
+      legend.textContent = data.finished ? 'No files recorded.' : 'Waiting for file discovery…';
+      return;
+    }
+    const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+    const point = fraction => {
+      const angle = 2 * Math.PI * fraction;
+      return [Math.sin(angle), -Math.cos(angle)].join(' ');
+    };
+    let offset = 0;
+    for (const [key, [label, color]] of Object.entries(stages)) {
+      const count = data.counts[key];
+      if (!count) continue;
+      const share = count / total;
+      const percent = (share * 100).toLocaleString(undefined, {maximumFractionDigits:1}) + '%';
+      const url = byId('view-files').href + '?stage=' + key;
+      const link = element('a');
+      link.href = url;
+      link.dataset.key = key;
+      link.append(dot(key), element('span', label), element('strong', count.toLocaleString()),
+                  element('span', percent));
+      legend.append(link);
+      if (focused === key) link.focus({preventScroll:true});
+
+      const slice = svg('a');
+      slice.setAttribute('href', url);
+      slice.setAttribute('tabindex', '-1');
+      const shape = svg(share === 1 ? 'circle' : 'path');
+      if (share === 1) shape.setAttribute('r', '1');
+      else shape.setAttribute('d', 'M0 0 L' + point(offset) + ' A1 1 0 ' +
+        (share > .5 ? 1 : 0) + ' 1 ' + point(offset + share) + ' Z');
+      shape.setAttribute('fill', color);
+      const title = svg('title');
+      title.textContent = label + ' · ' + count + ' (' + percent + ')';
+      slice.append(title, shape);
+      pie.append(slice);
+      offset += share;
+    }
+  }
   function render(data) {
     page = data.page;
     finished = data.finished;
     const counts = data.counts;
     const total = Object.values(counts).reduce((a,b) => a+b, 0);
+    if (pie) return renderPie(data, total);
     byId('summary').textContent = data.status + ' · ' + total.toLocaleString() + ' files';
     byId('results').textContent = (counts.done || 0) + ' complete · ' + (counts.failed || 0) + ' failed';
     const filters = byId('filters');
@@ -98,7 +150,7 @@
     const timeout = setTimeout(() => controller.abort(), 15000);
     const status = byId('freshness');
     try {
-      const params = new URLSearchParams({page, stage:selected});
+      const params = new URLSearchParams(pie ? {summary:1} : {page, stage:selected});
       const response = await fetch(source + '?' + params, {signal:controller.signal});
       if (!response.ok || response.redirected) throw Error();
       const data = await response.json();
@@ -117,8 +169,8 @@
     }
   }
   byId('refresh').onclick = refresh;
-  byId('prev').onclick = () => {page--; refresh();};
-  byId('next').onclick = () => {page++; refresh();};
+  if (!pie) byId('prev').onclick = () => {page--; refresh();};
+  if (!pie) byId('next').onclick = () => {page++; refresh();};
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(timer);
     else if (!finished) refresh();

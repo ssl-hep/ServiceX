@@ -129,6 +129,16 @@ def snapshot(req):
             select(files.c.stage, func.count()).group_by(files.c.stage)
         ).all()
     )
+    if request.args.get("summary") == "1":
+        return dict(
+            status=req.status.string_name,
+            finished=req.status.is_complete,
+            counts=counts,
+            files=req.files,
+            remaining=req.files_remaining,
+            succeeded=req.files_completed,
+            failed=req.files_failed,
+        )
     chosen = request.args.get("stage", "")
     total = counts.get(chosen, 0) if chosen else sum(counts.values())
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)

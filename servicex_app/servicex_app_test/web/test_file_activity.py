@@ -90,6 +90,16 @@ class TestFileActivity(WebTestBase):
         assert len(client.get(DATA + "?page=2").json["files"]) == 2
         assert client.get(URL).status_code == 200
 
+    def test_stage_summary(self, client, job):
+        self.event(job, 1, 1, ATTEMPT, input_path="root://site/private.root")
+        page = client.get("/transformation-request/1234")
+        assert b'id="stage-pie"' in page.data
+        summary = client.get(DATA + "?summary=1").json
+        assert summary["counts"] == {"reading": 1, "waiting": 26}
+        assert summary["files"] == job.files
+        assert "page" not in summary
+        assert summary["finished"] is False
+
     def test_results_win(self, client, job):
         self.event(job, 1, 1, ATTEMPT, input_path="https://one/file")
         for file, status in enumerate(["success", "failure"], 1):

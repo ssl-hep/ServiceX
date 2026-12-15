@@ -22,13 +22,30 @@
     font-size: 0.875rem;
   }
 </style>
-<div class="content-section">
+{% set show_activity = not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
+<div class="content-section col-12">
   <div class="row justify-content-between align-items-center">
     <h4 class="mb-3 col-auto">Transformation Request</h4>
-    {% if not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
-    <a class="col-auto" href="{{ url_for('file_activity', id_=req.id) }}">File activity</a>
-    {% endif %}
   </div>
+  {% if show_activity %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='activity.css') }}">
+  <section class="activity activity-card mb-4" data-source="{{ url_for('file_activity_data', id_=req.id) }}">
+    <div class="activity-line">
+      <strong id="summary">Files by stage</strong>
+      <span id="freshness" role="status">Loading activity</span>
+      <button id="refresh" type="button">Refresh</button>
+      <a id="view-files" href="{{ url_for('file_activity', id_=req.id) }}">File activity →</a>
+    </div>
+    <div class="stage-breakdown">
+      <svg id="stage-pie" viewBox="-1 -1 2 2" aria-hidden="true" style="display:none"></svg>
+      <div id="stage-legend"></div>
+    </div>
+    {% if not config.get('TRANSFORMER_VECTOR_ENABLED') %}
+    <p class="activity-note warning mx-3">Worker log forwarding is disabled. Files may show only their final results.</p>
+    {% endif %}
+  </section>
+  <script defer src="{{ url_for('static', filename='activity.js') }}"></script>
+  {% endif %}
   <dl class="row">
     <dt class="col-sm-3">Title</dt>
     <dd class="col-sm-9">{{ req.title or "Untitled" }}</dd>
@@ -40,7 +57,7 @@
     <dd class="col-sm-9">{{ req.request_id }}</dd>
 
     <dt class="col-sm-3">Status</dt>
-    <dd class="col-sm-9">{{ req.status.string_name }}</dd>
+    <dd class="col-sm-9"><span id="request-status">{{ req.status.string_name }}</span></dd>
 
     {% if config['ENABLE_AUTH'] %}
     <dt class="col-sm-3">Submitted by</dt>
@@ -82,20 +99,20 @@
 
     <dt class="col-sm-3">Files</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status=None) }}">{{ humanize.intcomma(req.files) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status=None) }}"><span id="request-files">{{ humanize.intcomma(req.files) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Files Remaining</dt>
-    <dd class="col-sm-9">{{ humanize.intcomma(req.files_remaining) }}</dd>
+    <dd class="col-sm-9"><span id="request-remaining">{{ humanize.intcomma(req.files_remaining) }}</span></dd>
 
     <dt class="col-sm-3">Files Succeeded</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status='success') }}">{{ humanize.intcomma(req.files_completed) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status='success') }}"><span id="request-succeeded">{{ humanize.intcomma(req.files_completed) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Files Failed</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status='failure') }}">{{ humanize.intcomma(req.files_failed) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status='failure') }}"><span id="request-failed">{{ humanize.intcomma(req.files_failed) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Total Events</dt>
@@ -120,7 +137,7 @@
 </div>
 
 {% set level_badges = {"CRITICAL": "danger", "ERROR": "danger", "WARNING": "warning", "INFO": "info"} %}
-<div class="content-section" id="logs">
+<div class="content-section col-12" id="logs">
   <div class="row justify-content-between align-items-center mb-3">
     <h4 class="col-auto mb-0">Log Messages</h4>
     <div class="dropdown col-auto">
@@ -137,7 +154,7 @@
     </div>
   </div>
 
-  <table class="table table-sm table-bordered table-striped">
+  <table class="table-responsive-md table table-sm table-bordered table-striped">
     <thead class="thead-dark">
       <tr>
         <th scope="col">Time</th>
