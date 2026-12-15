@@ -312,3 +312,121 @@ class TestFileActivity(WebTestBase):
         data = client.get(url, headers=headers).json
         assert not data["files"] and data["rate"] is None
         assert 0 in data["history"]
+
+    def test_request_list_search_and_dates(self, client, job):
+        job.submit_time = datetime.utcnow().replace(hour=12, minute=0)
+        job.title = "Top 100%_Run"
+        job.did = "mc23.Physics"
+        job.files_failed = 1
+        old = self._test_transformation_req(
+            id=2,
+            request_id="yesterday-job",
+            did_id=1,
+            status=TransformStatus.running,
+            submit_time=job.submit_time - timedelta(days=1),
+            title="Top 1000 Run",
+            submitted_by=42,
+            result_format="parquet",
+            result_destination="object-store",
+        )
+        db.session.add(old)
+        db.session.commit()
+
+        def rows(**params):
+            response = client.get(
+                "/global-dashboard",
+                query_string=params,
+                headers={"X-ServiceX-Overview": "1"},
+            )
+            assert response.json["statuses"] == {"Running": 2}
+            return response.json["table"]
+
+        assert job.request_id in rows() and old.request_id not in rows()
+        assert job.request_id not in rows(date="yesterday")
+        assert old.request_id in rows(date="yesterday")
+        assert rows(date="week").count("data-rid=") == 2
+        assert rows(date="all", q="Top").count("data-rid=") == 2
+        assert rows(date="all", q="%_").count("data-rid=") == 1
+        for term in ("1234", "MC23.physics", job.request_id[:9], "top 100%"):
+            assert job.request_id in rows(q=term)
+        assert old.request_id in rows(date="all", q="yesterday-job")
+        assert old.request_id not in rows(date="all", failed=1)
+        assert job.request_id in rows(status="running", failed=1, q="physics")
+        assert job.request_id not in rows(status="complete")
+
+    def test_request_dates_local_midnight(self, client, job):
+        # Los Angeles starts daylight saving on March 8, 2026 (23 hours).
+        headers = {
+            "X-ServiceX-Overview": "1",
+            "X-ServiceX-Timezone": "America/Los_Angeles",
+        }
+        url = "/global-dashboard?date=custom&from=2026-03-08&to=2026-03-08"
+        for stamp, expected in [
+            (datetime(2026, 3, 8, 7, 59), False),
+            (datetime(2026, 3, 8, 8), True),
+            (datetime(2026, 3, 9, 6, 59), True),
+            (datetime(2026, 3, 9, 7), False),
+        ]:
+            job.submit_time = stamp
+            db.session.commit()
+            assert (
+                job.request_id in client.get(url, headers=headers).json["table"]
+            ) == expected
+        assert client.get("/global-dashboard?date=custom").status_code == 400
+        assert (
+            client.get(
+                "/global-dashboard?date=custom&from=2026-03-09&to=2026-03-08"
+            ).status_code
+            == 400
+        )
+
+    def test_failure_evidence_is_per_file_and_attempt(self, client, job):
+        for i in range(1, 6):
+            db.session.add(
+                TransformationResult(
+                    request_id=job.request_id,
+                    file_id=i,
+                    file_path="root://first/path",
+                    transform_status="success" if i == 5 else "failure",
+                )
+            )
+            self.event(job, i, 70, ATTEMPT, input_path="root://first/path?secret")
+            self.event(job, i, 60, SAMPLE, rx_bps=200)
+            self.event(job, i, 50, "Science container completed with status failure.")
+        for i in [1, 5]:
+            self.event(
+                job,
+                i,
+                40,
+                ATTEMPT,
+                input_path="root://cache//root://second/path?secret",
+            )
+        self.event(
+            job,
+            1,
+            30,
+            "Hard Failure: unknown",
+            input_path="root://first/path",
+            log_body="XRootD read error: root://user:secret@second/path",
+        )
+        self.event(job, 2, 30, "Hard Failure: Property naming error: secret")
+        self.event(job, 3, 30, "Error uploading file to object store: secret")
+        self.event(
+            job, 4, 30, "Hard Failure: unknown", log_body="Timeout in unrelated code"
+        )
+        self.event(job, 5, 30, "Science container completed with status success.")
+        response = client.get(DATA)
+        assert b"secret" not in response.data
+        files = {f["id"]: f for f in response.json["files"]}
+        assert files[1]["failure"] == "input"
+        assert files[1]["host"] == "second"
+        assert files[1]["replica_history"] == [
+            dict(host="first", cache=None, traffic=True, outcome="retry"),
+            dict(host="second", cache="cache", traffic=False, outcome=None),
+        ]
+        assert files[2]["failure"] == "selection"
+        assert files[3]["failure"] == "storage"
+        assert files[4]["failure"] == "unknown"
+        assert files[5]["failure"] is None
+        assert files[5]["stage"] == "done"
+        assert files[5]["replica_history"][-1]["outcome"] == "writing"

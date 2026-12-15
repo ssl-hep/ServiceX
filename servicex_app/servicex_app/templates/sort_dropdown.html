@@ -6,7 +6,7 @@
     </button>
     <div class="dropdown-menu" aria-labelledby="dropdownMenuButton">
         {% for sort, order in options %}
-          <a href="?sort={{ sort }}&order={{ order }}{% if request.args.get("group") %}&group={{ request.args.group|urlencode }}&value={{ request.args.get("value","")|urlencode }}{% endif %}" class="dropdown-item">{{ sort.replace('_', ' ').title() }} ({{ order }})</a>
+          <a href="?{{ dict(request.args, sort=sort, order=order, page=1)|urlencode }}" class="dropdown-item">{{ sort.replace('_', ' ').title() }} ({{ order }})</a>
         {% endfor %}
     </div>
   </div>

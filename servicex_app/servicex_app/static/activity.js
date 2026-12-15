@@ -32,6 +32,15 @@
     if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
     return Math.floor(seconds / 3600) + 'h ago';
   }
+  const failureLabels = {
+    input: 'Remote input error reported. The source, cache or network may be involved.',
+    access: 'Remote input access denied. Check permissions or credentials.',
+    missing: 'Remote input reported missing.',
+    selection: 'Requested field unavailable in the dataset.',
+    conversion: 'Output conversion failed after processing.',
+    storage: 'Output could not be saved to object storage.',
+    unknown: 'Cause unknown. No confirmed link to a grid transfer.',
+  };
   function row(file, expanded) {
     const tr = element('tr');
     const name = element('td', file.name);
@@ -47,6 +56,13 @@
     if (file.stage === 'storing') stage.append(element('small', 'Writing results to object storage'));
     if (file.stage === 'queued') stage.append(element('small', 'Dispatch submitted · no worker event yet'));
     if (file.stage === 'discovered') stage.append(element('small', 'No dispatch or worker event yet'));
+    if (file.stage === 'failed') {
+      stage.append(element('small', failureLabels[file.failure] || failureLabels.unknown, 'failure-reason'));
+    } else if (file.stage === 'retry') {
+      stage.append(element('small', 'The attempt failed. No final file result yet.'));
+    } else if (file.stage === 'done' && file.attempts.length > 1) {
+      stage.append(element('small', 'Completed after retry', 'rate'));
+    }
     if (file.steps.length) {
       const details = element('details');
       details.dataset.file = file.id;
@@ -57,11 +73,30 @@
       details.append(list);
       stage.append(details);
     }
-    const route = element('td', file.host ? file.host + ' → ' + (file.site || destination) : '—');
-    if (file.cache) route.append(element('small', 'via ' + file.cache));
-    if (file.attempts.length > 1) {
-      route.append(element('small', 'Attempt ' + file.attempts.length + ' · previous: ' +
-        file.attempts.slice(0, -1).join(', '), 'warning'));
+    const route = element('td');
+    const attempts = file.replica_history || [];
+    if (attempts.length) {
+      attempts.forEach((attempt, index) => {
+        const last = index === attempts.length - 1;
+        const prefix = attempts.length > 1 ? (index + 1) + '. ' : '';
+        const source = prefix + (attempt.host || 'Local / unknown');
+        const entry = element('div', source, 'replica-attempt');
+        if (attempt.cache) entry.append(element('small', 'via ' + attempt.cache));
+        const notes = [];
+        if (attempt.traffic) notes.push('Traffic observed');
+        if (attempt.outcome === 'retry') notes.push('Attempt failed');
+        if (attempt.outcome === 'error') notes.push('Worker error');
+        if (attempt.outcome === 'writing') notes.push('Processing succeeded');
+        if (!last && !attempt.outcome) notes.push('Retried');
+        if (notes.length) entry.append(element('small', notes.join(' · ')));
+        route.append(entry);
+      });
+    } else {
+      route.textContent = file.host ? file.host + ' (listed input)' : 'No replica reported';
+    }
+    if (attempts.length) {
+      const label = file.stage === 'transfer' ? 'Receiving at ' : 'Worker site: ';
+      route.append(element('small', label + (file.site || destination)));
     }
     const stale = file.age >= 120 && !['done','failed','stopped'].includes(file.stage);
     tr.append(name, stage, route, element('td', age(file.age), stale ? 'warning' : ''));
@@ -130,6 +165,7 @@
     if (pie) return renderPie(data, total);
     byId('summary').textContent = data.status + ' · ' + total.toLocaleString() + ' files';
     byId('results').textContent = (counts.done || 0) + ' complete · ' + (counts.failed || 0) + ' failed';
+    byId('failure-note').hidden = !(counts.failed || counts.retry);
     const filters = byId('filters');
     const focused = filters.contains(document.activeElement) && document.activeElement.dataset.key;
     filters.replaceChildren();

@@ -85,8 +85,8 @@
 </table>
 {% if pagination.items %}
 {{ render_pagination(pagination, align='center') }}
-{% elif request.args.get("group") or pagination.page > 1 %}
-<p class="text-center text-muted">No matching requests on this page. <a href="{{ request.path }}">Show all requests</a></p>
+{% elif request.args.get("date", "today") != "all" or request.args.get("group") or request.args.get("status") or request.args.get("q") or request.args.get("failed") or pagination.page > 1 %}
+<p class="text-center text-muted">No matching requests. <a href="{{ request.path }}?date=all">Show all dates and clear filters</a></p>
 {% else %}
 {% include "get_started.html" %}
 {% endif %}

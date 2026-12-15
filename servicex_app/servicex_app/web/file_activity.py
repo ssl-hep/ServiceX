@@ -37,6 +37,38 @@ STAGES = {
     "Science container not responding. Shutting down this transformer.": "error",
 }
 PAGE_SIZE = 25
+HARD_FAILURE = "Hard Failure: "
+STORE_FAILURE = "Error uploading file to object store:"
+
+
+def failure_reason(message, body):
+    """Return only fixed categories. Error text can include signed URLs."""
+    if message.startswith(STORE_FAILURE):
+        return "storage"
+    if message.startswith(HARD_FAILURE + "Sidecar format conversion failed"):
+        return "conversion"
+    if message.startswith(HARD_FAILURE + "Property naming error:"):
+        return "selection"
+    # Science logs can include warnings from unrelated connections. Require
+    # a remote input error signature, never just a rate, a URL or a timeout.
+    for line in (message + "\n" + (body if isinstance(body, str) else "")).splitlines():
+        if re.search(
+            r"(?:TNetXNGFile::(?:Open|ReadBuffer)|XRootD|XrdCl|roots?://)", line, re.I
+        ):
+            if re.search(
+                r"(?:permission denied|not authorized|access denied)", line, re.I
+            ):
+                return "access"
+            if re.search(r"(?:no such file|file not found)", line, re.I):
+                return "missing"
+            if re.search(
+                r"(?:timed? ?out|connection (?:reset|refused)|operation expired|"
+                r"read error|failed to (?:open|read)|unable to open)",
+                line,
+                re.I,
+            ):
+                return "input"
+    return "unknown"
 
 
 def describe(path):
@@ -228,7 +260,7 @@ def snapshot(req):
     ).all()
     # Quick transitions (e.g. conversion and storage) can begin and end
     # between polls. Keep a compact trace of observed steps for this page.
-    attempts, steps = {}, {}
+    attempts, steps, reasons, attempt_details = {}, {}, {}, {}
     if rows:
         events = (
             select(
@@ -236,18 +268,42 @@ def snapshot(req):
                 Log.message,
                 Log.extra["input_path"].as_string(),
                 Log.extra["rx_bps"].as_float(),
+                case(
+                    (
+                        Log.message.startswith(HARD_FAILURE),
+                        Log.extra["log_body"].as_string(),
+                    )
+                ),
             )
             .where(
-                *scope, Log.message.in_(STAGES), key.in_([str(row.id) for row in rows])
+                *scope,
+                Log.message.in_(STAGES)
+                | Log.message.startswith(HARD_FAILURE)
+                | Log.message.startswith(STORE_FAILURE),
+                key.in_([str(row.id) for row in rows]),
             )
             .order_by((Log.message == SUBMITTED).desc(), Log.timestamp, Log.id)
         )
-        for fid, message, path, rate in db.session.execute(events):
+        for fid, message, path, rate, body in db.session.execute(events):
+            records = attempt_details.setdefault(fid, [])
+            if message not in STAGES:
+                reasons[fid] = failure_reason(message, body)
+                continue
             if message == ATTEMPT and isinstance(path, str):
-                attempts.setdefault(fid, []).append(describe(path))
+                reasons.pop(fid, None)
+                replica = describe(path)
+                attempts.setdefault(fid, []).append(replica)
+                records.append(
+                    dict(host=replica[1], cache=replica[2], traffic=False, outcome=None)
+                )
             step = STAGES[message]
             if message == SAMPLE and isinstance(rate, (int, float)) and rate > 0:
                 step = "transfer"
+            if records:
+                if step == "transfer":
+                    records[-1]["traffic"] = True
+                elif step in ("retry", "writing", "error"):
+                    records[-1]["outcome"] = step
             trace = steps.setdefault(fid, [])
             if not trace or trace[-1] != step:
                 trace.append(step)
@@ -277,6 +333,12 @@ def snapshot(req):
                 site=worker_site if worker_site and worker_site != "unknown" else None,
                 steps=steps.get(str(row.id), []),
                 attempts=[h or "Local / unknown" for _, h, _ in history],
+                replica_history=attempt_details.get(str(row.id), []),
+                failure=(
+                    reasons.get(str(row.id), "unknown")
+                    if row.stage == "failed"
+                    else None
+                ),
                 age=age,
                 stage=row.stage,
                 rate=rate if isinstance(rate, int) and rate >= 0 else None,

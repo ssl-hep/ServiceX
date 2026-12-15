@@ -21,9 +21,10 @@
   <p class="activity-note warning">Worker log forwarding is disabled. Files may show only their final results.</p>
   {% endif %}
   <p class="activity-note">Lookup finds input files. Workers can start before lookup finishes and stream data while transforming. Transfer is estimated from recent traffic to the requested replica or cache host and port. Redirects and short reads can be missed. Other connections to that endpoint can contribute.</p>
+  <p class="activity-note" id="failure-note" hidden>A failed attempt can be retried at another replica. A file is marked failed only after a final result. A transfer sample alone cannot identify the cause.</p>
   <div class="activity-card">
     <table>
-      <thead><tr><th>Input file</th><th>Last reported stage</th><th>Replica → ServiceX site</th><th>Last event</th></tr></thead>
+      <thead><tr><th>Input file</th><th>Last reported stage</th><th>Requested replicas</th><th>Last event</th></tr></thead>
       <tbody id="activity-rows"></tbody>
     </table>
     <div class="activity-line" id="pager" hidden>

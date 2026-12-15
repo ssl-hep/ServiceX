@@ -3,6 +3,18 @@
   const params = new URLSearchParams(location.search);
   const group = params.get('group'),
     value = params.get('value');
+  const filters = document.getElementById('request-filters');
+  const range = document.getElementById('request-range');
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  function dates() {
+    range.disabled = range.hidden = filters.elements.date.value !== 'custom';
+    const from = filters.elements.from;
+    const to = filters.elements.to;
+    to.min = from.value;
+    from.max = to.value;
+  }
+  filters.addEventListener('change', dates);
+  dates();
   const colors = {
     done: '#10977f',
     transfer: '#2776dc',
@@ -63,6 +75,7 @@
   function link(kind, key) {
     const url = new URL(location.href);
     for (const name of ['page', 'group', 'value']) url.searchParams.delete(name);
+    if (kind === 'status') url.searchParams.delete('status');
     if (kind && !(kind === group && key === value)) {
       url.searchParams.set('group', kind);
       url.searchParams.set('value', key);
@@ -231,7 +244,7 @@
     busy = true;
     try {
       const res = await fetch(location.href, {
-        headers: { 'X-ServiceX-Overview': '1' },
+        headers: { 'X-ServiceX-Overview': '1', 'X-ServiceX-Timezone': zone },
         cache: 'no-store',
       });
       if (!res.ok) throw Error();
@@ -248,6 +261,7 @@
         table
           .querySelectorAll('[data-state="Running"] [id^="replicas-"]')
           .forEach((cell) => (cell.textContent = saved.get(cell.id) || '-'));
+        document.getElementById('request-count').textContent = table.firstElementChild.dataset.total;
         times();
         previous = data.table;
       }

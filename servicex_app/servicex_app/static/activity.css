@@ -56,3 +56,6 @@
 .activity details {font-size:.82rem; margin-top:5px}
 .activity summary {color:#165fa7; cursor:pointer}
 .activity details ol {padding-left:1.3rem; margin:5px 0}
+.activity .failure-reason {color:#9a303c; font-weight:500}
+.replica-attempt + .replica-attempt {margin-top:6px; padding-top:6px; border-top:1px solid #e3eaf0}
+#failure-note {padding:9px 12px; background:#f1f5fa; border-left:3px solid #819abc}

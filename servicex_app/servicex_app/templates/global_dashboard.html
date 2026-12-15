@@ -9,9 +9,10 @@
     {% include "dashboard_overview.html" %}
     <div class="content-section request-panel">
       <div class="row justify-content-between align-items-center">
-        <h4 class="mb-3 col-auto">Transformation Requests</h4>
+        <h4 class="mb-3 col-auto">Transformation Requests <span id="request-count">{{ pagination.total }}</span></h4>
         {{ sort_dropdown(dropdown_options, active_sort, active_order) }}
       </div>
+      {% include "dashboard_filters.html" %}
       <div id="request-list">{{ requests_table(pagination, humanize) }}</div>
     </div>
   </div>
