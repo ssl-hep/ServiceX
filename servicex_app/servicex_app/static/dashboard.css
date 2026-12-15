@@ -1,0 +1,352 @@
+#overview,
+.request-panel,
+#ov-filter {
+  --ink: #182e49;
+  --muted: #536881;
+  --border: #dce4ed;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+#overview,
+.request-panel {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 2px 5px #15294207;
+  margin-bottom: 16px;
+}
+#overview h2,
+.request-panel h4 {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+  margin: 0;
+}
+.ov-heading,
+#ov-filter {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 20px;
+}
+#ov-sync {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+#ov-sync.live:before,
+.ov-dot {
+  display: inline-block;
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+#ov-sync.live:before {
+  background: #079777;
+  margin-right: 6px;
+}
+#ov-toggle,
+#ov-filter a {
+  font-size: 13px;
+  color: #225eb4;
+  border: 0;
+  background: none;
+  padding: 3px;
+  font-weight: 550;
+}
+#ov-toggle:after {
+  content: '⌃';
+  margin-left: 6px;
+}
+#ov-toggle[aria-expanded='false']:after {
+  content: '⌄';
+}
+.ov-stats,
+.ov-charts {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  border-top: 1px solid var(--border);
+}
+.ov-stats {
+  background: #f5f8fc;
+  padding: 11px 0;
+}
+.ov-stats > div,
+.ov-charts > section {
+  padding: 0 20px;
+  min-width: 0;
+}
+.ov-stats > div + div,
+.ov-charts > section + section {
+  border-left: 1px solid var(--border);
+}
+.ov-stats span,
+#overview small {
+  font-size: 12px;
+  color: var(--muted);
+  display: block;
+}
+.ov-stats strong {
+  display: block;
+  font-size: 24px;
+  line-height: 1.28;
+  letter-spacing: -0.6px;
+}
+#ov-rate {
+  color: #126aca;
+}
+#ov-failed.alerting {
+  color: #c2394b;
+}
+.ov-charts {
+  grid-template-columns: repeat(3, 1fr);
+  padding: 16px 0 14px;
+}
+#overview h3 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 0;
+  line-height: 1.4;
+}
+.ov-plot {
+  display: flex;
+  align-items: center;
+  gap: 5%;
+  margin-top: 8px;
+  min-height: 120px;
+}
+.ov-ring {
+  width: 40%;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.ov-ring path {
+  cursor: pointer;
+  stroke: white;
+  stroke-width: 1.4px;
+  transition: opacity 0.15s;
+}
+.ov-ring path:hover,
+.ov-ring .dim {
+  opacity: 0.55;
+}
+.ov-ring text {
+  fill: var(--ink);
+  text-anchor: middle;
+  font-weight: 650;
+  font-size: 20px;
+}
+.ov-ring text + text {
+  font-weight: 400;
+  fill: var(--muted);
+  font-size: 11px;
+}
+.ov-keys {
+  flex: 1;
+  min-width: 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.ov-keys a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: #334b65;
+  font-size: 12px;
+  line-height: 18px;
+}
+.ov-keys a:hover,
+.ov-keys a.active {
+  background: #eaf2ff;
+  text-decoration: none;
+  color: #0b519e;
+}
+.ov-keys b {
+  margin-left: auto;
+  font-weight: 600;
+}
+.ov-trend {
+  border-top: 1px solid var(--border);
+  padding: 11px 20px 8px;
+}
+#overview .ov-trend h3,
+#overview .ov-trend small {
+  display: inline-block;
+  margin-right: 10px;
+}
+#ov-history {
+  position: relative;
+  height: 92px;
+}
+#ov-history svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+#ov-history text {
+  font-size: 11px;
+  fill: var(--muted);
+}
+#ov-history output {
+  position: absolute;
+  top: 0;
+  background: #182e49;
+  color: white;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.ov-empty {
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  margin: auto;
+}
+#ov-history .ov-empty {
+  padding-top: 30px;
+}
+#ov-filter {
+  margin-bottom: 12px;
+  padding: 6px 14px;
+  background: #eaf2ff;
+  border-radius: 6px;
+  font-size: 14px;
+  justify-content: space-between;
+}
+#ov-note {
+  font-size: 13px;
+  padding: 8px 20px;
+  background: #fff7dc;
+}
+.request-panel .table {
+  font-size: 13px;
+  color: var(--ink);
+  vertical-align: middle;
+}
+.request-panel .table td,
+.request-panel .table th {
+  vertical-align: middle;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+.request-panel .table thead th {
+  background: #edf2f8;
+  color: #3e5672;
+  white-space: nowrap;
+}
+.request-panel .table-striped tbody tr:nth-of-type(odd) {
+  background: white;
+}
+.request-panel .table-striped tbody tr:hover {
+  background: #f7faff;
+}
+.request-panel .table a {
+  color: #165fad;
+}
+.request-panel .table img {
+  height: 18px;
+  margin-right: 5px;
+}
+.request-panel .table .btn-danger {
+  background: white;
+  color: #b12639;
+  border-color: #e3bfc6;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.request-panel .table .btn-danger:hover {
+  background: #ffeef1;
+}
+.request-panel .progress {
+  height: 13px;
+  margin-top: 3px;
+  background: #e4ebf5;
+  min-width: 86px;
+}
+.request-panel .progress-bar {
+  background: #2874cf;
+  font-size: 11px;
+}
+.request-panel .progress-bar.bg-warning {
+  color: #332406;
+}
+@media (max-width: 1199px) {
+  .ov-charts > section,
+  .ov-stats > div {
+    padding: 0 12px;
+  }
+  .ov-ring {
+    width: 37%;
+  }
+  .ov-plot {
+    gap: 3%;
+  }
+}
+@media (max-width: 991px) {
+  .ov-plot {
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ov-ring {
+    width: 106px;
+  }
+  .ov-keys {
+    width: 100%;
+  }
+  .ov-stats strong {
+    font-size: 20px;
+  }
+}
+@media (max-width: 767px) {
+  .ov-heading {
+    padding: 10px 12px;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ov-heading h2 {
+    flex: 1;
+  }
+  #ov-sync {
+    order: 3;
+    width: 100%;
+  }
+  .ov-stats {
+    grid-template-columns: repeat(2, 1fr);
+    row-gap: 10px;
+  }
+  .ov-stats > div:nth-child(odd) {
+    border: 0;
+  }
+  .ov-charts {
+    grid-template-columns: 1fr;
+    padding: 0;
+  }
+  .ov-charts > section,
+  .ov-charts > section + section {
+    padding: 12px 16px;
+    border-left: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .ov-plot {
+    flex-direction: row;
+    gap: 6%;
+    min-height: 88px;
+  }
+  .ov-ring {
+    width: 35%;
+    max-width: 114px;
+  }
+  .ov-trend {
+    padding: 10px 12px;
+    border: 0;
+  }
+  .request-panel {
+    padding: 12px;
+  }
+}

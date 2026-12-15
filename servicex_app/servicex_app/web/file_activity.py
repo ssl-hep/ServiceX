@@ -73,17 +73,16 @@ def file_activity(id_):
     )
 
 
-def snapshot(req):
+def latest_activity(request_ids, now, *, include_source=False):
     # Cast IDs to text so malformed log metadata cannot cause an integer
     # conversion failure. Vector may receive the same ID as a number or string.
     key = cast(Log.extra["file_id"].as_string(), String)
     scope = (
-        Log.request_id == req.request_id,
+        Log.request_id.in_(request_ids),
         (Log.component == "transformer_sidecar")
         | ((Log.component == "servicex_app") & (Log.message == SUBMITTED)),
         Log.timestamp.isnot(None),
     )
-    now = datetime.now(timezone.utc)
     # Only fresh, positive samples are evidence of inbound traffic. Remote
     # input can be streamed throughout the science container's computation.
     phase = case(
@@ -97,15 +96,35 @@ def snapshot(req):
         ),
         else_=case(STAGES, value=Log.message),
     )
+    partition = (Log.request_id, key)
+    columns = []
+    if include_source:
+        # An attempt carries the requested URI. Socket samples only carry rates.
+        columns.append(
+            func.first_value(
+                case((Log.message == ATTEMPT, Log.extra["input_path"].as_string()))
+            )
+            .over(
+                partition_by=partition,
+                order_by=(
+                    (Log.message == ATTEMPT).desc(),
+                    Log.timestamp.desc(),
+                    Log.id.desc(),
+                ),
+            )
+            .label("source")
+        )
     ranked = (
         select(
+            *columns,
+            Log.request_id,
             key.label("fid"),
             Log.id.label("event"),
             Log.timestamp.label("stamp"),
             phase.label("phase"),
             func.row_number()
             .over(
-                partition_by=key,
+                partition_by=partition,
                 order_by=(
                     (Log.message == SUBMITTED).asc(),
                     Log.timestamp.desc(),
@@ -128,6 +147,12 @@ def snapshot(req):
         .cte("latest")
         .prefix_with("MATERIALIZED", dialect="sqlite")
     )
+    return latest, scope, key
+
+
+def snapshot(req):
+    now = datetime.now(timezone.utc)
+    latest, scope, key = latest_activity([req.request_id], now)
     # A dataset can be shared by requests. Pending requests have not
     # published those files to their workers yet.
     lookup = {

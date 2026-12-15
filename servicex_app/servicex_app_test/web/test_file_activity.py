@@ -214,3 +214,101 @@ class TestFileActivity(WebTestBase):
         with client.session_transaction() as session:
             session.update(user_id=17, admin=True)
         assert client.get(DATA).status_code == 200
+
+    def test_dashboard_scope_and_shared_dataset(self, client, job):
+        headers = {"X-ServiceX-Overview": "1"}
+        client.application.config["ENABLE_AUTH"] = True
+        self.event(job, 1, 42, ATTEMPT, input_path="root://old.bnl.gov/a")
+        self.event(
+            job, 1, 12, ATTEMPT, input_path="root://cache//root://x.cern.ch/a?secret"
+        )
+        self.event(job, 1, 1, SAMPLE, rx_bps=123, place={"pod": "first"})
+        self.event(job, 2, 60, SAMPLE, rx_bps=100)
+        self.event(job, 3, 2, SAMPLE, rx_bps=20, place={"pod": "first"})
+        db.session.add(
+            TransformationResult(
+                request_id=job.request_id,
+                file_id=3,
+                file_path="root://host/a",
+                transform_status="failure",
+            )
+        )
+        other = self._test_transformation_req(
+            id=2,
+            request_id="other-user",
+            did_id=1,
+            status=TransformStatus.running,
+            submitted_by=17,
+            result_format="parquet",
+            result_destination="object-store",
+        )
+        db.session.add(other)
+        self.event(other, 1, 3, SAMPLE, rx_bps=500, place={"pod": "second"})
+        with client.session_transaction() as sess:
+            sess.update(is_authenticated=True, user_id=42)
+        assert client.get("/global-dashboard", headers=headers).status_code == 401
+        response = client.get("/dashboard", headers=headers)
+        assert response.cache_control.no_store
+        data = response.json
+        assert "other-user" not in data["table"]
+        assert b"secret" not in response.data
+        assert data["statuses"] == {"Running": 1}
+        assert data["sites"] == {"CERN": 1}
+        assert data["files"] == {
+            "failed": 1,
+            "transform": 1,
+            "transfer": 1,
+            "discovered": 24,
+        }
+        assert data["remaining"] == 26
+        assert data["rate"] == 123
+        assert data["workers"] == 1
+        assert len(data["history"]) == 90
+        assert sum(x or 0 for x in data["history"]) == 243
+        with client.session_transaction() as sess:
+            sess.update(admin=True)
+        data = client.get(
+            "/global-dashboard?group=site&value=CERN", headers=headers
+        ).json
+        assert "other-user" not in data["table"] and job.request_id in data["table"]
+        assert data["rate"] == 623 and data["workers"] == 2
+        assert sum(data["files"].values()) == 54
+        assert data["sites"] == {"CERN": 1, "Unknown": 1}
+        assert data["files"]["failed"] == 1
+        assert data["files"]["discovered"] == 50
+
+    def test_dashboard_all_pages(self, client, job):
+        headers = {"X-ServiceX-Overview": "1"}
+        for i in range(16):
+            db.session.add(
+                self._test_transformation_req(
+                    id=i + 1,
+                    request_id=f"finished-{i}",
+                    did_id=1,
+                    status=TransformStatus.complete,
+                    submitted_by=42,
+                    result_format="parquet",
+                    result_destination="object-store",
+                )
+            )
+        self.event(job, 2, 5, SAMPLE, rx_bps=0)
+        self.event(job, 1, 1000, SAMPLE, rx_bps=1234)
+        url = "/global-dashboard"
+        data = client.get(url, headers=headers).json
+        assert data["statuses"] == {"Complete": 16, "Running": 1}
+        assert job.request_id not in data["table"]
+        assert data["rate"] == 0 and data["sites"] == {}
+        assert [x for x in data["history"] if x is not None] == [0]
+        assert data["files"] == {"transform": 2, "discovered": 25}
+        assert job.request_id in client.get(url + "?group=file&value=transform").text
+        page = client.get(
+            url + "?group=status&value=Complete&page=2", headers=headers
+        ).json
+        assert page["table"].count("data-rid=") == 1
+        assert job.request_id not in page["table"]
+        assert page["statuses"] == data["statuses"]
+        job.status = TransformStatus.complete
+        db.session.commit()
+        data = client.get(url, headers=headers).json
+        assert not data["files"] and data["rate"] is None
+        assert 0 in data["history"]
