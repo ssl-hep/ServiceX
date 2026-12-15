@@ -236,6 +236,158 @@
       .tz(moment.tz.guess())
       .format('z');
   }
+  function requestColumns(container) {
+    const picker = document.getElementById('request-columns');
+    const storageKey = 'servicex-columns:' + location.pathname;
+    const headers = () => Array.from(container.querySelectorAll('thead th[data-column]'));
+    const columns = headers().map((th) => ({
+      key: th.dataset.column,
+      label: th.textContent,
+      width: Number(th.dataset.width),
+    }));
+    const min = 80,
+      max = 1600;
+    const clamp = (width) => Math.max(min, Math.min(max, Math.round(width)));
+    const hidden = new Set();
+    const widths = new Map();
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey));
+      for (const { key } of columns) {
+        if (saved?.hidden?.includes(key)) hidden.add(key);
+        const width = saved?.widths?.[key];
+        if (Number.isFinite(width)) widths.set(key, clamp(width));
+      }
+    } catch {
+      /* Preferences are optional. */
+    }
+    if (hidden.size === columns.length) hidden.clear();
+
+    function save() {
+      try {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            hidden: Array.from(hidden),
+            widths: Object.fromEntries(widths),
+          }),
+        );
+      } catch {
+        /* Keep changes for the current page. */
+      }
+    }
+
+    function layout() {
+      const table = container.querySelector('table');
+      const visible = columns.filter((c) => !hidden.has(c.key));
+      const base = visible.reduce((sum, c) => sum + (widths.get(c.key) ?? c.width), 0);
+      const flexible = visible.filter((c) => !widths.has(c.key));
+      const extra = Math.max(0, container.clientWidth - base) / (flexible.length || 1);
+      let total = 0;
+      headers().forEach((th, i) => {
+        const { key, width } = columns[i];
+        if (hidden.has(key)) return;
+        const size = widths.get(key) ?? Math.floor(width + extra);
+        th.style.width = size + 'px';
+        th.lastElementChild.setAttribute('aria-valuenow', size);
+        total += size;
+      });
+      table.style.width = total + 'px';
+    }
+
+    function attach() {
+      const rows = Array.from(container.querySelector('table').rows);
+      headers().forEach((th, i) => {
+        const { key, label } = columns[i];
+        for (const row of rows) row.cells[i].hidden = hidden.has(key);
+        if (th.lastElementChild) return;
+        const handle = node(th, 'span', null, {
+          class: 'column-resize',
+          role: 'separator',
+          tabindex: 0,
+          'aria-label': 'Resize ' + label,
+          'aria-orientation': 'vertical',
+          'aria-valuemin': min,
+          'aria-valuemax': max,
+          title: 'Drag or use left and right arrows to resize. Double-click to reset.',
+        });
+        const resize = (width) => {
+          // Keep the left edge stationary while the right edge follows the pointer.
+          for (const cell of Array.from(th.parentElement.cells).slice(0, i)) {
+            if (!cell.hidden && !widths.has(cell.dataset.column)) {
+              widths.set(cell.dataset.column, cell.offsetWidth);
+            }
+          }
+          widths.set(key, clamp(width));
+          layout();
+        };
+        let start;
+        handle.onpointerdown = (e) => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          handle.setPointerCapture(e.pointerId);
+          handle.classList.add('dragging');
+          start = th.offsetWidth - e.clientX;
+        };
+        handle.onpointermove = (e) => {
+          if (handle.hasPointerCapture(e.pointerId)) resize(start + e.clientX);
+        };
+        handle.onlostpointercapture = () => {
+          handle.classList.remove('dragging');
+          save();
+        };
+        handle.onkeydown = (e) => {
+          if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+          e.preventDefault();
+          resize(th.offsetWidth + (e.key === 'ArrowRight' ? 10 : -10));
+          save();
+        };
+        handle.ondblclick = () => {
+          widths.delete(key);
+          layout();
+          save();
+        };
+      });
+      layout();
+    }
+
+    const choices = picker.querySelector('.column-choices');
+    function sync() {
+      for (const input of choices.querySelectorAll('input')) {
+        input.checked = !hidden.has(input.value);
+        input.disabled = input.checked && hidden.size === columns.length - 1;
+      }
+      attach();
+    }
+    for (const { key, label } of columns) {
+      const item = node(choices, 'label');
+      const input = node(item, 'input', null, { type: 'checkbox', value: key });
+      item.append(label);
+      input.onchange = () => {
+        if (input.checked) hidden.delete(key);
+        else hidden.add(key);
+        sync();
+        save();
+      };
+    }
+    picker.querySelector('button').onclick = () => {
+      widths.clear();
+      hidden.clear();
+      sync();
+      save();
+    };
+    document.addEventListener('click', (e) => {
+      if (!picker.contains(e.target)) picker.open = false;
+    });
+    picker.onkeydown = (e) => {
+      if (e.key === 'Escape') {
+        picker.open = false;
+        picker.querySelector('summary').focus();
+      }
+    };
+    sync();
+    new ResizeObserver(layout).observe(container);
+    return attach;
+  }
+  const restoreColumns = requestColumns(document.getElementById('request-list'));
   const cancelAll = document.getElementById('cancel-all');
   let previous,
     busy = false;
@@ -250,18 +402,33 @@
       if (!res.ok) throw Error();
       const data = await res.json();
       const table = document.getElementById('request-list');
-      if (data.table !== previous && !table.contains(document.activeElement)) {
+      const focusedColumn = document.activeElement.closest('#request-list .column-resize')
+        ?.parentElement.dataset.column;
+      if (
+        data.table !== previous &&
+        !table.querySelector('.dragging') &&
+        (focusedColumn || !table.contains(document.activeElement))
+      ) {
         const saved = new Map(
           Array.from(table.querySelectorAll('[id^="replicas-"]'), (cell) => [
             cell.id,
             cell.textContent,
           ]),
         );
+        const scrollLeft = table.firstElementChild.scrollLeft;
         table.innerHTML = data.table;
+        restoreColumns();
+        if (focusedColumn) {
+          table
+            .querySelector(`[data-column="${focusedColumn}"] .column-resize`)
+            ?.focus({ preventScroll: true });
+        }
+        table.firstElementChild.scrollLeft = scrollLeft;
         table
           .querySelectorAll('[data-state="Running"] [id^="replicas-"]')
           .forEach((cell) => (cell.textContent = saved.get(cell.id) || '-'));
-        document.getElementById('request-count').textContent = table.firstElementChild.dataset.total;
+        document.getElementById('request-count').textContent =
+          table.firstElementChild.dataset.total;
         times();
         previous = data.table;
       }
