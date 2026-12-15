@@ -54,3 +54,25 @@ def test_skip_local():
     with patch.object(grid, "Thread") as thread:
         with grid.monitor_input("/data/file", Mock(), {}):
             thread.assert_not_called()
+
+
+@pytest.mark.parametrize("before_dns", [True, False])
+def test_read_ends_before_baseline(before_dns):
+    stop, logger = Mock(), Mock()
+    stop.wait.return_value = before_dns
+    stop.is_set.return_value = True
+    with patch.object(grid.socket, "getaddrinfo") as resolve, patch.object(
+        grid, "counters"
+    ) as counters:
+        grid.sample(stop, 1094, "source", logger, {})
+        assert resolve.called == (not before_dns)
+        counters.assert_not_called()
+        logger.info.assert_not_called()
+
+
+def test_sampler_start_failure_does_not_block_science():
+    with patch.object(grid, "Thread") as thread:
+        thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+        with grid.monitor_input("https://source/file", Mock(), {}):
+            thread.return_value.start.assert_called_once()
+        thread.return_value.join.assert_not_called()
