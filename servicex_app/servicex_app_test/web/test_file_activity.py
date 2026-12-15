@@ -26,6 +26,7 @@ class TestFileActivity(WebTestBase):
 
     @pytest.fixture
     def job(self, client):
+        client.application.config["TRANSFORMER_VECTOR_ENABLED"] = True
         with client.application.app_context():
             dataset = Dataset(
                 id=1,
@@ -79,8 +80,14 @@ class TestFileActivity(WebTestBase):
         assert response.cache_control.no_store
         assert b"secret" not in response.data
         data = response.json
-        assert data["counts"] == {"reading": 2, "upload": 1, "waiting": 24}
-        first, second = client.get(DATA + "?stage=reading").json["files"]
+        assert data["counts"] == {
+            "transfer": 1,
+            "transform": 1,
+            "storing": 1,
+            "queued": 24,
+        }
+        (first,) = client.get(DATA + "?stage=transfer").json["files"]
+        (second,) = client.get(DATA + "?stage=transform").json["files"]
         assert first["attempts"] == ["first", "second"]
         assert first["site"] == "Chicago"
         assert first["cache"] == "cache"
@@ -95,10 +102,55 @@ class TestFileActivity(WebTestBase):
         page = client.get("/transformation-request/1234")
         assert b'id="stage-pie"' in page.data
         summary = client.get(DATA + "?summary=1").json
-        assert summary["counts"] == {"reading": 1, "waiting": 26}
+        assert summary["counts"] == {"opening": 1, "queued": 26}
         assert summary["files"] == job.files
         assert "page" not in summary
         assert summary["finished"] is False
+
+    def test_lookup_and_workers_overlap(self, client, job):
+        job.status = TransformStatus.pending_lookup
+        db.session.commit()
+        assert client.get(DATA).json["counts"] == {"lookup": 27}
+        job.status = TransformStatus.lookup
+        self.event(job, 1, 1, SAMPLE, rx_bps=0, port=1094)
+        self.event(job, 2, 1, SAMPLE, rx_bps=200, port=1094)
+        summary = client.get(
+            DATA + "?summary=1", base_url="https://servicex.af.uchicago.edu"
+        ).json
+        assert summary["lookup"] == "active"
+        assert summary["site"] == "UChicago"
+        assert summary["counts"] == {"transform": 1, "transfer": 1, "queued": 25}
+
+    def test_worker_stages(self, client, job):
+        for i, message in enumerate(
+            [
+                "got transform request.",
+                ATTEMPT,
+                "Worker started transformation.",
+                "Science container completed with status success.",
+                "Worker converting output.",
+                "Uploading file to object store.",
+                "Worker recording result.",
+                "Science container completed with status failure.",
+            ],
+            1,
+        ):
+            self.event(job, i, i, message)
+        client.application.config["TRANSFORMER_VECTOR_ENABLED"] = False
+        data = client.get(DATA).json
+        assert data["counts"] == {
+            "starting": 1,
+            "opening": 1,
+            "transform": 1,
+            "writing": 1,
+            "converting": 1,
+            "storing": 1,
+            "saving": 1,
+            "retry": 1,
+            "unknown": 19,
+        }
+        assert data["lookup"] == "complete"
+        assert data["site"] == "ServiceX"
 
     def test_results_win(self, client, job):
         self.event(job, 1, 1, ATTEMPT, input_path="https://one/file")

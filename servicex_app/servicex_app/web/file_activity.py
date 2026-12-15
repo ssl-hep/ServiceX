@@ -1,7 +1,7 @@
 """File activity from the same Vector events and results used by request details."""
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from flask import abort, current_app, jsonify, render_template, request, session
@@ -13,6 +13,7 @@ from servicex_app.models import (
     LogMessage as Log,
     TransformationResult as Result,
     TransformRequest,
+    TransformStatus,
     db,
 )
 
@@ -20,12 +21,15 @@ ATTEMPT = "trying to transform file"
 SAMPLE = "Grid socket sample"
 STAGES = {
     "got transform request.": "starting",
-    ATTEMPT: "reading",
-    SAMPLE: "reading",
+    ATTEMPT: "opening",
+    "Worker started transformation.": "transform",
+    SAMPLE: "transform",
     "Science container completed with status success.": "writing",
     "Science container completed with status failure.": "retry",
-    "Uploading file to object store.": "upload",
+    "Worker converting output.": "converting",
+    "Uploading file to object store.": "storing",
     "File uploaded to object store.": "saving",
+    "Worker recording result.": "saving",
     "File processed.": "saving",
     "Received exception doing transform": "error",
     "Science container not responding. Shutting down this transformer.": "error",
@@ -76,12 +80,26 @@ def snapshot(req):
         Log.component == "transformer_sidecar",
         Log.timestamp.isnot(None),
     )
+    now = datetime.now(timezone.utc)
+    # Only fresh, positive samples are evidence of inbound traffic. Remote
+    # input can be streamed throughout the science container's computation.
+    phase = case(
+        (
+            and_(
+                Log.message == SAMPLE,
+                Log.timestamp > now - timedelta(seconds=30),
+                Log.extra["rx_bps"].as_float() > 0,
+            ),
+            "transfer",
+        ),
+        else_=case(STAGES, value=Log.message),
+    )
     ranked = (
         select(
             key.label("fid"),
             Log.id.label("event"),
             Log.timestamp.label("stamp"),
-            case(STAGES, value=Log.message).label("phase"),
+            phase.label("phase"),
             func.row_number()
             .over(
                 partition_by=key,
@@ -106,13 +124,29 @@ def snapshot(req):
         .cte("latest")
         .prefix_with("MATERIALIZED", dialect="sqlite")
     )
+    # A dataset can be shared by requests. Pending requests have not
+    # published those files to their workers yet.
+    lookup = {
+        TransformStatus.submitted: "pending",
+        TransformStatus.pending_lookup: "active",
+        TransformStatus.lookup: "active",
+        TransformStatus.bad_dataset: "failed",
+        TransformStatus.running: "complete",
+        TransformStatus.complete: "complete",
+    }.get(req.status, "stopped")
+    if req.status in (TransformStatus.submitted, TransformStatus.pending_lookup):
+        fallback = "lookup"
+    elif current_app.config.get("TRANSFORMER_VECTOR_ENABLED"):
+        fallback = "queued"
+    else:
+        fallback = "unknown"
     stage = case(
         (Result.transform_status == "success", "done"),
         (Result.id.isnot(None), "failed"),
         else_=(
             "stopped"
             if req.status.is_complete
-            else func.coalesce(latest.c.phase, "waiting")
+            else func.coalesce(latest.c.phase, fallback)
         ),
     )
     files = (
@@ -129,11 +163,20 @@ def snapshot(req):
             select(files.c.stage, func.count()).group_by(files.c.stage)
         ).all()
     )
+    host = request.host.split(":")[0].lower()
+    site = current_app.config.get("FILE_ACTIVITY_SITE") or (
+        "UChicago" if host.endswith(".uchicago.edu") else "ServiceX"
+    )
+    overview = dict(
+        status=req.status.string_name,
+        finished=req.status.is_complete,
+        counts=counts,
+        lookup=lookup,
+        site=site,
+    )
     if request.args.get("summary") == "1":
         return dict(
-            status=req.status.string_name,
-            finished=req.status.is_complete,
-            counts=counts,
+            **overview,
             files=req.files,
             remaining=req.files_remaining,
             succeeded=req.files_completed,
@@ -154,7 +197,7 @@ def snapshot(req):
     )
     if chosen:
         query = query.where(files.c.stage == chosen)
-    inactive = ("waiting", "done", "failed", "stopped")
+    inactive = ("lookup", "queued", "unknown", "done", "failed", "stopped")
     rows = db.session.execute(
         query.order_by(
             files.c.stage.in_(inactive), files.c.stamp.desc().nullslast(), File.id
@@ -175,7 +218,6 @@ def snapshot(req):
                 attempts.setdefault(fid, []).append(describe(path))
 
     items = []
-    now = datetime.now(timezone.utc)
     for row in rows:
         history = attempts.get(str(row.id), [])
         name, host, cache = history[-1] if history else describe(row.file_path or "")
@@ -186,7 +228,11 @@ def snapshot(req):
         extra = row.extra or {}
         place = extra.get("place")
         site = place.get("site") if isinstance(place, dict) else None
-        rate = extra.get("rx_bps") if row.stage == "reading" and age < 30 else None
+        rate = (
+            extra.get("rx_bps")
+            if row.stage in ("transfer", "transform") and age < 30
+            else None
+        )
         items.append(
             dict(
                 id=row.id,
@@ -202,9 +248,7 @@ def snapshot(req):
             )
         )
     return dict(
-        status=req.status.string_name,
-        finished=req.status.is_complete,
-        counts=counts,
+        **overview,
         files=items,
         page=page,
         pages=pages,
