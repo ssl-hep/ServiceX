@@ -79,6 +79,7 @@ data:
     RABBIT_RETRIES = {{ .Values.app.rabbitmq.retries }}
     RABBIT_RETRY_INTERVAL = {{ .Values.app.rabbitmq.retry_interval }}
 
+    FILE_ACTIVITY_SITE = {{ .Values.app.fileActivitySite | default "" | toJson }}
     ADVERTISED_HOSTNAME= '{{ .Release.Name }}-servicex-app:8000'
 
     {{ if .Values.hostMount }}

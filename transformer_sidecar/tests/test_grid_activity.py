@@ -8,10 +8,14 @@ from transformer_sidecar import grid_activity as grid
 
 def test_counters():
     data = """0 0 192.0.2.11:4242 192.0.2.22:1094 cubic bytes_received:400
-0 0 192.0.2.11:4243 192.0.2.22:1094 cubic bytes_received:80
+0 0 192.0.2.11:4245 192.0.2.99:1094 cubic bytes_received:999
+0 0 192.0.2.11:4243 [::ffff:192.0.2.22]:1094 cubic bytes_received:80
 0 0 192.0.2.11:4244 192.0.2.22:1094 cubic bytes_sent:50"""
     with patch.object(subprocess, "check_output", return_value=data) as command:
-        assert sorted(grid.counters(1094).values()) == [80, 400]
+        assert sorted(grid.counters(1094, {grid.address("192.0.2.22")}).values()) == [
+            80,
+            400,
+        ]
         assert command.call_args.args[0][-1] == "1094"
 
 
@@ -23,15 +27,16 @@ def test_sample():
     with patch.object(grid, "counters", side_effect=values), patch.object(
         grid.time, "monotonic", side_effect=[0, 10, 20]
     ):
-        grid.sample(stop, 1094, logger, {"file_id": 1})
+        grid.sample(stop, 1094, "127.0.0.1", logger, {"file_id": 1})
     assert [c.kwargs["extra"]["rx_bps"] for c in logger.info.call_args_list] == [20, 0]
 
 
 def test_unavailable():
     stop, logger = Mock(), Mock()
     stop.wait.return_value = False
+    stop.is_set.return_value = False
     with patch.object(grid, "counters", side_effect=FileNotFoundError):
-        grid.sample(stop, 443, logger, {})
+        grid.sample(stop, 443, "127.0.0.1", logger, {})
     logger.info.assert_not_called()
 
 
@@ -40,8 +45,8 @@ def test_stop_on_error():
         with pytest.raises(RuntimeError):
             with grid.monitor_input("root://cache:1194//root://source/x", Mock(), {}):
                 raise RuntimeError("science error")
-        stop, port, *_ = thread.call_args.kwargs["args"]
-        assert port == 1194 and stop.is_set()
+        stop, port, host, *_ = thread.call_args.kwargs["args"]
+        assert host == "cache" and port == 1194 and stop.is_set()
         thread.return_value.join.assert_called_once()
 
 

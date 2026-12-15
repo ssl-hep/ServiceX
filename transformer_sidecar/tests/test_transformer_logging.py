@@ -57,6 +57,12 @@ def test_vector_formatter_emits_log_message_columns():
     assert event["message"] == "Transformed 3 files"
 
 
+def test_vector_preserves_order_of_fast_replica_retries():
+    failure = _format(_record(created=1712345678.207101))
+    retry = _format(_record(created=1712345678.207202))
+    assert failure["timestamp"] < retry["timestamp"]
+
+
 def test_vector_formatter_hoists_request_id_out_of_extra():
     """request_id is its own column, so it must not stay buried in the blob."""
     event = _format(_record(request_id="abc-123", file_id=7))

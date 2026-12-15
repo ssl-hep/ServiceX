@@ -1,6 +1,8 @@
 """Best-effort receive rates during remote science-container reads."""
 
 import re
+import socket
+from ipaddress import ip_address
 import subprocess
 import time
 from contextlib import contextmanager
@@ -11,7 +13,12 @@ PORTS = {"root": 1094, "roots": 1094, "http": 80, "https": 443, "davs": 443}
 INTERVAL = 10
 
 
-def counters(port):
+def address(value):
+    ip = ip_address(value.strip("[]").split("%")[0])
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def counters(port, peers):
     # Science and sidecar containers share the pod's network namespace.
     # No reverse DNS, process information, packet capture or extra privileges.
     output = subprocess.check_output(
@@ -24,19 +31,27 @@ def counters(port):
     for line in output.splitlines():
         fields = line.split()
         match = re.search(r"\bbytes_received:(\d+)", line)
-        if len(fields) >= 5 and match:
+        if len(fields) >= 5 and match and address(fields[3].rsplit(":", 1)[0]) in peers:
             result[tuple(fields[2:4])] = int(match[1])
     return result
 
 
-def sample(stop, port, logger, extra):
+def sample(stop, port, host, logger, extra):
     try:
         if stop.wait(min(1, INTERVAL)):
             return
-        previous = counters(port)
+        # Match the outer URI (the cache, if present). Never attribute all
+        # HTTPS connections or a redirected host to the current input.
+        peers = {
+            address(item[4][0])
+            for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        }
+        if stop.is_set():
+            return
+        previous = counters(port, peers)
         start = time.monotonic()
         while not stop.wait(INTERVAL):
-            current = counters(port)
+            current = counters(port, peers)
             now = time.monotonic()
             # Only compare sockets seen at both boundaries. Missing samples
             # cannot establish zero traffic (e.g. a short-lived connection).
@@ -55,7 +70,7 @@ def sample(stop, port, logger, extra):
                     },
                 )
             previous, start = current, now
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
         # Older local images and platforms without Linux socket stats.
         return
 
@@ -70,7 +85,7 @@ def monitor_input(path, logger, extra):
             worker = Thread(
                 target=sample,
                 daemon=True,
-                args=(stop, url.port or PORTS[url.scheme], logger, extra),
+                args=(stop, url.port or PORTS[url.scheme], url.hostname, logger, extra),
             )
             worker.start()
     except (RuntimeError, ValueError, OSError):

@@ -11,7 +11,7 @@ from servicex_app.models import (
     TransformStatus,
     db,
 )
-from servicex_app.web.file_activity import ATTEMPT, SAMPLE
+from servicex_app.web.file_activity import ATTEMPT, SAMPLE, SUBMITTED
 
 from .web_test_base import WebTestBase
 
@@ -56,7 +56,9 @@ class TestFileActivity(WebTestBase):
             LogMessage(
                 id=f"{file}-{age}",
                 request_id=job.request_id,
-                component="transformer_sidecar",
+                component=(
+                    "servicex_app" if message == SUBMITTED else "transformer_sidecar"
+                ),
                 timestamp=datetime.utcnow() - timedelta(seconds=age),
                 message=message,
                 extra=dict(file_id=file, **extra),
@@ -84,7 +86,7 @@ class TestFileActivity(WebTestBase):
             "transfer": 1,
             "transform": 1,
             "storing": 1,
-            "queued": 24,
+            "discovered": 24,
         }
         (first,) = client.get(DATA + "?stage=transfer").json["files"]
         (second,) = client.get(DATA + "?stage=transform").json["files"]
@@ -102,16 +104,18 @@ class TestFileActivity(WebTestBase):
         page = client.get("/transformation-request/1234")
         assert b'id="stage-pie"' in page.data
         summary = client.get(DATA + "?summary=1").json
-        assert summary["counts"] == {"opening": 1, "queued": 26}
+        assert summary["counts"] == {"opening": 1, "discovered": 26}
         assert summary["files"] == job.files
         assert "page" not in summary
         assert summary["finished"] is False
 
     def test_lookup_and_workers_overlap(self, client, job):
+        job.dataset.lookup_status = DatasetStatus.looking
         job.status = TransformStatus.pending_lookup
         db.session.commit()
         assert client.get(DATA).json["counts"] == {"lookup": 27}
         job.status = TransformStatus.lookup
+        client.application.config["FILE_ACTIVITY_SITE"] = "UChicago"
         self.event(job, 1, 1, SAMPLE, rx_bps=0, port=1094)
         self.event(job, 2, 1, SAMPLE, rx_bps=200, port=1094)
         summary = client.get(
@@ -119,7 +123,7 @@ class TestFileActivity(WebTestBase):
         ).json
         assert summary["lookup"] == "active"
         assert summary["site"] == "UChicago"
-        assert summary["counts"] == {"transform": 1, "transfer": 1, "queued": 25}
+        assert summary["counts"] == {"transform": 1, "transfer": 1, "discovered": 25}
 
     def test_worker_stages(self, client, job):
         for i, message in enumerate(
@@ -147,9 +151,36 @@ class TestFileActivity(WebTestBase):
             "storing": 1,
             "saving": 1,
             "retry": 1,
-            "unknown": 19,
+            "discovered": 19,
         }
         assert data["lookup"] == "complete"
+        assert data["site"] == "ServiceX"
+
+    def test_dispatch_evidence_and_history(self, client, job):
+        self.event(job, 1, 3, SUBMITTED)
+        self.event(job, 2, 1, SUBMITTED)
+        self.event(job, 2, 7, ATTEMPT, input_path="root://one/a")
+        self.event(job, 2, 6, "Science container completed with status failure.")
+        self.event(job, 2, 5, ATTEMPT, input_path="root://two/a")
+        self.event(job, 2, 4, "Worker started transformation.")
+        self.event(job, 2, 3, SAMPLE, port=1094, rx_bps=2000)
+        self.event(job, 2, 2, SAMPLE, port=1094, rx_bps=1000)
+        data = client.get(DATA).json
+        assert data["counts"] == {"queued": 1, "transfer": 1, "discovered": 25}
+        assert data["files"][0]["steps"] == [
+            "queued",
+            "opening",
+            "retry",
+            "opening",
+            "transform",
+            "transfer",
+        ]
+
+    def test_host_header_does_not_prove_worker_location(self, client, job):
+        job.dataset.lookup_status = DatasetStatus.internal_failure
+        db.session.commit()
+        data = client.get(DATA, base_url="https://servicex.af.uchicago.edu").json
+        assert data["lookup"] == "failed"
         assert data["site"] == "ServiceX"
 
     def test_results_win(self, client, job):

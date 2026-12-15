@@ -19,7 +19,9 @@ from servicex_app.models import (
 
 ATTEMPT = "trying to transform file"
 SAMPLE = "Grid socket sample"
+SUBMITTED = "Submitted file for processing."
 STAGES = {
+    SUBMITTED: "queued",
     "got transform request.": "starting",
     ATTEMPT: "opening",
     "Worker started transformation.": "transform",
@@ -77,7 +79,8 @@ def snapshot(req):
     key = cast(Log.extra["file_id"].as_string(), String)
     scope = (
         Log.request_id == req.request_id,
-        Log.component == "transformer_sidecar",
+        (Log.component == "transformer_sidecar")
+        | ((Log.component == "servicex_app") & (Log.message == SUBMITTED)),
         Log.timestamp.isnot(None),
     )
     now = datetime.now(timezone.utc)
@@ -104,6 +107,7 @@ def snapshot(req):
             .over(
                 partition_by=key,
                 order_by=(
+                    (Log.message == SUBMITTED).asc(),
                     Log.timestamp.desc(),
                     case(
                         {name: i for i, name in enumerate(STAGES)}, value=Log.message
@@ -127,19 +131,14 @@ def snapshot(req):
     # A dataset can be shared by requests. Pending requests have not
     # published those files to their workers yet.
     lookup = {
-        TransformStatus.submitted: "pending",
-        TransformStatus.pending_lookup: "active",
-        TransformStatus.lookup: "active",
-        TransformStatus.bad_dataset: "failed",
-        TransformStatus.running: "complete",
-        TransformStatus.complete: "complete",
-    }.get(req.status, "stopped")
+        "looking": "active",
+        "created": "pending",
+        "complete": "complete",
+    }.get(req.dataset.lookup_status.value, "failed")
     if req.status in (TransformStatus.submitted, TransformStatus.pending_lookup):
         fallback = "lookup"
-    elif current_app.config.get("TRANSFORMER_VECTOR_ENABLED"):
-        fallback = "queued"
     else:
-        fallback = "unknown"
+        fallback = "discovered"
     stage = case(
         (Result.transform_status == "success", "done"),
         (Result.id.isnot(None), "failed"),
@@ -163,10 +162,7 @@ def snapshot(req):
             select(files.c.stage, func.count()).group_by(files.c.stage)
         ).all()
     )
-    host = request.host.split(":")[0].lower()
-    site = current_app.config.get("FILE_ACTIVITY_SITE") or (
-        "UChicago" if host.endswith(".uchicago.edu") else "ServiceX"
-    )
+    site = current_app.config.get("FILE_ACTIVITY_SITE") or "ServiceX"
     overview = dict(
         status=req.status.string_name,
         finished=req.status.is_complete,
@@ -197,7 +193,7 @@ def snapshot(req):
     )
     if chosen:
         query = query.where(files.c.stage == chosen)
-    inactive = ("lookup", "queued", "unknown", "done", "failed", "stopped")
+    inactive = ("lookup", "queued", "discovered", "done", "failed", "stopped")
     rows = db.session.execute(
         query.order_by(
             files.c.stage.in_(inactive), files.c.stamp.desc().nullslast(), File.id
@@ -205,17 +201,31 @@ def snapshot(req):
         .offset((page - 1) * PAGE_SIZE)
         .limit(PAGE_SIZE)
     ).all()
-    attempts = {}
+    # Quick transitions (e.g. conversion and storage) can begin and end
+    # between polls. Keep a compact trace of observed steps for this page.
+    attempts, steps = {}, {}
     if rows:
-        for fid, path in db.session.execute(
-            select(key, Log.extra["input_path"].as_string())
-            .where(
-                *scope, Log.message == ATTEMPT, key.in_([str(row.id) for row in rows])
+        events = (
+            select(
+                key,
+                Log.message,
+                Log.extra["input_path"].as_string(),
+                Log.extra["rx_bps"].as_float(),
             )
-            .order_by(Log.timestamp, Log.id)
-        ):
-            if isinstance(path, str):
+            .where(
+                *scope, Log.message.in_(STAGES), key.in_([str(row.id) for row in rows])
+            )
+            .order_by((Log.message == SUBMITTED).desc(), Log.timestamp, Log.id)
+        )
+        for fid, message, path, rate in db.session.execute(events):
+            if message == ATTEMPT and isinstance(path, str):
                 attempts.setdefault(fid, []).append(describe(path))
+            step = STAGES[message]
+            if message == SAMPLE and isinstance(rate, (int, float)) and rate > 0:
+                step = "transfer"
+            trace = steps.setdefault(fid, [])
+            if not trace or trace[-1] != step:
+                trace.append(step)
 
     items = []
     for row in rows:
@@ -227,7 +237,7 @@ def snapshot(req):
         age = max(0, int((now - stamp).total_seconds())) if stamp else None
         extra = row.extra or {}
         place = extra.get("place")
-        site = place.get("site") if isinstance(place, dict) else None
+        worker_site = place.get("site") if isinstance(place, dict) else None
         rate = (
             extra.get("rx_bps")
             if row.stage in ("transfer", "transform") and age < 30
@@ -239,7 +249,8 @@ def snapshot(req):
                 name=name or describe(row.paths.split(",")[0])[0] or f"File {row.id}",
                 host=host,
                 cache=cache,
-                site=site if site and site != "unknown" else None,
+                site=worker_site if worker_site and worker_site != "unknown" else None,
+                steps=steps.get(str(row.id), []),
                 attempts=[h or "Local / unknown" for _, h, _ in history],
                 age=age,
                 stage=row.stage,

@@ -53,3 +53,6 @@
 }
 .lookup-state {font-size:.82rem; font-weight:600; color:#45596a}
 .stage-card .lookup-state {margin:0 12px 4px}
+.activity details {font-size:.82rem; margin-top:5px}
+.activity summary {color:#165fa7; cursor:pointer}
+.activity details ol {padding-left:1.3rem; margin:5px 0}

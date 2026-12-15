@@ -20,7 +20,7 @@
   {% if not config.get("TRANSFORMER_VECTOR_ENABLED") %}
   <p class="activity-note warning">Worker log forwarding is disabled. Files may show only their final results.</p>
   {% endif %}
-  <p class="activity-note">Lookup finds input files. Workers can start before lookup finishes and stream data while transforming. Transfer indicates recent traffic on the input port, which may include other connections. Routes show the requested replica and cache.</p>
+  <p class="activity-note">Lookup finds input files. Workers can start before lookup finishes and stream data while transforming. Transfer is estimated from recent traffic to the requested replica or cache host and port. Redirects and short reads can be missed. Other connections to that endpoint can contribute.</p>
   <div class="activity-card">
     <table>
       <thead><tr><th>Input file</th><th>Last reported stage</th><th>Replica → ServiceX site</th><th>Last event</th></tr></thead>

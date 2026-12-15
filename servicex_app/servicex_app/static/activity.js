@@ -3,13 +3,13 @@
   const source = document.querySelector('.activity').dataset.source;
   const stages = {
     lookup: ['Lookup', '#526995'], transfer: ['Transfer to ServiceX', '#2672cf'],
-    queued: ['Awaiting worker', '#9caebb'], starting: ['Worker starting', '#62778a'],
-    opening: ['Opening input', '#148096'], transform: ['Transforming', '#7048bd'],
+    queued: ['Submitted to queue', '#9caebb'], starting: ['Worker picked up', '#62778a'],
+    opening: ['Trying replica', '#148096'], transform: ['Transforming', '#7048bd'],
     retry: ['Attempt failed', '#bd6910'], writing: ['Preparing output', '#9356a8'],
     converting: ['Converting output', '#b1578c'], storing: ['Saving output', '#996435'],
     saving: ['Recording result', '#507f95'], done: ['Complete', '#118366'],
     failed: ['Failed', '#c03742'], error: ['Worker error', '#ac334e'],
-    stopped: ['No result', '#728190'], unknown: ['Worker status unknown', '#768893']
+    stopped: ['No result', '#728190'], discovered: ['Discovered', '#768893']
   };
   let destination;
   const pie = byId('stage-pie');
@@ -32,7 +32,7 @@
     if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago';
     return Math.floor(seconds / 3600) + 'h ago';
   }
-  function row(file) {
+  function row(file, expanded) {
     const tr = element('tr');
     const name = element('td', file.name);
     name.append(element('small', 'File ' + file.id));
@@ -43,9 +43,20 @@
         file.rate >= 1000 ? Math.round(file.rate / 1000) + ' kB/s' : file.rate + ' B/s';
       stage.append(element('small', (file.rate ? 'Receiving ' : 'Idle · ') + rate + ' · TCP ' + file.port, 'rate'));
     }
+    if (file.stage === 'transfer') stage.append(element('small', 'Estimated from input connection'));
     if (file.stage === 'storing') stage.append(element('small', 'Writing results to object storage'));
-    if (file.stage === 'queued') stage.append(element('small', 'No worker start recorded yet'));
-    if (file.stage === 'retry') stage.append(element('small', 'Checking for another replica'));
+    if (file.stage === 'queued') stage.append(element('small', 'Dispatch submitted · no worker event yet'));
+    if (file.stage === 'discovered') stage.append(element('small', 'No dispatch or worker event yet'));
+    if (file.steps.length) {
+      const details = element('details');
+      details.dataset.file = file.id;
+      details.open = expanded.has(String(file.id));
+      details.append(element('summary', 'Recorded stages'));
+      const list = element('ol');
+      for (const step of file.steps) list.append(element('li', stages[step][0]));
+      details.append(list);
+      stage.append(details);
+    }
     const route = element('td', file.host ? file.host + ' → ' + (file.site || destination) : '—');
     if (file.cache) route.append(element('small', 'via ' + file.cache));
     if (file.attempts.length > 1) {
@@ -108,12 +119,13 @@
   function render(data) {
     page = data.page;
     finished = data.finished;
-    destination = data.site || location.hostname;
+    destination = data.site || 'ServiceX';
     stages.transfer[0] = 'Transfer to ' + destination;
     const counts = data.counts;
     const lookupLabels = {pending:'pending', active:'in progress', complete:'complete',
                           failed:'failed', stopped:'stopped'};
-    byId('lookup-state').textContent = 'Lookup ' + (lookupLabels[data.lookup] || 'unknown');
+    byId('lookup-state').textContent = 'Lookup ' + (lookupLabels[data.lookup] || 'unknown') +
+      (pie && counts.transfer ? ' · Transfer estimated' : '');
     const total = Object.values(counts).reduce((a,b) => a+b, 0);
     if (pie) return renderPie(data, total);
     byId('summary').textContent = data.status + ' · ' + total.toLocaleString() + ' files';
@@ -139,7 +151,8 @@
       if (key === focused) button.focus({preventScroll:true});
     }
     const body = byId('activity-rows');
-    body.replaceChildren(...data.files.map(row));
+    const expanded = new Set(Array.from(body.querySelectorAll('details[open]'), el => el.dataset.file));
+    body.replaceChildren(...data.files.map(file => row(file, expanded)));
     if (!data.files.length) {
       const cell = element('td', selected ? 'No files in this stage.' :
         finished ? 'No file records available.' : 'Lookup · finding input files');
@@ -151,6 +164,7 @@
     byId('prev').disabled = page <= 1;
     byId('next').disabled = page >= data.pages;
   }
+  let finalRefreshScheduled = false;
   async function refresh() {
     clearTimeout(timer);
     if (pending) pending.abort();
@@ -173,7 +187,14 @@
       document.querySelectorAll('.activity .rate').forEach(el => el.remove());
     } finally {
       clearTimeout(timeout);
-      if (pending === controller && !finished && !document.hidden) timer = setTimeout(refresh, 10000);
+      if (pending === controller && !document.hidden) {
+        if (!finished) timer = setTimeout(refresh, 10000);
+        // Result callbacks can beat both Vector batches to the database.
+        else if (!pie && !finalRefreshScheduled) {
+          finalRefreshScheduled = true;
+          timer = setTimeout(refresh, 15000);
+        }
+      }
     }
   }
   byId('refresh').onclick = refresh;
