@@ -113,6 +113,9 @@ class TestDatasets(WebTestBase):
                 order="asc",
                 page=2,
             )
+            assert 'data-column="events"' not in html
+            assert 'data-column="used"' not in html
+            assert 'data-column="updated"' in html
             assert html.count('id="dataset-row-') == 3
             assert "status=complete" in html and "finder=rucio" in html
             assert 'id="request-count">1<' in page(

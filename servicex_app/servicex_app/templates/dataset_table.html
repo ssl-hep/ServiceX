@@ -11,9 +11,7 @@
         <th scope="col" data-column="finder" data-width="97">DID Finder</th>
         <th scope="col" data-column="lookup" data-width="120">Lookup Status</th>
         <th scope="col" data-column="files" data-width="65">Files</th>
-        <th scope="col" data-column="events" data-width="95">Events</th>
         <th scope="col" data-column="size" data-width="83">Size</th>
-        <th scope="col" data-column="used" data-width="111">Last Used</th>
         <th scope="col" data-column="updated" data-width="112">Last Updated</th>
         <th scope="col" data-column="actions" data-width="85">Actions</th>
       </tr>
@@ -30,9 +28,7 @@
         <td>{{ ds.did_finder }}</td>
         <td><span class="lookup-badge lookup-{{ ds.lookup_status.value }}">{{ lookup_labels.get(ds.lookup_status, 'Unknown') }}</span></td>
         <td>{{ humanize.intcomma(ds.n_files or 0) }}</td>
-        <td>{{ humanize.intcomma(ds.events or 0) }}</td>
         <td>{{ humanize.naturalsize(ds.size or 0) }}</td>
-        <td>{{ moment(ds.last_used).format("YYYY-MM-DD HH:mm") if ds.last_used else "-" }}</td>
         <td>{{ moment(ds.last_updated).format("YYYY-MM-DD HH:mm") if ds.last_updated else "-" }}</td>
         <td>
           {% if not ds.stale %}
