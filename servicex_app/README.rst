@@ -13,6 +13,21 @@ services:
 
 .. image:: doc/sequence_diagram.png
 
+Listing recent transforms
+-------------------------
+
+Use ``GET /servicex/transformation?limit=30&summary=true`` to fetch the 30 most
+recent transforms. The response keeps the ``{"requests": [...]}`` format.
+
+* ``limit`` accepts 1 to 1000 rows. Pages use descending submission time,
+  then descending database ID for ties. Without a limit the existing
+  unpaginated listing remains available.
+* ``offset`` skips rows after filtering by ``submitted_by`` and sorting.
+  It requires a limit and defaults to zero. Add ``&offset=30`` for the next
+  page. New submissions can shift rows between page requests.
+* ``summary=true`` omits ``selection`` and ``failure-info``. Fetch the full
+  record with ``GET /servicex/transformation/<request_id>`` when needed.
+
 User Management
 ---------------
 If ``ENABLE_AUTH`` is set to True, an identity management system will be
