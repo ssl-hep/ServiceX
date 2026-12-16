@@ -93,7 +93,9 @@ class TestTransformationRequest(WebTestBase):
         assert str(escape(source)) in response.text
         assert "<script>example</script>" not in response.text
 
-    @mark.parametrize("selection", ["(call Select (", "not base64!", '{"tree": "Events"}', "AAEC"])
+    @mark.parametrize(
+        "selection", ["(call Select (", "not base64!", '{"tree": "Events"}', "AAEC"]
+    )
     def test_selection_fallback(self, client, mock_tr, selection):
         mock_tr.selection = selection
         mock_tr.code_gen_image = "python"
