@@ -61,7 +61,12 @@ class TestMetrics(ResourceTestBase):
                     dataset,
                     UserModel(email="a@example.com", name="A", sub="a", pending=True),
                     UserModel(email="b@example.com", name="B", sub="b", pending=False),
+                    UserModel(email="c@example.com", name="C", sub="c"),
                 ]
+            )
+            db.session.commit()
+            db.session.query(UserModel).filter_by(email="c@example.com").update(
+                {"pending": None}
             )
             db.session.commit()
 
@@ -77,7 +82,7 @@ class TestMetrics(ResourceTestBase):
         assert 'servicex_datasets{lookup_status="complete"} 1.0' in body
         assert 'servicex_datasets{lookup_status="looking"} 0.0' in body
         assert 'servicex_users{state="pending"} 1.0' in body
-        assert 'servicex_users{state="approved"} 1.0' in body
+        assert 'servicex_users{state="approved"} 2.0' in body
         assert "servicex_app_info{" in body
 
     def test_refresh_failure_is_logged_and_rolled_back(self, mocker):

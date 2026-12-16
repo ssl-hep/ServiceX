@@ -163,14 +163,13 @@ def _refresh_domain_metrics(app):
                 dataset_counts.get(status, 0)
             )
 
-        pending = (
-            db.session.query(func.count(UserModel.id))
-            .filter(UserModel.pending.is_(True))
-            .scalar()
-        )
-        total = db.session.query(func.count(UserModel.id)).scalar()
+        # A NULL pending counts as approved, as it does in the auth decorator
+        pending, approved = db.session.query(
+            func.count(UserModel.id).filter(UserModel.pending.is_(True)),
+            func.count(UserModel.id).filter(UserModel.pending.is_not(True)),
+        ).one()
         _gauges["users"].labels(state="pending").set(pending)
-        _gauges["users"].labels(state="approved").set(total - pending)
+        _gauges["users"].labels(state="approved").set(approved)
     except Exception:
         app.logger.exception("Failed to refresh ServiceX metrics from the database")
         db.session.rollback()
