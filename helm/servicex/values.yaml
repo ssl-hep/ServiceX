@@ -26,6 +26,17 @@ app:
   podAnnotations: {}
   metrics:
     enabled: true
+    # Prometheus Operator stacks (e.g. kube-prometheus-stack) ignore the
+    # prometheus.io/* annotations; enable this to create a ServiceMonitor.
+    serviceMonitor:
+      enabled: false
+      # Labels your Prometheus's serviceMonitorSelector requires,
+      # e.g. release: kube-prometheus-stack
+      labels: {}
+      # Namespace to create the ServiceMonitor in; defaults to the release's
+      namespace: null
+      # Scrape interval; defaults to the Prometheus's own
+      interval: null
   ingress:
     class: nginx
     defaultBackend: default-http-backend

@@ -1,0 +1,27 @@
+{{- if and .Values.app.metrics.enabled .Values.app.metrics.serviceMonitor.enabled }}
+# For Prometheus Operator stacks (e.g. kube-prometheus-stack), which ignore the
+# prometheus.io/* pod annotations and only scrape what a ServiceMonitor selects.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-servicex-app
+  namespace: {{ default .Release.Namespace .Values.app.metrics.serviceMonitor.namespace | quote }}
+  labels:
+    app: {{ .Release.Name }}-servicex-app
+    {{- with .Values.app.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  endpoints:
+    - port: tcp
+      path: /metrics
+      {{- with .Values.app.metrics.serviceMonitor.interval }}
+      interval: {{ . }}
+      {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace | quote }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-servicex-app
+{{- end }}
