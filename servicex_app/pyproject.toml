@@ -43,6 +43,8 @@ authlib = "^1.6.9"
 flask-moment = "^1.0.6"
 boto3 = ">=1.42.94"
 flask-admin = "^2.0.2"
+qastle = "^0.18.0"
+black = "^26.5"
 
 [tool.poetry.group.test]
 optional = true
