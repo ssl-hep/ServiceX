@@ -58,8 +58,6 @@ app:
       clusterIssuer: null
       enabled: false
       secretName: "{{.Release.Name}}-app-tls"
-  # Optional display name for the worker site, e.g. UChicago.
-  fileActivitySite: ""
   logLevel: DEBUG
   mailgunApiKey: null
   mailgunDomain: null

@@ -417,23 +417,17 @@ Use matching updated images for the app and transformer sidecar. The request
 owner or an administrator can open **File activity** from the dashboard.
 The app reads file discovery, dataset lookup and final outcomes from its
 database. Worker stages require INFO logs and the existing Vector pipeline
-with PostgreSQL and the `log_messages` migration. Both Vector switches
-default to false. Merge the following settings into the release values for
-a deployment whose workers run at UChicago.
+with PostgreSQL and the `log_messages` migration. No new database migration is
+needed. Both Vector switches default to false. To enable worker stages,
+merge these settings into the release values.
 
 ```yaml
-app:
-  fileActivitySite: UChicago
 logging:
   vector:
     enabled: true
     transformer:
       enabled: true
 ```
-
-Set `app.fileActivitySite` to the actual worker site or leave it empty for
-the generic ServiceX label. The site is an operator label, independent of
-the dashboard hostname. No new database migration is needed.
 
 ### What the chart measures
 
