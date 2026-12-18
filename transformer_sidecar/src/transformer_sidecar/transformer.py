@@ -34,6 +34,7 @@ import time
 import timeit
 import re
 from argparse import Namespace
+from contextlib import nullcontext
 from hashlib import sha1, sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +45,7 @@ import psutil as psutil
 from celery import Celery, shared_task
 from celery.signals import after_setup_logger
 
+from transformer_sidecar.grid_activity import monitor_input
 from transformer_sidecar.object_store_manager import (
     ObjectStoreError,
     ObjectStoreManager,
@@ -199,7 +201,14 @@ def transform_file(
             transform_request["result-format"] = result_format
             science_container.synch()
             science_container.send(transform_request)
-            science_container_response = science_container.await_response()
+            logger.info("Worker started transformation.", extra=log_extra)
+            monitor = (
+                monitor_input(_file_path, logger, log_extra)
+                if os.getenv("VECTOR_HOST") and os.getenv("VECTOR_PORT")
+                else nullcontext()
+            )
+            with monitor:
+                science_container_response = science_container.await_response()
 
             transform_request["status"] = science_container_response
             logger.info(
@@ -222,6 +231,8 @@ def transform_file(
                     # requested, but our particular transformer doesn't support it.
                     # Delete source if we did a conversion so it doesn't clutter the POSIX
                     # output if we use that.
+                    if convert_root_to_parquet or convert_root_to_rntuple:
+                        logger.info("Worker converting output.", extra=log_extra)
                     if convert_root_to_parquet:
                         object_name = output_path.with_suffix(".parquet").name
                         if (
@@ -253,6 +264,7 @@ def transform_file(
                     if object_store:
                         upload_file(file_to_upload, servicex, rec)
                     else:
+                        logger.info("Worker recording result.", extra=log_extra)
                         servicex.put_file_complete(rec)
 
                     transform_success = True

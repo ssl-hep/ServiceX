@@ -1,3 +1,5 @@
+import ast
+import base64
 import json
 import re
 from datetime import datetime, timedelta
@@ -62,6 +64,45 @@ class TestTransformationRequest(WebTestBase):
         template, context = captured_templates[0]
         assert template.name == self.template_name
         assert context["req"] == mock_tr
+
+    def test_selection_reconstructs_python(self, client, mock_tr):
+        mock_tr.selection = (
+            "(call Select (call Where (call MetaData (call EventDataset) "
+            "(dict (list 'key') (list '<generated>'))) "
+            "(lambda (list e) (> (call Count (attr e 'Electrons')) 2))) "
+            "(lambda (list e) (attr e 'pt')))"
+        )
+        response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert response.status_code == 200
+        pretty, raw = unescape(response.text).split("<summary>Original selection")
+        assert 'href="#selection"' not in response.text
+        assert "See Logs" not in response.text
+        assert response.text.index('id="selection"') < response.text.index('id="logs"')
+        source = pretty.split('class="selection-content">')[1].split("</pre>")[0]
+        expected = "EventDataset().Where(lambda e: e.Electrons.Count() > 2).Select(lambda e: e.pt)"
+        assert ast.dump(ast.parse(source)) == ast.dump(ast.parse(expected))
+        assert "MetaData(" not in pretty
+        assert mock_tr.selection in raw
+        assert "<generated>" not in response.text
+
+    def test_python_selection(self, client, mock_tr):
+        source = "def run_query():\n    return '<script>example</script>'"
+        mock_tr.selection = base64.b64encode(source.encode()).decode()
+        mock_tr.code_gen_image = "python"
+        response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert str(escape(source)) in response.text
+        assert "<script>example</script>" not in response.text
+
+    @mark.parametrize(
+        "selection", ["(call Select (", "not base64!", '{"tree": "Events"}', "AAEC"]
+    )
+    def test_selection_fallback(self, client, mock_tr, selection):
+        mock_tr.selection = selection
+        mock_tr.code_gen_image = "python"
+        response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert response.status_code == 200
+        assert str(escape(selection)) in response.text
+        assert "Original selection" not in response.text
 
     def test_get_by_uuid(self, client, mock_tr: TransformRequest, captured_templates):
         resp: Response = client.get(url_for(self.endpoint, id_=mock_tr.request_id))
@@ -141,6 +182,8 @@ class TestTransformationRequest(WebTestBase):
     @mark.parametrize(
         "query, active, total",
         [
+            (None, "INFO", 4),  # default hides debug messages
+            ("ALL", None, 5),
             ("WARNING", "WARNING", 3),  # a minimum: WARNING and everything above
             ("DEBUG", "DEBUG", 5),  # the lowest level matches everything
             ("CRITICAL", "CRITICAL", 1),  # the highest matches only itself

@@ -33,7 +33,6 @@ import json
 from logging.handlers import QueueHandler, QueueListener
 from celery import Celery
 
-import base64
 import click
 import logstash
 from flask import Flask
@@ -350,11 +349,6 @@ def create_app(
         app.logger.info(
             f"Transformer enabled: {test_config['TRANSFORMER_MANAGER_ENABLED']}"
         )
-
-    def b64decode(text):  # needed for python selection decoding to web page.
-        return base64.b64decode(text).decode()
-
-    app.add_template_filter(b64decode)
 
     with app.app_context():
         db.init_app(app)

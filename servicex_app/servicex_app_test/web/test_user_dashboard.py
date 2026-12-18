@@ -14,7 +14,7 @@ class TestUserDashboard(WebTestBase):
     @fixture
     def mock_query_two_filters(self, mocker):
         mock_tr = mocker.patch("servicex_app.web.dashboard.TransformRequest")
-        return mock_tr.query.filter_by().filter_by.return_value.order_by.return_value
+        return mock_tr.query.filter_by().filter_by().filter().order_by.return_value
 
     def test_get_empty_state(
         self, client, user, mock_query_two_filters, captured_templates

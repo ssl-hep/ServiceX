@@ -2,6 +2,7 @@ from flask import render_template, abort, current_app, request
 
 from servicex_app.decorators import oauth_required
 from servicex_app.models import TransformRequest, LogMessage
+from .selection import selection_source
 
 
 @oauth_required
@@ -12,8 +13,8 @@ def transformation_request(id_: str):
         abort(404)
 
     page = request.args.get("page", 1, type=int)
-    log_level = request.args.get("log_level", "").upper()
-    # An unrecognized level is no filter at all, not an empty result.
+    log_level = request.args.get("log_level", "INFO").upper()
+    # ALL and unrecognized values disable filtering. not an empty result.
     min_level = LogMessage.LEVELS.get(log_level)
 
     query = LogMessage.query.filter_by(request_id=req.request_id)
@@ -30,6 +31,7 @@ def transformation_request(id_: str):
     return render_template(
         "transformation_request.html",
         req=req,
+        python_selection=selection_source(req.selection),
         logs=logs,
         log_levels=LogMessage.LEVELS,
         active_level=log_level,
