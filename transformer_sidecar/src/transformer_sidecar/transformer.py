@@ -34,7 +34,6 @@ import time
 import timeit
 import re
 from argparse import Namespace
-from collections import deque
 from contextlib import nullcontext
 from hashlib import sha1, sha256
 from pathlib import Path
@@ -59,11 +58,7 @@ from transformer_sidecar.servicex_adapter import FileCompleteRecord, ServiceXAda
 from transformer_sidecar.transformer_argument_parser import TransformerArgumentParser
 from transformer_sidecar.transformer_logging import initialize_logging, set_request_id
 from transformer_sidecar.transformer_stats import TransformerStats
-from transformer_sidecar.transformer_stats.aod_stats import (  # noqa: F401
-    AODStats,
-    HTTPS_REJECTED,
-    ORIGIN_TIMEOUT,
-)
+from transformer_sidecar.transformer_stats.aod_stats import AODStats  # NOQA: 401
 from transformer_sidecar.transformer_stats.raw_uproot_stats import (  # noqa: F401
     RawUprootStats,
 )
@@ -151,11 +146,7 @@ def transform_file(
 
     logger.info(
         "got transform request.",
-        extra={
-            **log_extra,
-            "replicas": [redact_url(f) for f in _file_paths],
-            "result_path": result_destination,
-        },
+        extra={**log_extra, "replicas": _file_paths, "result_path": result_destination},
     )
     servicex = ServiceXAdapter(service_endpoint)
 
@@ -172,17 +163,14 @@ def transform_file(
 
     transform_success = False
     transformer_stats = TransformerStats()
-    _file_path = ""
     try:
-        pending = deque(_file_paths)
-        alternate = alternate_xcache(_file_paths)
-        while pending:
-            _file_path = pending.popleft()
+        # Loop through the replicas
+        for _file_path in _file_paths:
             logger.info(
                 "trying to transform file",
                 extra={
                     **log_extra,
-                    "input_path": redact_url(_file_path),
+                    "input_path": _file_path,
                 },
             )
 
@@ -195,13 +183,8 @@ def transform_file(
             # parquet then we add that as an extension, otherwise stick with the format
             # of the input file.
             result_extension = ".parquet" if result_format == "parquet" else ""
-            # Object names also appear in logs. Preserve uniqueness without
-            # embedding a signed query string in the output file name.
-            output_key = redact_url(_file_path)
-            if output_key != _file_path:
-                output_key = sha256(_file_path.encode()).hexdigest() + "_" + output_key
             hashed_file_name = hash_path(
-                output_key.replace("/", "_").replace(":", "_") + result_extension
+                _file_path.replace("/", "_").replace(":", "_") + result_extension
             )
 
             # The transformer will write results here as they are generated. This
@@ -270,7 +253,7 @@ def transform_file(
                     # only None if conversion has failed
                     rec = FileCompleteRecord(
                         request_id=request_id,
-                        file_path=redact_url(_file_path),
+                        file_path=_file_path,
                         s3_object_name=object_name,
                         file_id=file_id,
                         status="success",
@@ -294,31 +277,20 @@ def transform_file(
 
             science_container.confirm()
 
-            # At most one additional attempt per file. Preserve ordinary
-            # HTTPS fallback and never bypass a required cache.
-            reason = transformer_stats.error_info
-            if alternate and (
-                (reason == ORIGIN_TIMEOUT and _file_path == _file_paths[0])
-                or (reason == HTTPS_REJECTED and "//https://" in _file_path)
-            ):
-                pending.appendleft(alternate)
-                alternate = None
-
-            # Capture each log before the next attempt replaces abc.log.
-            details = {
+        # If none of the replicas resulted in a successful transform then we have
+        # a hard failure with this file.
+        if not transform_success:
+            hf = {
                 **log_extra,
-                "input_path": redact_url(_file_path),
-                "log_body": redact_url(transformer_stats.log_body),
+                "input_path": _file_paths[0],
+                "log_body": transformer_stats.log_body,
             }
-            if pending:
-                logger.warning("Replica failed: %s", redact_url(reason), extra=details)
-            else:
-                logger.error("Hard Failure: %s", redact_url(reason), extra=details)
+            logger.error(f"Hard Failure: {transformer_stats.error_info}", extra=hf)
 
         if not transform_success:
             rec = FileCompleteRecord(
                 request_id=request_id,
-                file_path=redact_url(_file_path),
+                file_path=_file_paths[0],
                 file_id=file_id,
                 s3_object_name="none",
                 status="failure",
@@ -359,7 +331,7 @@ def transform_file(
         )
         rec = FileCompleteRecord(
             request_id=request_id,
-            file_path=redact_url(_file_path),
+            file_path=_file_paths[0],
             s3_object_name="none",
             file_id=file_id,
             status="failure",
@@ -683,49 +655,32 @@ def fill_stats_parser(stats_parser_name: str, logfile_path: Path) -> Transformer
     return globals()[stats_parser_name](logfile_path)
 
 
-def redact_url(text: str) -> str:
-    """Remove credentials and query strings from URLs in diagnostics."""
-    text = re.sub(r"(://)[^/\s@]+@", r"\1", text)
-    return re.sub(r"(://[^\s?#]*)[?#][^\s]*", r"\1", text)
-
-
-def cache_servers() -> list[str]:
-    servers = (item.strip() for item in os.getenv("CACHE_PREFIX", "").split(","))
-    return list(dict.fromkeys(server for server in servers if server))
-
-
 def prepend_xcache(file_paths: list[str]) -> list[str]:
-    """Pin each URL to a cache, preserving already configured cache routes."""
-    servers = cache_servers()
-    if not servers:
+    """
+    If a CACHE_PREFIX is given, prepend the file paths with the xcache. If there
+    are multiple xcaches, the same file will always be prepended with the same
+    xcache. We do this by hashing the file path and then calculating modulo of the
+    value.
+    """
+    prefix = os.environ.get("CACHE_PREFIX", "")
+
+    if not prefix:
         return file_paths
 
-    prefixes = tuple(f"root://{server}//" for server in servers)
-    result = []
-    for path in file_paths:
-        if path.startswith(prefixes):
-            result.append(path)
-        else:
-            index = int(sha256(path.encode()).hexdigest(), 16) % len(servers)
-            result.append(prefixes[index] + path)
-    return result
+    prefix_list = [p.strip() for p in prefix.split(",")]
 
+    prefixed_paths = []
+    for f in file_paths:
+        # for each path we get unique hash value
+        hex_digest = sha256(f.encode()).hexdigest()
 
-def alternate_xcache(paths: list[str]) -> Optional[str]:
-    """Route the first XRootD source through one other configured cache."""
-    servers = cache_servers()
-    if len(servers) < 2 or not paths:
-        return None
-    for index, server in enumerate(servers):
-        prefix = f"root://{server}//"
-        if paths[0].startswith(prefix + "root://"):
-            source = paths[0].removeprefix(prefix)
-            if "//root://" in source or "//https://" in source:
-                return None
-            other = servers[(index + 1) % len(servers)]
-            candidate = f"root://{other}//{source}"
-            return candidate if candidate not in paths else None
-    return None
+        # we turn file hex_digest into an integer then calculate modulo of the
+        # value.
+        pinned_xcache_index = int(hex_digest, 16) % len(prefix_list)
+
+        # Construct the path
+        prefixed_paths.append(f"root://{prefix_list[pinned_xcache_index]}//{f}")
+    return prefixed_paths
 
 
 @after_setup_logger.connect

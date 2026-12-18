@@ -30,9 +30,6 @@ import re
 
 from transformer_sidecar.transformer_stats import TransformerStats
 
-ORIGIN_TIMEOUT = "XRootD [3007] no reply from origin"
-HTTPS_REJECTED = "XRootD [3000] unsupported scheme: https"
-
 
 class AODStats(TransformerStats):
     def __init__(self, log_path: Path):
@@ -47,16 +44,6 @@ class AODStats(TransformerStats):
             progress_matches = re.findall(r"Processed (\d+) events", self.log_body)
             if progress_matches:
                 self.total_events = max(int(m) for m in progress_matches)
-
-        # Only promote known server responses. The rest of a line can
-        # contain a signed URL, so never copy it into the error summary.
-        for line in self.log_body.splitlines():
-            if "TNetXNGFile::" not in line:
-                continue
-            if "[3007] no reply from origin" in line:
-                self.error_info = ORIGIN_TIMEOUT
-            elif "[3000] unsupported scheme: https" in line:
-                self.error_info = HTTPS_REJECTED
 
         # Look for incorrect property names
         matches = re.findall(
