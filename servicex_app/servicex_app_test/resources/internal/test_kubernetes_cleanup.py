@@ -25,69 +25,85 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import os
 from datetime import datetime, timezone
-from unittest.mock import call
 
-from kubernetes.client import models
-
-from servicex_app import TransformerManager
+from servicex_app import db
+from servicex_app.models import Dataset, DatasetStatus, TransformStatus
 from servicex_app_test.resource_test_base import ResourceTestBase
 
-OLD = datetime(2000, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+CLEANUP_URL = "/servicex/internal/kubernetes-cleanup"
+OLD = datetime(2000, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp()
 
 
-def _config_map(name, created):
-    return models.V1ConfigMap(
-        metadata=models.V1ObjectMeta(name=name, creation_timestamp=created)
-    )
+def _code_dir(root, name, old=True):
+    path = root / name
+    (path / "generated").mkdir(parents=True)
+    (path / "generated" / "transform_single_file.py").write_text("print('hi')")
+    (path / "generated.zip").write_bytes(b"PK")
+    if old:
+        os.utime(path, (OLD, OLD))
+    return path
 
 
 class TestKubernetesCleanup(ResourceTestBase):
-    def test_cleanup(self, mocker):
-        mock_transformer_manager = mocker.MagicMock(TransformerManager)
-        mock_transformer_manager.get_all_transformer_configmaps.return_value = [
-            _config_map("abc-generated-source", OLD),
-            # Too new, left alone
-            _config_map("def-generated-source", datetime.now(timezone.utc)),
-            _config_map("ghi-generated-source", OLD),
-        ]
-
-        client = self._test_client(
-            transformation_manager=mock_transformer_manager,
-            extra_config={"TRANSFORMER_MANAGER_ENABLED": True},
+    def _make_request(self, request_id: str, status: TransformStatus) -> None:
+        dataset = Dataset(
+            name=f"rucio://scope:{request_id}",
+            did_finder="rucio",
+            lookup_status=DatasetStatus.complete,
+            last_used=datetime.now(tz=timezone.utc),
+            last_updated=datetime.now(tz=timezone.utc),
         )
+        db.session.add(dataset)
+        db.session.commit()
+        request = self._generate_transform_request()
+        request.request_id = request_id
+        request.did_id = dataset.id
+        request.status = status
+        db.session.add(request)
+        db.session.commit()
 
+    def test_sweeps_directories_whose_request_is_over(self, tmp_path):
+        client = self._test_client(extra_config={"GENERATED_CODE_ROOT": str(tmp_path)})
         with client.application.app_context():
-            response = client.post(
-                "/servicex/internal/kubernetes-cleanup",
-                json={"age": 24},
-            )
-            assert response.json is None
+            self._make_request("running-1", TransformStatus.running)
+            self._make_request("complete-1", TransformStatus.complete)
+            self._make_request("canceled-1", TransformStatus.canceled)
 
-        mock_transformer_manager.get_all_transformer_configmaps.assert_called_once()
-        mock_transformer_manager.delete_configmap.assert_has_calls(
-            [
-                call("abc-generated-source", "my-ws"),
-                call("ghi-generated-source", "my-ws"),
+            keep = [
+                _code_dir(tmp_path, "running-1"),
+                # Too new: its request row may not be committed yet
+                _code_dir(tmp_path, "unknown-new", old=False),
+                # Not something the code generator writes
+                _code_dir(tmp_path, "lost+found"),
             ]
-        )
-        assert mock_transformer_manager.delete_configmap.call_count == 2
+            gone = [
+                _code_dir(tmp_path, "complete-1"),
+                _code_dir(tmp_path, "canceled-1"),
+                _code_dir(tmp_path, "unknown-1"),
+                _code_dir(tmp_path, "running-1.tmp-0b2ad0c8-4e0e"),
+            ]
+            (tmp_path / "stray-file").write_text("not a directory")
+            os.utime(tmp_path / "stray-file", (OLD, OLD))
 
-    def test_error(self, mocker):
-        mock_transformer_manager = mocker.MagicMock(TransformerManager)
-        mock_transformer_manager.get_all_transformer_configmaps.return_value = [
-            _config_map("abc-generated-source", OLD)
-        ]
-        mock_transformer_manager.delete_configmap.side_effect = Exception()
+            response = client.post(CLEANUP_URL, json={"maxAge": 24})
+            assert response.status_code == 200
 
-        client = self._test_client(
-            transformation_manager=mock_transformer_manager,
-            extra_config={"TRANSFORMER_MANAGER_ENABLED": True},
-        )
+        assert all(p.exists() for p in keep)
+        assert not any(p.exists() for p in gone)
+        assert (tmp_path / "stray-file").exists()
 
+    def test_no_root_configured(self):
+        client = self._test_client()
         with client.application.app_context():
-            response = client.post(
-                "/servicex/internal/kubernetes-cleanup",
-                json={"age": 24},
-            )
-            assert response.json is None
+            response = client.post(CLEANUP_URL, json={"maxAge": 24})
+            assert response.status_code == 200
+
+    def test_missing_root_is_logged_not_raised(self, tmp_path):
+        client = self._test_client(
+            extra_config={"GENERATED_CODE_ROOT": str(tmp_path / "missing")}
+        )
+        with client.application.app_context():
+            response = client.post(CLEANUP_URL, json={"maxAge": 24})
+            assert response.status_code == 200

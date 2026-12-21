@@ -418,8 +418,9 @@ submitting to the schedd. Off-cluster pilots need to reach:
 
 #### Order of work
 
-1. Generated code on the shared volume, for both backends (needs a
-   `servicex_code_gen_lib` release).
+1. **Done.** Generated code on the shared volume, for both backends (needs a
+   `servicex_code_gen_lib` release). The status JSON keeps the `generated-code-cm` key,
+   now holding the directory, because the clients require it.
 2. Unix socket in place of port 8081.
 3. Pilot TLS settings and `WORKER_MAX_LIFETIME`.
 4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at

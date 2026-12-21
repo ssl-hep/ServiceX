@@ -136,7 +136,7 @@ async def _run(env, task_queue, request_id, dataset_id):
             did_scheme="rucio",
             dataset_id=dataset_id,
             image="img",
-            generated_code_cm="cm",
+            generated_code_dir="req-1",
             transformer_language="python",
             transformer_command="cmd",
             result_destination="object-store",

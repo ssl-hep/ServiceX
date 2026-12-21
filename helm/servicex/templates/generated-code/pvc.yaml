@@ -1,0 +1,22 @@
+{{- /*
+The shared volume of generated transformer code (_helpers.tpl,
+servicex.generatedCode.claimName). Set generatedCode.existingClaim to use your own
+PVC instead; it must be in the release namespace.
+*/ -}}
+{{- if not .Values.generatedCode.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "servicex.generatedCode.claimName" . }}
+  labels:
+    app: {{ .Release.Name }}-generated-code
+spec:
+  accessModes:
+    - {{ .Values.generatedCode.accessMode }}
+  {{- with .Values.generatedCode.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.generatedCode.size }}
+{{- end }}

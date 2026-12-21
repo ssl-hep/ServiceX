@@ -596,7 +596,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
 
         mock_code_gen = mocker.MagicMock(CodeGenAdapter)
 
-        def _side_effect(selection_string, request_id, namespace, user_codegen_name):
+        def _side_effect(selection_string, request_id, user_codegen_name):
             selection = json.loads(selection_string)
             selection_image = selection["image"]
 

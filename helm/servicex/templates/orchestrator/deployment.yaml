@@ -23,6 +23,7 @@ spec:
       {{- if .Values.rbacEnabled }}
       serviceAccountName: {{ .Release.Name }}-orchestrator
       {{- end }}
+      {{- include "servicex.generatedCode.podSecurityContext" . | trim | nindent 6 }}
       {{- with .Values.orchestrator.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -102,7 +103,10 @@ spec:
           - name: transformer-config
             mountPath: /etc/servicex-orchestrator
             readOnly: true
+          # Read-write only so cleanup_request can delete a finished request's code
+          {{- include "servicex.generatedCode.mount" . | nindent 10 }}
       volumes:
         - name: transformer-config
           configMap:
             name: {{ .Release.Name }}-orchestrator-transformer
+        {{- include "servicex.generatedCode.volume" . | nindent 8 }}

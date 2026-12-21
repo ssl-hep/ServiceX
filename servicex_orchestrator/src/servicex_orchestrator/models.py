@@ -202,7 +202,8 @@ class PoolSpec:
 
     request_id: str
     image: str
-    generated_code_cm: str
+    # The request's directory under the generated-code volume root
+    generated_code_dir: str
     transformer_language: str
     transformer_command: str
     result_destination: str
@@ -366,7 +367,8 @@ class TransformRequestInput:
     did_scheme: str
     dataset_id: int
     image: str
-    generated_code_cm: str
+    # The request's directory under the generated-code volume root
+    generated_code_dir: str
     transformer_language: str
     transformer_command: str
     result_destination: str

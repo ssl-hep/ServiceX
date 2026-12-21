@@ -31,6 +31,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ template "servicex.fullname" . }}
+      {{- include "servicex.generatedCode.podSecurityContext" . | trim | nindent 6 }}
       {{- if .Values.postgres.enabled }}
       initContainers:
         - name: check-postgresql
@@ -170,6 +171,8 @@ spec:
             mountPath: /opt/servicex
           - name: sqlite
             mountPath: /sqlite
+          # Read-write only for the kubernetes-cleanup sweep of leftover code
+          {{- include "servicex.generatedCode.mount" . | nindent 10 }}
           {{- if .Values.app.defaultUsers }}
           - name: users
             mountPath: /default_users
@@ -192,6 +195,7 @@ spec:
             name:  {{ .Release.Name }}-flask-config
         - name: sqlite
           emptyDir: {}
+        {{- include "servicex.generatedCode.volume" . | nindent 8 }}
         {{- if .Values.app.defaultUsers }}
         - name: users
           secret:

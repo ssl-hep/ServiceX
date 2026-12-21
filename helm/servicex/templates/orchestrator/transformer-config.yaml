@@ -28,6 +28,9 @@ object-store credentials are not here: the orchestrator gets them as env.
   "persistence" (dict
     "existing_claim" $t.persistence.existingClaim
     "subdir" $t.persistence.subdir)
+  "generated_code" (dict
+    "existing_claim" (include "servicex.generatedCode.claimName" .)
+    "root" .Values.generatedCode.mountPath)
   "cache_prefix" $t.cachePrefix
   "cache_vps" (dict
     "site" $t.cacheVPSSite

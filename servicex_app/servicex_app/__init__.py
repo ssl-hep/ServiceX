@@ -414,9 +414,7 @@ def create_app(
             transformer_manager = provided_transformer_manager
 
         if not provided_code_gen_service:
-            code_gen_service = CodeGenAdapter(
-                app.config["CODE_GEN_SERVICE_URLS"], transformer_manager
-            )
+            code_gen_service = CodeGenAdapter(app.config["CODE_GEN_SERVICE_URLS"])
         else:
             code_gen_service = provided_code_gen_service
 

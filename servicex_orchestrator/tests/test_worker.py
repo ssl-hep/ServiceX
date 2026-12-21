@@ -78,7 +78,7 @@ async def test_stub_did_finders_serve_lookups():
                     did_scheme="rucio",
                     dataset_id=1,
                     image="img",
-                    generated_code_cm="cm",
+                    generated_code_dir="req-1",
                     transformer_language="python",
                     transformer_command="cmd",
                     result_destination="object-store",

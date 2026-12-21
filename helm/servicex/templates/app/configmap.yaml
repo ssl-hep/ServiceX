@@ -75,8 +75,8 @@ data:
 
     TRANSFORMER_NAMESPACE="{{ .Release.Namespace }}"
 
-    # The app's own Kubernetes client creates each request's generated-code
-    # ConfigMap and counts its pilots; the orchestrator launches the pilots.
+    # The app's own Kubernetes client counts each request's pilots; the
+    # orchestrator launches them.
     TRANSFORMER_MANAGER_ENABLED = True
     TRANSFORMER_MANAGER_MODE = 'internal-kubernetes'
 
@@ -89,6 +89,8 @@ data:
 
     TRANSFORMER_VALIDATE_DOCKER_IMAGE = {{- ternary "True" "False" .Values.app.validateTransformerImage }}
     TRANSFORMER_PERSISTENCE_PROVIDED_CLAIM = "{{ .Values.transformer.persistence.existingClaim }}"
+    # The kubernetes-cleanup sweep deletes leftover generated code under here
+    GENERATED_CODE_ROOT = "{{ .Values.generatedCode.mountPath }}"
 
     {{ if .Values.objectStore.enabled }}
     OBJECT_STORE_ENABLED = True

@@ -104,7 +104,7 @@ class TemporalAdaptor:
             "did_scheme": did_scheme,
             "dataset_id": request_rec.did_id,
             "image": request_rec.image,
-            "generated_code_cm": request_rec.generated_code_cm,
+            "generated_code_dir": request_rec.generated_code_dir,
             "transformer_language": request_rec.transformer_language,
             "transformer_command": request_rec.transformer_command,
             "result_destination": request_rec.result_destination,

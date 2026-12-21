@@ -90,6 +90,11 @@ class TransformerPodConfig:
     mount_local: bool = False
     persistence_claim: Optional[str] = None
     persistence_subdir: str = ""
+    # The shared volume of generated code (backends/generated_code.py): the PVC the
+    # pilots mount, and where the orchestrator itself mounts it, to delete a finished
+    # request's directory
+    generated_code_claim: Optional[str] = None
+    generated_code_root: Optional[str] = None
     # Static xCache prefix (comma-separated host:port list), or the VPS site whose
     # live xCaches to use instead (backends/xcache.py)
     cache_prefix: Optional[str] = None
@@ -120,6 +125,7 @@ class TransformerPodConfig:
         requests = resources.get("requests") or {}
         temporal = data.get("temporal") or {}
         persistence = data.get("persistence") or {}
+        generated_code = data.get("generated_code") or {}
         pilot = data.get("pilot") or {}
         vector = data.get("vector")
         object_store = data.get("object_store")
@@ -145,6 +151,8 @@ class TransformerPodConfig:
             mount_local=bool(data.get("mount_local", False)),
             persistence_claim=persistence.get("existing_claim") or None,
             persistence_subdir=persistence.get("subdir") or "",
+            generated_code_claim=generated_code.get("existing_claim") or None,
+            generated_code_root=generated_code.get("root") or None,
             cache_prefix=data.get("cache_prefix") or None,
             cache_vps=(
                 VPSConfig(

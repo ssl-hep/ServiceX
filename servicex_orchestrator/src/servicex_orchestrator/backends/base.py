@@ -34,6 +34,6 @@ class WorkerBackend(Protocol):
         ...
 
     async def cleanup_request(self, request_id: str) -> None:
-        """Remove what the request left on the cluster: leftover pilots and the
-        generated-code ConfigMap. Nothing to remove is success."""
+        """Remove what the request left behind: leftover pilots and its
+        generated-code directory. Nothing to remove is success."""
         ...

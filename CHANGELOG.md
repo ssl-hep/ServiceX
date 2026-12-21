@@ -14,7 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optionally, across all requests by `transformer.maxTotalWorkers`, which the orchestrator
   hands out oldest request first.
 - The transformation page's worker count now counts a request's running transformer pilots.
-- The `kubernetes-cleanup` task now only deletes stale generated-code ConfigMaps.
+- Generated transformer code is written by the code generators to a shared volume (the new
+  `generatedCode` Helm values) instead of a per-request ConfigMap, which lifts the 1 MiB limit
+  and prepares for HTCondor pilots. The chart creates a `ReadWriteMany` PVC by default; a
+  one-node dev cluster can set `generatedCode.accessMode: ReadWriteOnce`. The code generators
+  need a `servicex_code_gen_lib` that writes to the volume. Drain running requests before
+  upgrading: their workflows still name a ConfigMap.
+- The `kubernetes-cleanup` task now deletes generated-code directories whose request is
+  finished or unknown; it no longer uses `maxAge`. ConfigMaps left from before the upgrade
+  (`*-generated-source`) are not swept; delete them by hand.
+- The requests table's `generated_code_cm` column is now `generated_code_dir`. The API still
+  reports it as `generated-code-cm`.
 
 ### Removed
 - RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery

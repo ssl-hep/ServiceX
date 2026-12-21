@@ -345,7 +345,7 @@ class TransformRequestWorkflow:
                 spec=PoolSpec(
                     request_id=input.request_id,
                     image=input.image,
-                    generated_code_cm=input.generated_code_cm,
+                    generated_code_dir=input.generated_code_dir,
                     transformer_language=input.transformer_language,
                     transformer_command=input.transformer_command,
                     result_destination=input.result_destination,

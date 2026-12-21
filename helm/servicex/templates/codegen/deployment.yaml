@@ -32,6 +32,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ template "servicex.fullname" $ }}
+      {{- include "servicex.generatedCode.podSecurityContext" $ | trim | nindent 6 }}
       containers:
       - name: {{ $.Release.Name }}-code-gen-{{ $codeGenName }}
         image: {{ .image }}:{{ .tag }}
@@ -48,6 +49,9 @@ spec:
           value: "{{ $compressionLevel }}"
         - name: CVMFS_AVAILABLE
           value: "{{ $.Values.transformer.cvmfsAvailable | ternary "1" "0" }}"
+        # Where to write each request's generated code
+        - name: GENERATED_CODE_ROOT
+          value: {{ $.Values.generatedCode.mountPath | quote }}
         tty: true
         stdin: true
         imagePullPolicy: {{ .pullPolicy }}
@@ -57,5 +61,9 @@ spec:
         {{- end }}
         ports:
           - containerPort: 5000
+        volumeMounts:
+          {{- include "servicex.generatedCode.mount" $ | nindent 10 }}
+      volumes:
+        {{- include "servicex.generatedCode.volume" $ | nindent 8 }}
 {{- end }}
 {{- end }}

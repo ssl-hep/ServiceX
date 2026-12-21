@@ -47,6 +47,25 @@ app:
     - "sslhep/"
     - "gitlab-registry.cern.ch/"
 
+# The shared volume of generated transformer code. Each code generator writes a
+# request's code to <mountPath>/<request_id>/; the transformer pilots mount it
+# read-only at /generated, and the orchestrator deletes it when the request ends (the
+# app's kubernetes-cleanup sweep catches what that misses). Code generators,
+# orchestrator and app all mount it, so it needs ReadWriteMany unless the cluster has
+# a single node, where ReadWriteOnce works.
+generatedCode:
+  # Use your own PVC (in the release namespace); otherwise the chart creates one.
+  existingClaim: ""
+  # "" uses the cluster's default storage class.
+  storageClass: ""
+  accessMode: ReadWriteMany
+  size: 1Gi
+  # Where the code generators, orchestrator and app mount the volume
+  mountPath: /servicex/generated-code
+  # fsGroup of the pods that write to the volume, so the images' gid 0 can write to a
+  # volume root the provisioner made root-owned 0755. null leaves it unset.
+  fsGroup: 0
+
 codeGen:
   uproot-raw:
     enabled: true
@@ -547,7 +566,8 @@ orchestrator:
   stubDidFinderSchemes: []
   # What runs transformer pilots. `stub` only logs what it would launch.
   # `kubernetes` creates one Job per pilot in the release namespace, built from the
-  # `transformer` values and mounting the request's generated-code ConfigMap. It
+  # `transformer` values and mounting the request's code from the generatedCode
+  # volume. It
   # needs Kubernetes 1.29+ when logging.vector.transformer is enabled (Vector runs
   # as a native sidecar), and a sidecar image with transformer_sidecar/pilot.py.
   # `stub` serves each request's transforms from a stub pilot inside the orchestrator.

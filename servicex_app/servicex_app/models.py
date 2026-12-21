@@ -203,7 +203,9 @@ class TransformRequest(db.Model):
     total_events = db.Column(db.BigInteger, nullable=True)
     total_bytes = db.Column(db.BigInteger, nullable=True)
     did_lookup_time = db.Column(db.Integer, nullable=True)
-    generated_code_cm = db.Column(db.String(128), nullable=True)
+    # The request's directory on the shared generated-code volume, relative to its
+    # root. Requests from before the volume hold their ConfigMap's name.
+    generated_code_dir = db.Column(db.String(128), nullable=True)
     status = db.Column(db.Enum(TransformStatus), nullable=False)
     failure_description = db.Column(db.String(max_string_size), nullable=True)
     app_version = db.Column(db.String(64), nullable=True)
@@ -233,7 +235,8 @@ class TransformRequest(db.Model):
             "workers": self.workers,
             "result-destination": self.result_destination,
             "result-format": self.result_format,
-            "generated-code-cm": self.generated_code_cm,
+            # The clients still read this key, from when the code was in a ConfigMap
+            "generated-code-cm": self.generated_code_dir,
             "status": self.status.string_name,
             "failure-info": self.failure_description,
             "app-version": self.app_version,

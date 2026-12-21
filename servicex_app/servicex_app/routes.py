@@ -194,7 +194,7 @@ def add_routes(
 
     api.add_resource(DatasetLifecycleOps, "/servicex/internal/dataset-lifecycle")
 
-    CleanupKubernetesResources.make_api(transformer_manager)
+    CleanupKubernetesResources.make_api()
     api.add_resource(
         CleanupKubernetesResources, "/servicex/internal/kubernetes-cleanup"
     )

@@ -37,11 +37,6 @@ CODE_GEN_SERVICE_URLS = {
 
 
 @pytest.fixture
-def mock_transformer_manager(mocker):
-    return mocker.MagicMock()
-
-
-@pytest.fixture
 def transform_request():
     request = TransformRequest()
     request.request_id = "462-33"
@@ -50,88 +45,90 @@ def transform_request():
 
 
 class TestCodeGenAdapter:
-    def test_init(self, mock_transformer_manager):
-        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS, mock_transformer_manager)
+    def test_init(self):
+        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS)
         assert service.code_gen_service_urls == CODE_GEN_SERVICE_URLS
 
-    def test_generate_code_for_selection(
-        self, mocker, mock_transformer_manager, transform_request
-    ):
+    @staticmethod
+    def _mock_codegen_response(mocker, extra_parts=()):
         mock_response = mocker.MagicMock()
         mock_response.status_code = 200
         mock_requests_post = mocker.patch("requests.post", return_value=mock_response)
 
         mock_parts = mocker.MagicMock()
-        mock_transformer_image_part = mocker.MagicMock()
-        mock_transformer_image_part.text = "my-transformer:test"
-        mock_transformer_language_part = mocker.MagicMock()
-        mock_transformer_language_part.text = "scala"
-        mock_transformer_command_part = mocker.MagicMock()
-        mock_transformer_command_part.text = "echo hello, world"
-        mock_zip_part = mocker.MagicMock()
         mock_parts.parts = [
-            mock_transformer_image_part,
-            mock_transformer_language_part,
-            mock_transformer_command_part,
-            mock_zip_part,
+            mocker.MagicMock(text="my-transformer:test\n"),
+            mocker.MagicMock(text="scala"),
+            mocker.MagicMock(text="echo hello, world"),
+            *extra_parts,
         ]
         mocker.patch(
             "servicex_app.code_gen_adapter.decoder.MultipartDecoder.from_response",
             return_value=mock_parts,
         )
-        mock_zip = mocker.patch("zipfile.ZipFile")
-        mocker.patch("io.BytesIO")
+        return mock_requests_post
 
-        code_gen = CodeGenAdapter(CODE_GEN_SERVICE_URLS, mock_transformer_manager)
-        config_map, transformer_image, transformer_language, transformer_command = (
+    def test_generate_code_for_selection(self, mocker, transform_request):
+        mock_requests_post = self._mock_codegen_response(mocker)
+
+        code_gen = CodeGenAdapter(CODE_GEN_SERVICE_URLS)
+        code_dir, transformer_image, transformer_language, transformer_command = (
             code_gen.generate_code_for_selection(
                 transform_request.selection,
                 transform_request.request_id,
-                "servicex",
                 "uproot",
             )
         )
 
+        assert code_dir == "462-33"
         assert transformer_image == "my-transformer:test"
         assert transformer_language == "scala"
         assert transformer_command == "echo hello, world"
-        mock_requests_post.assert_called()
-        mock_transformer_manager.create_configmap_from_zip.assert_called_with(
-            mock_zip(), "462-33", "servicex"
+        mock_requests_post.assert_called_once()
+        assert mock_requests_post.call_args.args == (
+            "http://localhost:8000/servicex/generated-code",
         )
+        assert mock_requests_post.call_args.kwargs["json"] == {
+            "code": "test-string",
+            "request_id": "462-33",
+        }
 
-    def test_generate_code_bad_response(
-        self, mocker, mock_transformer_manager, transform_request
-    ):
+    def test_generator_that_returns_a_zip_is_refused(self, mocker, transform_request):
+        self._mock_codegen_response(mocker, extra_parts=[mocker.MagicMock()])
+
+        with pytest.raises(ValueError, match="returned the code inline"):
+            CodeGenAdapter(CODE_GEN_SERVICE_URLS).generate_code_for_selection(
+                transform_request.selection,
+                transform_request.request_id,
+                "uproot",
+            )
+
+    def test_generate_code_bad_response(self, mocker, transform_request):
         mock_response = mocker.MagicMock()
         mock_response.status_code = 500
         mock_response.json = mocker.MagicMock(return_value={"Message": "Ooops"})
         mocker.patch("requests.post", return_value=mock_response)
-        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS, mock_transformer_manager)
+        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS)
 
         with pytest.raises(ValueError) as eek:
             service.generate_code_for_selection(
                 transform_request.selection,
                 transform_request.request_id,
-                "servicex",
                 "uproot",
             )
         assert str(eek.value) == "Failed to generate translation code: Ooops"
 
-    def test_wrong_user_input_codegen(
-        self, mocker, mock_transformer_manager, transform_request
-    ):
+    def test_wrong_user_input_codegen(self, mocker, transform_request):
         mock_response = mocker.MagicMock()
         mock_response.status_code = 500
         mock_response.json = mocker.MagicMock(return_value={"Message": "Ooops"})
         mocker.patch("requests.post", return_value=mock_response)
-        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS, mock_transformer_manager)
+        service = CodeGenAdapter(CODE_GEN_SERVICE_URLS)
 
         with pytest.raises(ValueError) as eek:
             service.generate_code_for_selection(
                 transform_request.selection,
                 transform_request.request_id,
-                "servicex",
                 "foo",
             )
         assert str(eek.value) == "foo, code generator unavailable for use"

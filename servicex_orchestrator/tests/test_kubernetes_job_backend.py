@@ -42,6 +42,10 @@ FULL_CONFIG = {
     "cvmfs_volume": {"hostPath": {"path": "/cvmfs"}},
     "host_mount": "/data/rootfiles",
     "persistence": {"existing_claim": "", "subdir": "results"},
+    "generated_code": {
+        "existing_claim": "servicex-generated-code",
+        "root": "/servicex/generated-code",
+    },
     "cache_prefix": "xcache.example.org:1094",
     "node_selector": {"servicex": "transformers"},
     "tolerations": [{"key": "dedicated", "operator": "Exists", "effect": "NoSchedule"}],
@@ -69,7 +73,7 @@ def _spec(**changes) -> PoolSpec:
     spec = PoolSpec(
         request_id=REQUEST_ID,
         image="sslhep/servicex_func_adl_uproot_transformer:develop",
-        generated_code_cm=f"{REQUEST_ID}-generated-source",
+        generated_code_dir=REQUEST_ID,
         transformer_language="python",
         transformer_command="/generated/transform_single_file.py",
         result_destination="object-store",
@@ -197,17 +201,36 @@ def test_job_runs_once_and_is_labelled():
     assert [c["name"] for c in pod["containers"]] == ["sidecar", "transformer"]
 
 
-def test_generated_code_config_map_is_mounted():
+def test_generated_code_volume_is_mounted_read_only():
     pod = _render(build_pilot_job(_spec(), 1, 0, _config()))["spec"]["template"]["spec"]
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["generated-code"] == {
         "name": "generated-code",
-        "configMap": {"name": f"{REQUEST_ID}-generated-source"},
+        "persistentVolumeClaim": {
+            "claimName": "servicex-generated-code",
+            "readOnly": True,
+        },
     }
     containers = _containers(pod)
     for name in ("sidecar", "transformer"):
-        assert _mounts(containers[name])["generated-code"]["mountPath"] == "/generated"
+        assert _mounts(containers[name])["generated-code"] == {
+            "name": "generated-code",
+            "mountPath": "/generated",
+            "subPath": f"{REQUEST_ID}/generated",
+            "readOnly": True,
+        }
     assert "generated-code" not in _mounts(containers["vector"])
+
+
+def test_no_generated_code_volume_without_a_claim():
+    cfg = _config(generated_code_claim=None)
+    pod = _render(build_pilot_job(_spec(), 1, 0, cfg))["spec"]["template"]["spec"]
+    assert "generated-code" not in {v["name"] for v in pod["volumes"]}
+
+
+def test_a_generated_code_dir_that_leaves_the_volume_is_refused():
+    with pytest.raises(ValueError):
+        build_pilot_job(_spec(generated_code_dir="../other"), 1, 0, _config())
 
 
 def test_science_container_runs_the_generated_code():
@@ -414,20 +437,9 @@ class FakeBatch:
         self.calls.append(("delete", namespace, label_selector, propagation_policy))
 
 
-class FakeCore:
-    def __init__(self, status=None):
-        self.status = status
-        self.deleted = []
-
-    def delete_namespaced_config_map(self, name, namespace):
-        if self.status:
-            raise ApiException(status=self.status)
-        self.deleted.append((namespace, name))
-
-
 async def test_launch_creates_one_job_per_pilot():
     batch = FakeBatch()
-    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    backend = KubernetesJobBackend(_config(), batch)
     await backend.launch_pilots(_spec(), 3, 4)
     assert batch.created == [
         ("servicex", f"transformer-{REQUEST_ID}-4-{i}") for i in range(3)
@@ -441,7 +453,7 @@ def _cache_prefix_env(job: client.V1Job):
 
 async def test_launch_passes_the_static_cache_prefix():
     batch = FakeBatch()
-    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    backend = KubernetesJobBackend(_config(), batch)
     await backend.launch_pilots(_spec(), 1, 1)
     env = _cache_prefix_env(batch.bodies[0])
     assert env["sidecar"] == env["transformer"] == "xcache.example.org:1094"
@@ -459,7 +471,7 @@ async def test_launch_passes_the_vps_cache_prefix():
             }
         },
     )
-    backend = KubernetesJobBackend(_config(), batch, FakeCore(), cache_prefix=source)
+    backend = KubernetesJobBackend(_config(), batch, cache_prefix=source)
     await backend.launch_pilots(_spec(), 2, 1)
     for body in batch.bodies:
         assert _cache_prefix_env(body)["sidecar"] == (
@@ -469,14 +481,14 @@ async def test_launch_passes_the_vps_cache_prefix():
 
 def test_backend_builds_its_cache_prefix_source_from_the_config():
     cfg = _config(cache_vps=VPSConfig(site="MWT2"))
-    backend = KubernetesJobBackend(cfg, FakeBatch(), FakeCore())
+    backend = KubernetesJobBackend(cfg, FakeBatch())
     assert backend.cache_prefix.static_prefix == "xcache.example.org:1094"
     assert backend.cache_prefix.vps == VPSConfig(site="MWT2")
 
 
 async def test_relaunch_counts_existing_jobs_as_launched():
     batch = FakeBatch(existing={f"transformer-{REQUEST_ID}-4-0"})
-    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    backend = KubernetesJobBackend(_config(), batch)
     await backend.launch_pilots(_spec(), 2, 4)
     assert batch.created == [("servicex", f"transformer-{REQUEST_ID}-4-1")]
 
@@ -486,7 +498,7 @@ async def test_launch_raises_other_api_errors():
         def create_namespaced_job(self, namespace, body):
             raise ApiException(status=403, reason="Forbidden")
 
-    backend = KubernetesJobBackend(_config(), Forbidden(), FakeCore())
+    backend = KubernetesJobBackend(_config(), Forbidden())
     with pytest.raises(ApiException):
         await backend.launch_pilots(_spec(), 1, 1)
 
@@ -500,35 +512,49 @@ async def test_count_live_pilots_skips_finished_jobs():
             client.V1Job(),
         ]
     )
-    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    backend = KubernetesJobBackend(_config(), batch)
     assert await backend.count_live_pilots(REQUEST_ID) == 2
     assert batch.calls == [("list", "servicex", f"servicex/request-id={REQUEST_ID}")]
 
 
 async def test_delete_pool_deletes_the_requests_jobs():
     batch = FakeBatch()
-    backend = KubernetesJobBackend(_config(), batch, FakeCore())
+    backend = KubernetesJobBackend(_config(), batch)
     await backend.delete_pool(REQUEST_ID)
     assert batch.calls == [
         ("delete", "servicex", f"servicex/request-id={REQUEST_ID}", "Background")
     ]
 
 
-async def test_cleanup_deletes_jobs_and_config_map():
-    batch, core = FakeBatch(), FakeCore()
-    backend = KubernetesJobBackend(_config(), batch, core)
+def _code_root(tmp_path, *request_ids):
+    for request_id in request_ids:
+        (tmp_path / request_id / "generated").mkdir(parents=True)
+        (tmp_path / request_id / "generated" / "transform_single_file.py").touch()
+        (tmp_path / request_id / "generated.zip").touch()
+    return _config(generated_code_root=str(tmp_path))
+
+
+async def test_cleanup_deletes_jobs_and_the_generated_code(tmp_path):
+    other = "another-request"
+    batch = FakeBatch()
+    backend = KubernetesJobBackend(_code_root(tmp_path, REQUEST_ID, other), batch)
     await backend.cleanup_request(REQUEST_ID)
     assert batch.calls[0][0] == "delete"
-    assert core.deleted == [("servicex", f"{REQUEST_ID}-generated-source")]
+    assert not (tmp_path / REQUEST_ID).exists()
+    assert (tmp_path / other / "generated.zip").exists()
 
 
-async def test_cleanup_tolerates_a_missing_config_map():
-    backend = KubernetesJobBackend(_config(), FakeBatch(), FakeCore(status=404))
+async def test_cleanup_tolerates_missing_generated_code(tmp_path):
+    backend = KubernetesJobBackend(_code_root(tmp_path), FakeBatch())
     await backend.cleanup_request(REQUEST_ID)
-    with pytest.raises(ApiException):
-        await KubernetesJobBackend(
-            _config(), FakeBatch(), FakeCore(status=500)
-        ).cleanup_request(REQUEST_ID)
+    await backend.cleanup_request(REQUEST_ID)
+
+
+async def test_cleanup_without_a_root_only_deletes_jobs():
+    batch = FakeBatch()
+    backend = KubernetesJobBackend(_config(generated_code_root=None), batch)
+    await backend.cleanup_request(REQUEST_ID)
+    assert [c[0] for c in batch.calls] == ["delete"]
 
 
 # ----- backend selection ----------------------------------------------------------

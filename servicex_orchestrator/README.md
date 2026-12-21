@@ -103,8 +103,9 @@ runs each pilot as a single-pod Kubernetes Job named
 `transformer-<request_id>-<generation>-<index>` in the transformer namespace, labelled
 `servicex/request-id`. The pod is the one the app's `TransformerManager` builds for its
 Deployment (science container, sidecar, Vector, x509, CVMFS and output volumes), with
-the request's generated code mounted at `/generated` from the
-`<request_id>-generated-source` ConfigMap the app's code generator creates at submit.
+the request's generated code mounted read-only at `/generated` from the shared
+generated-code PVC (`subPath: <request_id>/generated`). The code generator writes that
+directory at submit (`backends/generated_code.py` describes the layout).
 As a Job it runs once (`backoffLimit: 0`, `restartPolicy: Never`): Temporal retries the
 file a dead pilot held, and the pool manager replaces the pilot.
 
@@ -113,8 +114,9 @@ file a dead pilot held, and the pool manager replaces the pilot.
 - `count_live_pilots` counts the request's Jobs that have no `Complete`/`Failed`
   condition. A pilot still `Pending` on a full cluster counts as live.
 - `delete_pool` deletes the request's Jobs (propagation `Background`, so pods get
-  their grace period); `cleanup_request` does that too and deletes the
-  generated-code ConfigMap. Nothing to delete is success.
+  their grace period); `cleanup_request` does that too and deletes the request's
+  directory on the generated-code volume, which the orchestrator mounts at
+  `generated_code.root`. Nothing to delete is success.
 - Finished Jobs are removed by Kubernetes after `ttlSecondsAfterFinished` (300 s).
 
 The pod settings come from `TRANSFORMER_CONFIG_FILE` (`backends/pod_config.py`), which
@@ -338,7 +340,7 @@ temporal workflow execute --type TransformRequestWorkflow --task-queue servicex-
   --workflow-id transform-test-1 \
   --input '{"request_id": "test-1", "did": "mc23:some.dataset", "did_scheme": "rucio",
             "dataset_id": 1, "image": "sslhep/servicex_func_adl_xaod_transformer:develop",
-            "generated_code_cm": "cm", "transformer_language": "python",
+            "generated_code_dir": "test-1", "transformer_language": "python",
             "transformer_command": "transform_single_file.py",
             "result_destination": "object-store", "result_format": "parquet",
             "max_workers": 5}'

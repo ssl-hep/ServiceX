@@ -1,10 +1,11 @@
 """Transformer pilots as single-pod Kubernetes Jobs (plan §4.4).
 
 The pod is the one `servicex_app.transformer_manager.TransformerManager` builds for a
-Deployment today (science container, sidecar, Vector, the generated-code ConfigMap,
-x509, CVMFS and output volumes), ported here because the orchestrator doesn't import
-the app. The differences:
+Deployment today (science container, sidecar, Vector, x509, CVMFS and output volumes),
+ported here because the orchestrator doesn't import the app. The differences:
 
+- The generated code comes from the shared generated-code volume
+  (`backends/generated_code.py`), not a ConfigMap.
 - It's a Job that runs once: `backoffLimit: 0` and `restartPolicy: Never`, since
   Temporal, not Kubernetes, retries the file a dead pilot was holding.
 - The sidecar is a Temporal pilot that polls `transform-<request_id>`, configured by
@@ -28,6 +29,11 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from servicex_orchestrator.backends.base import pilot_job_name
+from servicex_orchestrator.backends.generated_code import (
+    GENERATED_CODE_MOUNT,
+    code_sub_path,
+    delete_request_code,
+)
 from servicex_orchestrator.backends.pod_config import TransformerPodConfig
 from servicex_orchestrator.backends.xcache import CachePrefixSource
 from servicex_orchestrator.config import transform_task_queue
@@ -45,11 +51,6 @@ VOLUME_DEST = "volume"
 TERMINAL_JOB_CONDITIONS = frozenset(
     {"Complete", "Failed", "SuccessCriteriaMet", "FailureTarget"}
 )
-
-
-def generated_code_config_map(request_id: str) -> str:
-    """The name the app's code generator gives the request's ConfigMap."""
-    return f"{request_id}-generated-source"
 
 
 def request_selector(request_id: str) -> str:
@@ -125,16 +126,24 @@ def _volumes(
             client.V1VolumeMount(name="x509-secret", mount_path="/etc/grid-security-ro")
         )
 
-    # The transformer code the app's code generator wrote for this request
-    if spec.generated_code_cm:
+    # The transformer code the code generator wrote for this request, on the shared
+    # generated-code volume (backends/generated_code.py)
+    if cfg.generated_code_claim and spec.generated_code_dir:
         volumes.append(
             client.V1Volume(
                 name="generated-code",
-                config_map=client.V1ConfigMapVolumeSource(name=spec.generated_code_cm),
+                persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(
+                    claim_name=cfg.generated_code_claim, read_only=True
+                ),
             )
         )
         mounts.append(
-            client.V1VolumeMount(name="generated-code", mount_path="/generated")
+            client.V1VolumeMount(
+                name="generated-code",
+                mount_path=GENERATED_CODE_MOUNT,
+                sub_path=code_sub_path(spec.generated_code_dir),
+                read_only=True,
+            )
         )
 
     if cfg.host_mount:
@@ -401,12 +410,10 @@ class KubernetesJobBackend:
         self,
         cfg: TransformerPodConfig,
         batch_api: Optional[client.BatchV1Api] = None,
-        core_api: Optional[client.CoreV1Api] = None,
         cache_prefix: Optional[CachePrefixSource] = None,
     ):
         self.cfg = cfg
         self.batch_api = batch_api or client.BatchV1Api()
-        self.core_api = core_api or client.CoreV1Api()
         self.cache_prefix = cache_prefix or CachePrefixSource(
             cfg.cache_prefix, cfg.cache_vps
         )
@@ -449,12 +456,9 @@ class KubernetesJobBackend:
 
     async def cleanup_request(self, request_id: str) -> None:
         await self.delete_pool(request_id)
-        try:
+        # The app's kubernetes-cleanup sweep catches what this misses (no root set,
+        # or the orchestrator never got here).
+        if self.cfg.generated_code_root:
             await asyncio.to_thread(
-                self.core_api.delete_namespaced_config_map,
-                generated_code_config_map(request_id),
-                self.cfg.namespace,
+                delete_request_code, self.cfg.generated_code_root, request_id
             )
-        except ApiException as err:
-            if err.status != 404:
-                raise

@@ -8,7 +8,7 @@ packages = [{include = "code_generator_funcadl_uproot_raw"}]
 
 [tool.poetry.dependencies]
 python = "~3.11"
-servicex-code-gen-lib = "^1.3"
+servicex-code-gen-lib = { git = "https://github.com/ssl-hep/ServiceX_Code_Generator_lib.git", branch = "htcondor" }
 ruamel-yaml = "^0.18.6"
 
 [tool.poetry.group.test]

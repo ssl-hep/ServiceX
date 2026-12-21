@@ -25,12 +25,9 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-import base64
-import zipfile
 from types import SimpleNamespace
 
 import pytest
-from kubernetes.client.exceptions import ApiException
 
 from servicex_app.transformer_manager import TransformerManager
 from servicex_app_test.resource_test_base import ResourceTestBase
@@ -58,36 +55,6 @@ class TestTransformerManager(ResourceTestBase):
             TransformerManager("foo")
             mock_kubernetes.config.load_incluster_config.assert_not_called()
             mock_kubernetes.config.load_kube_config.assert_not_called()
-
-    def test_create_configmap_from_zip(self, mocker):
-        import kubernetes
-
-        mocker.patch.object(kubernetes.config, "load_kube_config")
-        mock_api = mocker.MagicMock(kubernetes.client.CoreV1Api)
-        mocker.patch.object(kubernetes.client, "CoreV1Api", return_value=mock_api)
-
-        mock_create_namespaced_config_map = mocker.Mock()
-        mock_api.create_namespaced_config_map = mock_create_namespaced_config_map
-
-        transformer = TransformerManager("external-kubernetes")
-        mock_zip = mocker.MagicMock(zipfile.ZipFile)
-        mock_zip_ext = mocker.Mock()
-        mock_zip_ext.filename = "foo.sh"
-        mock_zip.filelist = [mock_zip_ext]
-        mock_open = mocker.Mock()
-        mock_open.read = mocker.Mock(return_value=b"hi there")
-        mock_zip.open = mocker.Mock(return_value=mock_open)
-
-        transformer.create_configmap_from_zip(mock_zip, "my-request", "servicex")
-
-        mock_create_namespaced_config_map.assert_called()
-        calls = mock_create_namespaced_config_map.call_args
-        "foo.sh" in calls[1]["body"].binary_data.keys()
-        assert calls[1]["body"].binary_data["foo.sh"] == base64.b64encode(
-            b"hi there"
-        ).decode("ascii")
-        assert calls[1]["namespace"] == "servicex"
-        assert calls[1]["body"].metadata.name == "my-request-generated-source"
 
     @staticmethod
     def _job(active):
@@ -168,42 +135,3 @@ class TestTransformerManager(ResourceTestBase):
 
         with client.application.app_context():
             mock_exit.assert_called_with(-1)
-
-    def test_get_all_configmaps(self, mocker, mock_kubernetes):
-        mock_api = mock_kubernetes.client.CoreV1Api.return_value
-        mock_configmap_list = mocker.MagicMock(name="mock_deployment_list")
-        mock_api.list_namespaced_config_map.return_value = mock_configmap_list
-        mock_configmap = mocker.MagicMock(name="mock_deployment")
-        mock_configmap.metadata.name = "abc-generated-source"
-        mock_configmap_2 = mocker.MagicMock(name="mock_deployment")
-        mock_configmap_2.metadata.name = "servicex-config"
-        mock_configmap_list.items = [mock_configmap, mock_configmap_2]
-
-        transformer_manager = TransformerManager("external-kubernetes")
-        transformer_manager.persistent_volume_claim_exists = mocker.Mock(
-            return_value=True
-        )
-
-        client = self._test_client(transformation_manager=transformer_manager)
-
-        with client.application.app_context():
-            configmaps = transformer_manager.get_all_transformer_configmaps()
-            assert configmaps == [mock_configmap]
-
-    def test_delete_configmap(self, mock_kubernetes):
-        mock_api = mock_kubernetes.client.CoreV1Api.return_value
-        TransformerManager.delete_configmap("abc-generated-source", "my-ws")
-        mock_api.delete_namespaced_config_map.assert_called_once_with(
-            "abc-generated-source", "my-ws"
-        )
-
-    def test_delete_configmap_already_gone(self, mock_kubernetes):
-        mock_api = mock_kubernetes.client.CoreV1Api.return_value
-        mock_api.delete_namespaced_config_map.side_effect = ApiException(status=404)
-        TransformerManager.delete_configmap("abc-generated-source", "my-ws")
-
-    def test_delete_configmap_other_error(self, mock_kubernetes):
-        mock_api = mock_kubernetes.client.CoreV1Api.return_value
-        mock_api.delete_namespaced_config_map.side_effect = ApiException(status=403)
-        with pytest.raises(ApiException):
-            TransformerManager.delete_configmap("abc-generated-source", "my-ws")

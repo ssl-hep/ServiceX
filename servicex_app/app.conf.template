@@ -52,6 +52,10 @@ TRANSFORMER_VALIDATE_DOCKER_IMAGE = True
 # Set this if you have created a PVC and want the transformers to mount it
 TRANSFORMER_PERSISTENCE_PROVIDED_CLAIM = ""
 
+# Where the shared generated-code volume is mounted in the app. The kubernetes-cleanup
+# sweep deletes directories of finished requests under it. Empty: no sweep.
+GENERATED_CODE_ROOT = ""
+
 OBJECT_STORE_ENABLED = False
 MINIO_URL = 'localhost:9000'
 MINIO_ACCESS_KEY = 'miniouser'

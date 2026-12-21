@@ -240,7 +240,7 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
                     did_scheme="rucio",
                     dataset_id=42,
                     image="img",
-                    generated_code_cm="cm",
+                    generated_code_dir="req-1",
                     transformer_language="python",
                     transformer_command="cmd",
                     result_destination="object-store",

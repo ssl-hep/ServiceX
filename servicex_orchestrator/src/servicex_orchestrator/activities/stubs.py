@@ -216,8 +216,8 @@ class StubPoolBackend:
 
     async def cleanup_request(self, request_id: str) -> None:
         activity.logger.info(
-            "STUB cleanup_request: would delete the ConfigMap and leftover "
-            "transformer Jobs of request %s",
+            "STUB cleanup_request: would delete the generated-code directory and "
+            "leftover transformer Jobs of request %s",
             request_id,
         )
         self._live_pilots.pop(request_id, None)

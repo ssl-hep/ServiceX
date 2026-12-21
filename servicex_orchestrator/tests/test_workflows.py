@@ -158,7 +158,7 @@ def _request(did="mc23:some.dataset", scheme="rucio", max_workers=3, tuning=None
         did_scheme=scheme,
         dataset_id=42,
         image="sslhep/servicex_func_adl_xaod_transformer:develop",
-        generated_code_cm="my-cm",
+        generated_code_dir="req-1",
         transformer_language="python",
         transformer_command="transform_single_file.py",
         result_destination="object-store",
@@ -400,7 +400,7 @@ async def test_missing_dataset_row_ends_fatal(env):
 async def test_pool_manager_tops_up_without_overshooting(local_env):
     env = local_env
     stubs = RecordingStubs()
-    spec = PoolSpec("req-1", "img", "cm", "python", "cmd", "object-store", "parquet")
+    spec = PoolSpec("req-1", "img", "req-1", "python", "cmd", "object-store", "parquet")
     async with _workers(env, stubs) as task_queue:
         handle = await env.client.start_workflow(
             PoolManagerWorkflow.run,

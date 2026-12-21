@@ -157,3 +157,39 @@ as it) and for the app (whose boot.sh creates it after migrating). Render with
       name: {{ include "servicex.orchestrator.dbSecretName" . }}
       key: orchestrator-db-password
 {{- end -}}
+
+{{/*
+The shared volume of generated transformer code (temporal-migration-plan §4.5). The
+code generators write one directory per request to it; the app and the orchestrator
+mount it read-write to delete finished requests' directories, and the transformer
+pilots mount their request's code read-only.
+*/}}
+{{- define "servicex.generatedCode.claimName" -}}
+{{- .Values.generatedCode.existingClaim | default (printf "%s-generated-code" .Release.Name) -}}
+{{- end -}}
+
+{{/*
+A pod's securityContext, so the images' gid 0 can write to the volume when the
+provisioner creates its root owned by root with mode 0755. Render with
+`trim | nindent` under a pod's `spec:`.
+*/}}
+{{- define "servicex.generatedCode.podSecurityContext" -}}
+{{- if not (kindIs "invalid" .Values.generatedCode.fsGroup) }}
+securityContext:
+  fsGroup: {{ .Values.generatedCode.fsGroup }}
+  fsGroupChangePolicy: OnRootMismatch
+{{- end }}
+{{- end -}}
+
+{{/* The pod volume for the generated-code PVC; render under `volumes:`. */}}
+{{- define "servicex.generatedCode.volume" -}}
+- name: generated-code
+  persistentVolumeClaim:
+    claimName: {{ include "servicex.generatedCode.claimName" . }}
+{{- end -}}
+
+{{/* Mount the generated-code PVC read-write; render under `volumeMounts:`. */}}
+{{- define "servicex.generatedCode.mount" -}}
+- name: generated-code
+  mountPath: {{ .Values.generatedCode.mountPath }}
+{{- end -}}

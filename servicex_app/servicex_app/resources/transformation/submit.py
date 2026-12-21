@@ -176,7 +176,6 @@ class SubmitTransformationRequest(ServiceXResource):
             client_version = args.get("client-version")
 
             code_gen_image_name = config["CODE_GEN_IMAGES"].get(user_codegen_name, None)
-            namespace = config["TRANSFORMER_NAMESPACE"]
 
             if not code_gen_image_name:
                 msg = f"Invalid Codegen Image Passed in Request: {user_codegen_name}"
@@ -186,14 +185,13 @@ class SubmitTransformationRequest(ServiceXResource):
             # The first thing to do is make sure the requested selection is correct
             # and can generate the requested code.
             (
-                generated_code_cm,
+                generated_code_dir,
                 codegen_transformer_image,
                 transformer_language,
                 transformer_command,
             ) = self.code_gen_service.generate_code_for_selection(
                 selection_string=args["selection"],
                 request_id=request_id,
-                namespace=namespace,
                 user_codegen_name=user_codegen_name,
             )
 
@@ -258,7 +256,7 @@ class SubmitTransformationRequest(ServiceXResource):
                     image=codegen_transformer_image,
                     transformer_language=transformer_language,
                     transformer_command=transformer_command,
-                    generated_code_cm=generated_code_cm,
+                    generated_code_dir=generated_code_dir,
                     files=0,
                     files_completed=0,
                     files_failed=0,

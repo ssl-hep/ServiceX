@@ -31,9 +31,8 @@ from servicex_app.reliable_requests import REQUEST_TIMEOUT, servicex_retry
 
 
 class CodeGenAdapter:
-    def __init__(self, code_gen_service_urls, transformer_manager):
+    def __init__(self, code_gen_service_urls):
         self.code_gen_service_urls = code_gen_service_urls
-        self.transformer_manager = transformer_manager
 
     @servicex_retry()
     def post_request(self, post_url, post_obj):
@@ -44,27 +43,19 @@ class CodeGenAdapter:
         self,
         selection_string: str,
         request_id: str,
-        namespace: str,
         user_codegen_name: str,
     ) -> tuple[str, str, str, str]:
         """
-        Generates the C++ code for a request's selection string.
-        Places the results in a ConfigMap resource in the
-        Starts a transformation request, deploys transformers, and updates record.
+        Generates the transformer code for a request's selection string. The code
+        generator writes it to the shared generated-code volume, in a directory
+        named for the request, which the transformer pilots mount.
         :param selection_string: String representing the selection criteria.
         :param request_id: ID of the request.
-        :param namespace: Namespace in which to place resulting ConfigMap.
         :param user_codegen_name: Name provided by user for selecting the codegen URL
                from config dictionary
-        :returns a tuple of (config map name, default transformer image)
+        :returns a tuple of (generated-code directory relative to the volume root,
+                 default transformer image, transformer language, transformer command)
         """
-        from io import BytesIO
-        from zipfile import ZipFile
-
-        assert (
-            self.transformer_manager
-        ), "Code Generator won't work without a Transformer Manager"
-
         # Finding Codegen URL from the config dictionary and user provided input
         post_url = self.code_gen_service_urls.get(user_codegen_name, None)
 
@@ -75,6 +66,7 @@ class CodeGenAdapter:
             post_url + "/servicex/generated-code",
             post_obj={
                 "code": selection_string,
+                "request_id": request_id,
             },
         )
 
@@ -87,17 +79,20 @@ class CodeGenAdapter:
 
         decoder_parts = decoder.MultipartDecoder.from_response(result)
 
+        # A generator that sends the code back as a zip (a fourth part) predates the
+        # shared volume and wrote nothing to it.
+        if len(decoder_parts.parts) != 3:
+            raise ValueError(
+                f"Code generator {user_codegen_name} returned the code inline; it "
+                "needs a servicex_code_gen_lib that writes to the generated-code volume"
+            )
+
         transformer_image = (decoder_parts.parts[0].text).strip()
         transformer_language = (decoder_parts.parts[1].text).strip()
         transformer_command = (decoder_parts.parts[2].text).strip()
-        zipfile = decoder_parts.parts[3].content
-
-        zipfile = ZipFile(BytesIO(zipfile))
 
         return (
-            self.transformer_manager.create_configmap_from_zip(
-                zipfile, request_id, namespace
-            ),
+            request_id,
             transformer_image,
             transformer_language,
             transformer_command,

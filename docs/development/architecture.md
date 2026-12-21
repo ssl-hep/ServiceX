@@ -187,13 +187,16 @@ Code generation is supported for the following (query language, file type) pairs
 - [funcADL/xAOD](https://github.com/ssl-hep/ServiceX_Code_Generator_FuncADL_xAOD)
 - [funcADL/uproot](https://github.com/ssl-hep/ServiceX_Code_Generator_FuncADL_uproot)
 
-The generated code is placed into a Kubernetes ConfigMap named after the
-transformation uuid. This configmap is mounted into the transformer pods
-when they are launched.
+The code generator writes the generated code to a shared volume (the chart's
+`generatedCode` PVC), in a directory named after the transformation uuid:
+`<uuid>/generated/` holds the files and `<uuid>/generated.zip` the same files zipped.
+The transformer pilots mount `<uuid>/generated` read-only at `/generated`. The
+orchestrator deletes the directory when the request ends, and the `kubernetes-cleanup`
+task sweeps directories whose request is finished or unknown.
 
 There is a simple [kubernetes yaml
-file](https://github.com/ssl-hep/ServiceX/blob/develop/scripts/generated_code_busybox.yaml)
-for deploying a busybox pod which mounts one of the generated code configmaps.
+file](../../helm/scripts/generated_code_busybox.yaml) for deploying a busybox pod which
+mounts one request's generated code.
 
 ### Orchestrator and Temporal
 
@@ -247,7 +250,7 @@ records it in the database. The pilot makes no calls to the ServiceX app.
 
 A pilot exits when its task queue has been idle for a while, or on SIGTERM. The pool manager
 starts new pilots while files remain, and the orchestrator deletes the request's Jobs and
-generated-code ConfigMap when the request finishes.
+generated-code directory when the request finishes.
 
 ## Error handling
 
