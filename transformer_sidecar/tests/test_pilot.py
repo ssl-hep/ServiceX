@@ -341,7 +341,9 @@ def test_start_transformer(tmp_path, mocker):
 
     assert (shared / "scripts" / "watch.sh").is_file()
     assert (shared / "scripts" / "proxy-exporter.sh").is_file()
-    science.assert_called_once_with(request_id=REQUEST_ID)
+    science.assert_called_once_with(
+        socket_path=str(shared / "sidecar.sock"), request_id=REQUEST_ID
+    )
     assert transformer.science_container is science.return_value
     assert transformer.object_store is store.return_value
     assert transformer.convert_to_parquet

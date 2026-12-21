@@ -46,6 +46,9 @@ GENERATION_LABEL = "servicex/generation"
 POSIX_VOLUME_MOUNT = "/posix_volume"
 OBJECT_STORE_DEST = "object-store"
 VOLUME_DEST = "volume"
+# The sidecar's Unix socket, in the shared directory. Keep in step with SOCKET_NAME
+# in transformer_sidecar/science_container_command.py.
+SIDECAR_SOCKET = "sidecar.sock"
 # Job conditions after which a Job's pod is gone or going. SuccessCriteriaMet and
 # FailureTarget come before Complete/Failed on Kubernetes 1.31+.
 TERMINAL_JOB_CONDITIONS = frozenset(
@@ -257,11 +260,13 @@ def _science_command(spec: PoolSpec, cfg: TransformerPodConfig) -> str:
             " /servicex/output/scripts/proxy-exporter.sh & sleep 5 && "
         )
     watch_path = os.path.join(cfg.output_dir, spec.request_id)
+    socket_path = os.path.join(cfg.output_dir, SIDECAR_SOCKET)
     command += (
         f"cp /generated/transformer_capabilities.json {cfg.output_dir} && "
         "PYTHONPATH=/generated:$PYTHONPATH "
         f"bash {cfg.output_dir}/scripts/watch.sh "
-        f"{spec.transformer_language} {spec.transformer_command} {watch_path}"
+        f"{spec.transformer_language} {spec.transformer_command} {watch_path} "
+        f"{socket_path}"
     )
     return command
 

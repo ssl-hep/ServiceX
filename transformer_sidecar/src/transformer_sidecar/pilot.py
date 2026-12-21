@@ -66,6 +66,7 @@ from transformer_sidecar.file_transformer import (
 )
 from transformer_sidecar.object_store_manager import ObjectStoreManager
 from transformer_sidecar.science_container_command import (
+    SOCKET_NAME,
     ScienceContainerCommand,
     ScienceContainerException,
 )
@@ -364,7 +365,10 @@ def start_transformer(settings: PilotSettings) -> FileTransformer:
             "place": PLACE,
         },
     )
-    science_container = ScienceContainerCommand(request_id=settings.request_id)
+    science_container = ScienceContainerCommand(
+        socket_path=os.path.join(settings.shared_dir, SOCKET_NAME),
+        request_id=settings.request_id,
+    )
     logger.debug("Connected to science container", extra={"place": PLACE})
     return FileTransformer(
         request_id=settings.request_id,

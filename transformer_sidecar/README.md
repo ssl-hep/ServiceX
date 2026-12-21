@@ -2,7 +2,7 @@
 
 The ServiceX sidecar transformer runs alongside a science image to execute generated transformer
 code to read and transform data. The sidecar communicates with the science image through a shared
-volume and a simple tcp/ip protocol.
+volume and a simple line protocol over a Unix socket in that volume.
 
 The sidecar runs as a Temporal pilot (`pilot.py`): a Temporal worker, run as a Kubernetes Job by
 the orchestrator's pool manager. See [The Temporal pilot](#the-temporal-pilot).
@@ -46,13 +46,18 @@ The code is split so the transform itself has no Temporal in it:
 | `pilot.py` | The activity (heartbeats, error types), the idle-exit loop, the entrypoint |
 
 ## The Watch Script
-The science image has very dependencies so that in most cases we can use experiment provided
-images with no modification. The only requirement is that the image can run bash and has the
-netcat (`nc`) command available.
+The science image has very few dependencies so that in most cases we can use experiment provided
+images with no modification. The image must run bash, have `jq`, and have a netcat (`nc`) that
+can connect to a Unix socket (`nc -U`): nmap-ncat (the `nc` package on EL) or netcat-openbsd.
+netcat-traditional, Debian and Ubuntu's default, can't, and `watch.sh` exits with an error saying
+so.
 
 ## Purpose
 This script is used in the science container to watch for new transform requests in the form of
-JSON documents coming over the socket on port 8081. From the JSON document, it extracts the source
+JSON documents coming over the Unix socket `sidecar.sock` in the shared directory. The sidecar
+listens on it, and `watch.sh` waits up to 5 minutes for it to appear before it connects. A Unix
+socket rather than a TCP port, because HTCondor pilots share the host's network: two pilots on
+one node would collide on a port. From the JSON document, it extracts the source
 input file URI, an output filename, and a file path to write the transformed file upon completion.
 It then signals to the sidecar that the transformation is done and writes the log files to the
 shared volume.
@@ -68,6 +73,8 @@ shared volume.
 1. `$1`: The "language" used to execute the transform script. Usually "bash" or "python".
 2. `$2`: The script to execute.
 3. `$3`: The path to write the output files.
+4. `$4` (optional): The sidecar's socket. Defaults to `sidecar.sock` in the shared directory, the
+   parent of the `scripts/` directory `watch.sh` runs from. The orchestrator passes it explicitly.
 
 ## Error Handling
 The script handles errors by checking the exit status of the transformation script execution. If
@@ -86,22 +93,23 @@ The sidecar container runs the pilot, which serves the `transform_file` activity
 This service is designed for a couple of different testing and development scenarios. In both
 cases you need to manually launch the science image in your docker environment.
 
-*Note:* - the science image won't start unless the sidecar is already running. The sidecar script
-waits til it handshakes with the sidecar before it starts any processing.
+*Note:* - `watch.sh` waits (up to 5 minutes) for the sidecar's socket, `sidecar.sock` in
+`/servicex/output`, before it starts any processing.
+
+The two containers talk over a Unix socket in `/servicex/output`, so both have to mount the same
+directory there, and the sidecar has to run in a container too: a socket can't be shared between a
+process on your Mac and one in a container. Start the sidecar first: it copies `watch.sh` into
+`/servicex/output/scripts`. Then:
 
 ```shell
 docker run --rm -it -v ${PWD}/test_posix_vol:/servicex/output  \
-            -v ${PWD}/test_posix_vol/generated_code:/generated --net=host  \
-            sslhep/servicex_func_adl_uproot_transformer:uproot5 \
-            /servicex/output/scripts/watch.sh python /generated/transform_single_file.py /servicex/output/
+            -v ${PWD}/test_posix_vol/generated_code:/generated  \
+            sslhep/servicex_science_image_combined_root:5.7.4-6.38.04 \
+            bash /servicex/output/scripts/watch.sh python /generated/transform_single_file.py /servicex/output/
 ```
 
-There is a new, final argument to the watch.sh script that is hostname to use to connect to the sidecar.
-Inside the Kubernetes environment, this is just plain ol' `localhost` since the two containers are
-running inside the same pod. In the docker environment we have to get a little fancy. For Docker Desktop
-on Mac, the hostname is `host.docker.internal`. I'm not sure what this is on windows @ketan96-m can you
-verify?
-
+The science image needs an `nc` with `-U`; the old Ubuntu-based
+`servicex_func_adl_uproot_transformer` images don't have one.
 
 This mounts the test_posix_vol directory into the science image along with the generated_code
 directory. It launches the watch script with the python command and the local paths.

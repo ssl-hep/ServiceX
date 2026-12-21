@@ -27,7 +27,12 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import json
 import logging
+import os
 import socket
+
+# The socket file, in the directory the sidecar shares with the science container.
+# watch.sh and the orchestrator's science command use the same name.
+SOCKET_NAME = "sidecar.sock"
 
 
 class ScienceContainerException(Exception):
@@ -35,16 +40,29 @@ class ScienceContainerException(Exception):
 
 
 class ScienceContainerCommand:
-    def __init__(self, request_id: str = ""):
+    def __init__(self, socket_path: str, request_id: str = ""):
         handler = logging.NullHandler()
         self.logger = logging.getLogger(__name__)
         self.logger.addHandler(handler)
         self.request_id = request_id
+        self.socket_path = socket_path
 
-        # Open a socket to the science container
-        self.serv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.serv.bind(("localhost", 8081))
+        # A Unix socket in the shared directory, not a TCP port: HTCondor pilots
+        # share the host's network, so two on one node would collide on a port.
+        # watch.sh connects as soon as the file appears, so it is bound and made
+        # ready under another name, then renamed into place.
+        staging_path = f"{socket_path}.{os.getpid()}"
+        # A socket left by an earlier sidecar would make bind fail
+        self._remove_socket_file(staging_path)
+        self._remove_socket_file(socket_path)
+        self.serv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.serv.bind(staging_path)
+        # The science container may run as another uid, and connecting needs write
+        # permission on the socket. The directory (the pod's emptyDir, or the job's
+        # private scratch directory) is what limits who can reach it.
+        os.chmod(staging_path, 0o666)
         self.serv.listen()
+        os.rename(staging_path, socket_path)
         self.conn, self.addr = self.serv.accept()
 
     def synch(self):
@@ -90,3 +108,11 @@ class ScienceContainerCommand:
         self.conn.send("stop.\n".encode())
         self.conn.close()
         self.serv.close()
+        self._remove_socket_file(self.socket_path)
+
+    @staticmethod
+    def _remove_socket_file(path: str):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass

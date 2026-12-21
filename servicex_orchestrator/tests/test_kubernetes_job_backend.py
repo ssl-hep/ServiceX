@@ -244,7 +244,8 @@ def test_science_container_runs_the_generated_code():
     assert "PYTHONPATH=/generated:$PYTHONPATH" in command
     assert command.endswith(
         "bash /servicex/output/scripts/watch.sh python "
-        f"/generated/transform_single_file.py /servicex/output/{REQUEST_ID}"
+        f"/generated/transform_single_file.py /servicex/output/{REQUEST_ID} "
+        "/servicex/output/sidecar.sock"
     )
     # With an x509 secret it waits for the proxy exporter first
     assert command.index("proxy-exporter.sh") < command.index("watch.sh")

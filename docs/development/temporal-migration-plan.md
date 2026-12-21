@@ -327,10 +327,20 @@ $SCRATCH/x509up:/etc/grid-security-ro/x509up,/cvmfs \
 - The image the code generator names is mapped to an Apptainer path by a template in the
   backend's config (`/cvmfs/unpacked.cern.ch/registry.hub.docker.com/{image}`). The
   sidecar image is published the same way.
-- **Port 8081.** The sidecar listens on `localhost:8081` (`science_container_command.py`)
-  and `watch.sh` connects to it. Apptainer shares the host's network, so two pilots on
-  one worker node would collide. Switch both ends to a Unix socket in the shared
-  directory (`nc -U`). That works unchanged in a pod.
+- **Done: a Unix socket in place of port 8081.** The sidecar used to listen on
+  `localhost:8081`, and Apptainer shares the host's network, so two pilots on one worker
+  node would collide. Now the sidecar listens on `sidecar.sock` in the shared directory
+  (`science_container_command.py`), and `watch.sh` connects with `nc -U`. The orchestrator
+  passes the socket path as `watch.sh`'s fourth argument. It works unchanged in a pod.
+  - The sidecar binds under a temporary name, makes the socket world-writable (the science
+    container may run as another uid; the pod's emptyDir or the job's private scratch
+    directory limits who can reach it), listens, and then renames it into place. So
+    `watch.sh`, which waits up to 5 minutes for the file, never connects too early.
+  - The science image needs an `nc` with `-U`. All the default science images have one:
+    nmap-ncat on EL7/EL9 (combined_root, xAOD 21/22/25, TopCP), and the OpenBSD-derived
+    nc on SL6 (CMS AOD). netcat-traditional (the Ubuntu-based
+    `servicex_func_adl_uproot_transformer`) doesn't, and `watch.sh` exits with an error
+    that says so. There is no fallback to Python or socat.
 - `_shared_env`, `_pilot_env` and `_science_command` move from `kubernetes_job.py` into
   a `pilot_contract.py` that returns plain dicts and strings, so both backends build the
   same pilot contract. The wrapper sets `POD_NAME` and `HOST_NAME` from
@@ -421,7 +431,7 @@ submitting to the schedd. Off-cluster pilots need to reach:
 1. **Done.** Generated code on the shared volume, for both backends (needs a
    `servicex_code_gen_lib` release). The status JSON keeps the `generated-code-cm` key,
    now holding the directory, because the clients require it.
-2. Unix socket in place of port 8081.
+2. **Done.** Unix socket in place of port 8081.
 3. Pilot TLS settings and `WORKER_MAX_LIFETIME`.
 4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at
    the external address.

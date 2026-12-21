@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # This script is used in the science container to watch for new transform
-# requests in the form of JSON documents coming over the socket on port 8081.
+# requests in the form of JSON documents coming over a Unix socket that the
+# sidecar listens on, in the directory the two containers share.
 # From this doc, it extracts the source
 # input file URI, an output filename and a file path to write
 # the transformed file upon completion.
@@ -16,22 +17,37 @@
 # Arguments:
 # 1. A "language" used to execute the transform script. Usually bash or python
 # 2. The script to execute
+# 3. The directory to write the science logs to
+# 4. Optional: the sidecar's socket. Defaults to sidecar.sock in the shared
+#    directory, which holds this script's scripts/ directory.
 #
 lang=$1
 cmd=$2
 path=$3
+sock=${4:-"$(dirname "$0")/../sidecar.sock"}
 
-if [ -n "$4" ]; then
-      export SIDECAR_HOST="$4"
-else
-    export SIDECAR_HOST="localhost"
-
+# Not every nc can talk to a Unix socket: netcat-traditional (Debian/Ubuntu's
+# default) can't. nmap-ncat (the EL "nc" package) and netcat-openbsd can.
+if ! nc -h 2>&1 | grep -q -- '-U'; then
+    echo "watch.sh: this image's nc has no Unix-socket support (-U)." \
+         "Install nmap-ncat or netcat-openbsd in the science image." >&2
+    exit 1
 fi
 
-sleep 1
+# The sidecar creates the socket once it has read the capabilities file
+echo "waiting for the sidecar's socket at $sock..."
+waited=0
+until [ -S "$sock" ]; do
+    if [ "$waited" -ge 300 ]; then
+        echo "watch.sh: no sidecar socket at $sock after ${waited}s" >&2
+        exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
 echo "connecting..."
 
-coproc nc { nc "$SIDECAR_HOST" 8081; }
+coproc nc { nc -U "$sock"; }
 
 while [[ $nc_PID ]] ; do
 
