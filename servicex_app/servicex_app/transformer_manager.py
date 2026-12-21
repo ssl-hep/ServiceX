@@ -25,8 +25,6 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-from typing import Optional
-
 import kubernetes
 from flask import current_app
 from kubernetes import client
@@ -68,14 +66,12 @@ class TransformerManager:
         return False
 
     @staticmethod
-    def get_worker_count(request_id: str) -> Optional[int]:
-        """The number of the request's pilot pods that are pending or running, or
-        None when the request has no pilot Jobs at all."""
+    def get_worker_count(request_id: str) -> int:
+        """The number of the request's pilot pods that are pending or running. A
+        request has no pilot Jobs until its pool is granted slots, so none is 0."""
         namespace = current_app.config["TRANSFORMER_NAMESPACE"]
         api = client.BatchV1Api()
         jobs: client.V1JobList = api.list_namespaced_job(
             namespace, label_selector=f"{REQUEST_ID_LABEL}={request_id}"
         )
-        if not jobs.items:
-            return None
         return sum((job.status.active or 0) if job.status else 0 for job in jobs.items)

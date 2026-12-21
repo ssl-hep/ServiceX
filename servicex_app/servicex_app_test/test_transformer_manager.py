@@ -88,7 +88,7 @@ class TestTransformerManager(ResourceTestBase):
         client = self._test_client(transformation_manager=transformer_manager)
 
         with client.application.app_context():
-            assert transformer_manager.get_worker_count("1234") is None
+            assert transformer_manager.get_worker_count("1234") == 0
 
     def test_persistent_claim_exists(self, mock_kubernetes, mocker):
         mock_coreV1 = mocker.Mock()
