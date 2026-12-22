@@ -406,6 +406,7 @@ def create_app(
             transformer_manager = provided_transformer_manager
 
         if not provided_celery_app:
+
             class FlaskTask(Task):
                 def __call__(self, *args: object, **kwargs: object) -> object:
                     with app.app_context():
@@ -413,10 +414,12 @@ def create_app(
 
             sys.path.append("/opt/servicex/celery")
 
-            celery_app = Celery("ServiceX-App", broker=app.config["RABBIT_MQ_URL"],
-                                task_cls=FlaskTask)
-            celery_app.conf.update(worker_hijack_root_logger=False,
-                                   broker_connection_max_retries=None)
+            celery_app = Celery(
+                "ServiceX-App", broker=app.config["RABBIT_MQ_URL"], task_cls=FlaskTask
+            )
+            celery_app.conf.update(
+                worker_hijack_root_logger=False, broker_connection_max_retries=None
+            )
             celery_app.conf.task_routes = (route_task,)
             # Register as the process-wide default app so that @shared_task
             # invocations (e.g. add_files_to_processing_queue.delay) resolve to

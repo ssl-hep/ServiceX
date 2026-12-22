@@ -144,9 +144,7 @@ def _delete_orphaned_datasets(session: scoped_session[Session]):
             session.query(DatasetFile).filter_by(dataset_id=dataset.id).delete()
 
             # Delete the DID finder log records for this dataset
-            purged_logs = LogMessage.delete_by_dataset_id(
-                dataset.id, session=session
-            )
+            purged_logs = LogMessage.delete_by_dataset_id(dataset.id, session=session)
 
             session.delete(dataset)
 
@@ -158,9 +156,11 @@ def _delete_orphaned_datasets(session: scoped_session[Session]):
 
 
 @shared_task
-def data_lifecycle_task(cutoff_timestamp: datetime,
-                        max_desired_cache_size: int | None,
-                        object_store_config: dict[str, str]):
+def data_lifecycle_task(
+    cutoff_timestamp: datetime,
+    max_desired_cache_size: int | None,
+    object_store_config: dict[str, str],
+):
     """
     Clear out old transform requests by timestamp and extends the date range to
     bring the total cache size down to the desired size.
@@ -211,9 +211,7 @@ def data_lifecycle_task(cutoff_timestamp: datetime,
     )
 
     if deleted_log:
-        logger.info(
-            "Deleted expired transforms", extra={"deleted": deleted_log}
-        )
+        logger.info("Deleted expired transforms", extra={"deleted": deleted_log})
     else:
         logger.info("No expired transforms found")
 
@@ -221,9 +219,7 @@ def data_lifecycle_task(cutoff_timestamp: datetime,
     deleted_datasets = _delete_orphaned_datasets(db.session)
 
     if deleted_datasets:
-        logger.info(
-            "Deleted orphaned datasets", extra={"deleted": deleted_datasets}
-        )
+        logger.info("Deleted orphaned datasets", extra={"deleted": deleted_datasets})
     else:
         logger.info("No orphaned datasets found")
 
