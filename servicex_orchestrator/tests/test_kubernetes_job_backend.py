@@ -139,6 +139,22 @@ def test_minimal_config_defaults():
     assert cfg.cvmfs_volume is None
     assert cfg.cache_prefix is None
     assert cfg.cache_vps is None
+    assert cfg.temporal_tls_secret is None
+    assert cfg.temporal_tls_ca_key is None
+    assert cfg.max_lifetime_seconds is None
+
+
+def test_max_lifetime_config():
+    def lifetime(value):
+        pilot = {**FULL_CONFIG["pilot"], "max_lifetime_seconds": value}
+        return TransformerPodConfig.from_dict(
+            {**FULL_CONFIG, "pilot": pilot}
+        ).max_lifetime_seconds
+
+    assert lifetime(7200) == 7200
+    # The chart renders 0, or null, for no limit
+    assert lifetime(0) is None
+    assert lifetime(None) is None
 
 
 def test_cache_vps_config():
@@ -269,8 +285,52 @@ def test_sidecar_gets_the_pilot_contract():
     assert env["RESULT_FORMAT"] == "parquet"
     assert env["SHARED_DIR"] == "/servicex/output"
     assert env["WORKER_IDLE_TIMEOUT_SECONDS"] == "90"
+    # The pod's 300 s grace period, less a margin
+    assert env["WORKER_GRACEFUL_SHUTDOWN_SECONDS"] == "270"
+    assert "WORKER_MAX_LIFETIME_SECONDS" not in env
+    assert not [name for name in env if name.startswith("TEMPORAL_TLS")]
     assert "OUTPUT_DIR" not in env
     assert "TEMPORAL_ADDRESS" not in _env(_containers(pod)["transformer"])
+
+
+def test_pilot_lifetime_and_short_grace():
+    cfg = _config(max_lifetime_seconds=7200, termination_grace_period_seconds=10)
+    pod = _render(build_pilot_job(_spec(), 1, 0, cfg))["spec"]["template"]["spec"]
+    env = _env(_containers(pod)["sidecar"])
+    assert env["WORKER_MAX_LIFETIME_SECONDS"] == "7200"
+    assert env["WORKER_GRACEFUL_SHUTDOWN_SECONDS"] == "0"
+
+
+@pytest.mark.parametrize("ca_key", ["ca.crt", None])
+def test_temporal_client_key_is_only_in_the_sidecar(ca_key):
+    temporal = {
+        "address": "temporal.example.org:443",
+        "namespace": "servicex",
+        "tls_secret": "pilot-tls",
+        "tls_ca_key": ca_key,
+    }
+    cfg = TransformerPodConfig.from_dict({**FULL_CONFIG, "temporal": temporal}, ENV)
+    pod = _render(build_pilot_job(_spec(), 1, 0, cfg))["spec"]["template"]["spec"]
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["temporal-tls"]["secret"] == {"secretName": "pilot-tls"}
+
+    containers = _containers(pod)
+    assert _mounts(containers["sidecar"])["temporal-tls"] == {
+        "name": "temporal-tls",
+        "mountPath": "/etc/temporal-tls",
+        "readOnly": True,
+    }
+    env = _env(containers["sidecar"])
+    assert env["TEMPORAL_ADDRESS"] == "temporal.example.org:443"
+    assert env["TEMPORAL_TLS_CERT"] == "/etc/temporal-tls/tls.crt"
+    assert env["TEMPORAL_TLS_KEY"] == "/etc/temporal-tls/tls.key"
+    # Without one the pilot uses the system roots
+    assert env.get("TEMPORAL_TLS_CA") == (ca_key and "/etc/temporal-tls/ca.crt")
+
+    # The science container runs the user's code
+    for name in ("transformer", "vector"):
+        assert "temporal-tls" not in _mounts(containers[name])
+        assert not [e for e in _env(containers[name]) if e.startswith("TEMPORAL_TLS")]
 
 
 def test_shared_env():

@@ -151,16 +151,24 @@ The sidecar container runs `transformer_sidecar/pilot.py` (or
 | `SHARED_DIR` | The volume shared with the science container (`transformer.outputDir`) |
 | `OUTPUT_DIR` | Volume destination only: where to write the output files |
 | `WORKER_IDLE_TIMEOUT_SECONDS` | Exit after this long with no file (`orchestrator.pilot.idleTimeoutSeconds`) |
+| `WORKER_MAX_LIFETIME_SECONDS` | Only with `orchestrator.pilot.maxLifetimeSeconds`: at this age take no more files, finish the one in hand and exit |
+| `WORKER_GRACEFUL_SHUTDOWN_SECONDS` | How long the file in hand gets after SIGTERM: the pod's grace period (300 s) less 30 s |
+| `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` | Only with `orchestrator.pilot.temporal.tlsSecret`: paths of the client certificate, its key and the server's CA. Without the CA the pilot uses the system roots |
 
 The sidecar and science containers also share `LOG_LEVEL`, `INSTANCE_NAME`,
 `POD_NAME`, `HOST_NAME`, `CACHE_PREFIX`, the `MINIO_*` settings and, with Vector,
 `VECTOR_HOST`/`VECTOR_PORT`, as today. The pilot (`transformer_sidecar/pilot.py`) serves
 `transform_file` one file at a time, reports each result as the activity's return value
 (or a typed `ApplicationError`: non-retryable `FileFailed`, retryable `TransientIO`), and
-exits 0 once idle for `WORKER_IDLE_TIMEOUT_SECONDS`; see the
+exits 0 once idle for `WORKER_IDLE_TIMEOUT_SECONDS` or past its maximum lifetime; see the
 [sidecar README](../transformer_sidecar/README.md#the-temporal-pilot). Its
 `temporal_models.py` mirrors `TransformFileInput` and `FileResult` from `models.py`:
 change both together.
+
+`orchestrator.pilot.temporal` sends only the pilots to another Temporal address, such as
+an mTLS proxy in front of the frontend; the orchestrator keeps its own. The TLS Secret is
+mounted at `/etc/temporal-tls` in the sidecar and nowhere else, because the science
+container runs the user's code.
 
 ### Cluster-wide worker cap
 

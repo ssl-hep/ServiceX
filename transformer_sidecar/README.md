@@ -26,15 +26,25 @@ protocol below, and:
   `.root`), not from the replica, so every attempt writes the same object. The science container
   always writes into the pod's scratch dir; for the volume destination the sidecar copies the
   output into `OUTPUT_DIR` under a temporary name and renames it, so nobody sees a partial file.
-- **It exits when idle.** After `WORKER_IDLE_TIMEOUT_SECONDS` with no file, or on SIGTERM, it
-  stops polling (a file in flight gets `WORKER_GRACEFUL_SHUTDOWN_SECONDS`, default 25, to finish),
+- **It exits when idle.** After `WORKER_IDLE_TIMEOUT_SECONDS` with no file, it stops polling,
   sends `stop.` to the science container so `watch.sh` exits, and exits 0, so the Job completes.
+- **It can retire.** `WORKER_MAX_LIFETIME_SECONDS` after the process started, it stops polling,
+  finishes the file it holds, however long that takes, and exits the same way. The pool manager
+  launches a replacement while there is work. Unset means no limit; zero or less retires at once.
+- **On SIGTERM** it stops polling too, but the file in flight gets only
+  `WORKER_GRACEFUL_SHUTDOWN_SECONDS` (default 25). After that it goes back to Temporal as a
+  `TransientIO`, to be retried on another pilot.
+- **It can use TLS.** With `TEMPORAL_TLS_CERT` and `TEMPORAL_TLS_KEY` (paths of PEM files) it shows
+  a client certificate, and with `TEMPORAL_TLS_CA` it checks the server against that CA instead of
+  the system roots. With none of them it connects in plaintext. A certificate the other side
+  refuses is logged as an unreachable frontend, and retried.
 
 Its settings come from the environment the orchestrator's `KubernetesJobBackend` sets (the
 "pilot contract" in [the orchestrator README](../servicex_orchestrator/README.md)):
 `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, `REQUEST_ID`,
 `RESULT_DESTINATION`, `RESULT_FORMAT`, `SHARED_DIR`, `OUTPUT_DIR`, `WORKER_IDLE_TIMEOUT_SECONDS`,
-and the `MINIO_*` settings.
+`WORKER_MAX_LIFETIME_SECONDS`, `WORKER_GRACEFUL_SHUTDOWN_SECONDS`, the `TEMPORAL_TLS_*` files and
+the `MINIO_*` settings.
 
 The code is split so the transform itself has no Temporal in it:
 

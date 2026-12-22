@@ -236,8 +236,8 @@ if live < desired:
   The generated code moves from a ConfigMap to the shared volume (§4.5).
 - If a pilot crashes (OOM, eviction), its in-flight file times out on heartbeat and is
   retried on another pilot. The next reconcile replaces the pilot if work remains.
-- A pilot can also exit after `WORKER_MAX_FILES` or `WORKER_MAX_LIFETIME` (optional),
-  which limits memory leaks in science images.
+- A pilot can also exit after `WORKER_MAX_LIFETIME_SECONDS` (optional; done) or
+  `WORKER_MAX_FILES` (not done), which limits memory leaks in science images.
 - `launch_pilots`, `count_live_pilots` and `delete_pool` go through a **`WorkerBackend`**
   interface:
   - `KubernetesJobBackend`: now.
@@ -390,8 +390,11 @@ submitting to the schedd. Off-cluster pilots need to reach:
   allow only the RPCs a worker makes (`PollActivityTaskQueue`, `RespondActivityTask*`,
   `RecordActivityTaskHeartbeat`, `DescribeNamespace`, `GetSystemInfo`; confirm the list
   against a real pilot's calls) and only from the site's address ranges.
-- The pilot's `connect()` takes TLS settings: `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`
-  and `TEMPORAL_TLS_CA`, as file paths.
+- **Done:** the pilot's `connect()` takes TLS settings: `TEMPORAL_TLS_CERT`,
+  `TEMPORAL_TLS_KEY` and `TEMPORAL_TLS_CA`, as file paths. The Kubernetes backend sets
+  them from `orchestrator.pilot.temporal` (address, Secret, CA key), and mounts the
+  Secret in the sidecar only: the science container runs the user's code. The wrapper
+  must keep the client key out of the science container's binds in the same way.
 - **The object store.** Usually already exposed for users to download results.
 - **The Vector aggregator,** only if the job runs its own Vector (below).
 
@@ -403,10 +406,14 @@ submitting to the schedd. Off-cluster pilots need to reach:
 - **Lifetime.** `x509_updater.py` asks for the VOMS default of 12 h and the CronJob renews
   it every 6 h, so a spooled proxy has 6 to 12 h left. A pilot's backstop lifetime is
   24 h.
-- **Plan: don't refresh it.** At launch, read the proxy's remaining lifetime and pass the
-  pilot `WORKER_MAX_LIFETIME` = remaining − 1 h (the optional limit from §4.4). The pilot
-  stops polling, finishes the file it holds and exits; the pool manager launches a
-  replacement with a fresh proxy. Raising the proxy lifetime (`--valid 96:00`, the
+- **Plan: don't refresh it.** The pilot gets `WORKER_MAX_LIFETIME_SECONDS` = the proxy's
+  remaining lifetime − 1 h (the optional limit from §4.4, done). It then stops polling,
+  finishes the file it holds and exits; the pool manager launches a replacement with a
+  fresh proxy. `condor_pilot.sh` must work this out from the proxy's expiry **when the
+  job starts**, not the orchestrator at launch: the limit counts from the pilot's start,
+  and a job can sit idle in the queue for hours while its spooled proxy ages. A job that
+  starts with less than the hour left retires at once (zero or less is not "no limit"),
+  so the submit should also remove jobs that have been idle that long. Raising the proxy lifetime (`--valid 96:00`, the
   ATLAS VOMS maximum) gives more room.
 - The alternative, pushing a renewed proxy into running jobs, depends on what the
   bindings in use support, and has more moving parts.
@@ -432,7 +439,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
    `servicex_code_gen_lib` release). The status JSON keeps the `generated-code-cm` key,
    now holding the directory, because the clients require it.
 2. **Done.** Unix socket in place of port 8081.
-3. Pilot TLS settings and `WORKER_MAX_LIFETIME`.
+3. **Done.** Pilot TLS settings and `WORKER_MAX_LIFETIME_SECONDS`, for the Kubernetes
+   pilots too (`orchestrator.pilot.temporal`, `orchestrator.pilot.maxLifetimeSeconds`).
 4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at
    the external address.
 5. `HTCondorBackend` and `condor_pilot.sh`.
@@ -465,7 +473,7 @@ Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.
 > `file_transformer.py` and the Celery task left in place for the cutover. Not done yet:
 > `TransformCodeError` (the science container's `failure.` doesn't tell a code error from
 > a data error, so every all-replicas failure is `FileFailed`), and the optional
-> `WORKER_MAX_FILES` / `WORKER_MAX_LIFETIME`.
+> `WORKER_MAX_FILES`.
 
 The sidecar's Celery task becomes a Temporal activity with the same body (replica
 prioritization, science-container socket handshake, stats parsing, format conversion,
@@ -499,7 +507,10 @@ upload). The changes:
 - Pilot lifecycle: the worker's main loop tracks the time since its last activity ended,
   and once it passes `WORKER_IDLE_TIMEOUT` it calls `worker.shutdown()` and exits 0. On
   SIGTERM it stops polling and lets the current activity finish if it can
-  (`graceful_shutdown_timeout` ≤ pod `terminationGracePeriodSeconds`). A Job completes
+  (`WORKER_GRACEFUL_SHUTDOWN_SECONDS` < pod `terminationGracePeriodSeconds`). Past
+  `WORKER_MAX_LIFETIME_SECONDS` it also stops polling, but always finishes its file.
+  The worker's own `graceful_shutdown_timeout` is therefore long (4 h), and the pilot
+  enforces the SIGTERM grace itself. A Job completes
   only when every regular container has exited:
   - **Science container**: the sidecar sends `stop.` over the socket. `watch.sh` already
     exits its loop on `stop.` or on a closed socket.

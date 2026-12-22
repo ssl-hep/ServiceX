@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Unreleased
 
+### Added
+- Transformer pilots can reach Temporal over mTLS, at their own address
+  (`orchestrator.pilot.temporal`), and can retire at a maximum age without losing the file they
+  hold (`orchestrator.pilot.maxLifetimeSeconds`, off by default). Both prepare for HTCondor pilots.
+
 ### Changed
 - Every transform request runs as a Temporal workflow on the ServiceX orchestrator, and every
   DID finder runs as a Temporal worker. Transformers are Kubernetes Job pilots launched by the
@@ -25,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`*-generated-source`) are not swept; delete them by hand.
 - The requests table's `generated_code_cm` column is now `generated_code_dir`. The API still
   reports it as `generated-code-cm`.
+
+### Fixed
+- A transformer pilot told to stop (a node drain or eviction) gives its file 270 s of the pod's
+  300 s grace period to finish. It used to give up after 25 s.
 
 ### Removed
 - RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery

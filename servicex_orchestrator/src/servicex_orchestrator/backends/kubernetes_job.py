@@ -16,7 +16,9 @@ ported here because the orchestrator doesn't import the app. The differences:
 
 Pilot contract: the sidecar container gets TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE,
 TEMPORAL_TASK_QUEUE, REQUEST_ID, RESULT_DESTINATION, RESULT_FORMAT, SHARED_DIR,
-WORKER_IDLE_TIMEOUT_SECONDS and, for the volume destination, OUTPUT_DIR.
+WORKER_IDLE_TIMEOUT_SECONDS, WORKER_GRACEFUL_SHUTDOWN_SECONDS and, when they apply,
+WORKER_MAX_LIFETIME_SECONDS, OUTPUT_DIR (the volume destination) and TEMPORAL_TLS_CERT,
+TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths, for a frontend behind mTLS).
 """
 
 import asyncio
@@ -44,6 +46,10 @@ logger = logging.getLogger(__name__)
 REQUEST_ID_LABEL = "servicex/request-id"
 GENERATION_LABEL = "servicex/generation"
 POSIX_VOLUME_MOUNT = "/posix_volume"
+TEMPORAL_TLS_MOUNT = "/etc/temporal-tls"
+# Of the pod's grace period, what the pilot keeps for itself: to give an unfinished
+# file back to Temporal and stop the science container before the SIGKILL.
+SHUTDOWN_MARGIN_SECONDS = 30
 OBJECT_STORE_DEST = "object-store"
 VOLUME_DEST = "volume"
 # The sidecar's Unix socket, in the shared directory. Keep in step with SOCKET_NAME
@@ -242,7 +248,25 @@ def _pilot_env(spec: PoolSpec, cfg: TransformerPodConfig) -> list[client.V1EnvVa
         _env("RESULT_FORMAT", spec.result_format),
         _env("SHARED_DIR", cfg.output_dir),
         _env("WORKER_IDLE_TIMEOUT_SECONDS", cfg.idle_timeout_seconds),
+        _env(
+            "WORKER_GRACEFUL_SHUTDOWN_SECONDS",
+            max(cfg.termination_grace_period_seconds - SHUTDOWN_MARGIN_SECONDS, 0),
+        ),
     ]
+    if cfg.max_lifetime_seconds is not None:
+        env.append(_env("WORKER_MAX_LIFETIME_SECONDS", cfg.max_lifetime_seconds))
+    if cfg.temporal_tls_secret:
+        env += [
+            _env("TEMPORAL_TLS_CERT", os.path.join(TEMPORAL_TLS_MOUNT, "tls.crt")),
+            _env("TEMPORAL_TLS_KEY", os.path.join(TEMPORAL_TLS_MOUNT, "tls.key")),
+        ]
+        if cfg.temporal_tls_ca_key:
+            env.append(
+                _env(
+                    "TEMPORAL_TLS_CA",
+                    os.path.join(TEMPORAL_TLS_MOUNT, cfg.temporal_tls_ca_key),
+                )
+            )
     if spec.result_destination == VOLUME_DEST:
         env.append(
             _env("OUTPUT_DIR", os.path.join(POSIX_VOLUME_MOUNT, cfg.persistence_subdir))
@@ -328,6 +352,21 @@ def build_pilot_job(
     """
     volumes, mounts = _volumes(spec, cfg)
     shared_env = _shared_env(spec, cfg, cache_prefix)
+    # The sidecar's alone: the science container runs the user's code, which must not
+    # get hold of the Temporal client key.
+    sidecar_mounts = list(mounts)
+    if cfg.temporal_tls_secret:
+        volumes.append(
+            client.V1Volume(
+                name="temporal-tls",
+                secret=client.V1SecretVolumeSource(secret_name=cfg.temporal_tls_secret),
+            )
+        )
+        sidecar_mounts.append(
+            client.V1VolumeMount(
+                name="temporal-tls", mount_path=TEMPORAL_TLS_MOUNT, read_only=True
+            )
+        )
     resources = client.V1ResourceRequirements(
         limits={"cpu": cfg.cpu_limit, "memory": cfg.memory_limit},
         requests={"cpu": cfg.cpu_request, "memory": cfg.memory_request},
@@ -339,7 +378,7 @@ def build_pilot_job(
         image_pull_policy=cfg.sidecar_pull_policy,
         command=list(cfg.sidecar_command),
         env=shared_env + _pilot_env(spec, cfg),
-        volume_mounts=mounts,
+        volume_mounts=sidecar_mounts,
         resources=resources,
     )
     science = client.V1Container(

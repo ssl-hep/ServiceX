@@ -70,6 +70,11 @@ class TransformerPodConfig:
     # Where the pilot reaches Temporal. Pilots poll transform-<request_id>.
     temporal_address: str
     temporal_namespace: str
+    # Secret with the pilots' client certificate for an mTLS frontend (`tls.crt`,
+    # `tls.key`), and the key in it of the CA that signed the server's certificate.
+    # None: plaintext, and the system roots.
+    temporal_tls_secret: Optional[str] = None
+    temporal_tls_ca_key: Optional[str] = None
     sidecar_pull_policy: str = "Always"
     sidecar_command: tuple[str, ...] = DEFAULT_SIDECAR_COMMAND
     science_pull_policy: str = "Always"
@@ -108,6 +113,8 @@ class TransformerPodConfig:
     object_store: Optional[ObjectStoreConfig] = None
     # A pilot exits after this long without work (passed to the pilot)
     idle_timeout_seconds: int = 120
+    # A pilot takes no more files at this age (passed to the pilot). None for no limit.
+    max_lifetime_seconds: Optional[int] = None
     # Backstop on a pilot's whole life; Temporal's own timeouts come first.
     active_deadline_seconds: int = 24 * 60 * 60
     ttl_seconds_after_finished: int = 300
@@ -138,6 +145,8 @@ class TransformerPodConfig:
             science_pull_policy=science.get("pull_policy", "Always"),
             temporal_address=temporal["address"],
             temporal_namespace=temporal["namespace"],
+            temporal_tls_secret=temporal.get("tls_secret") or None,
+            temporal_tls_ca_key=temporal.get("tls_ca_key") or None,
             cpu_limit=str(limits.get("cpu", "1")),
             cpu_request=str(requests.get("cpu", "1")),
             memory_limit=str(limits.get("memory", "4Gi")),
@@ -183,6 +192,7 @@ class TransformerPodConfig:
                 else None
             ),
             idle_timeout_seconds=int(pilot.get("idle_timeout_seconds", 120)),
+            max_lifetime_seconds=int(pilot.get("max_lifetime_seconds") or 0) or None,
             active_deadline_seconds=int(
                 pilot.get("active_deadline_seconds", 24 * 60 * 60)
             ),

@@ -577,6 +577,22 @@ orchestrator:
     idleTimeoutSeconds: 120
     # Backstop on a pilot's whole life (Job activeDeadlineSeconds)
     activeDeadlineSeconds: 86400
+    # At this age a pilot takes no more files, finishes the one it holds and exits; the
+    # orchestrator launches a replacement while there is work. 0 for no limit. Keep it
+    # below activeDeadlineSeconds by at least the time the longest file takes.
+    maxLifetimeSeconds: 0
+    # How the pilots reach Temporal, when it isn't the way the orchestrator does: for
+    # example through an mTLS proxy in front of the frontend.
+    temporal:
+      # Frontend host:port. Leave null to use the orchestrator's.
+      address: null
+      # Name of a Secret in the release namespace with the pilots' client certificate
+      # (tls.crt and tls.key, as in a kubernetes.io/tls Secret). Only the sidecar
+      # mounts it. Leave null for plaintext.
+      tlsSecret: null
+      # The key in tlsSecret of the CA that signed the frontend's certificate. Set it
+      # to null if that is a public CA, to use the system roots.
+      tlsCaKey: ca.crt
     # The sidecar container's command, as a list. null runs
     # /servicex/transformer_sidecar/pilot.py.
     sidecarCommand: null

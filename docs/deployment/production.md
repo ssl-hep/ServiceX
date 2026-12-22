@@ -343,7 +343,9 @@ ServiceX.
 
 Each request runs at most `transformer.maxWorkers` transformer pilots at once (default 20).
 The orchestrator's pool manager starts pilots while files are waiting, and each pilot exits
-after it has been idle for `orchestrator.pilot.idleTimeoutSeconds`.
+after it has been idle for `orchestrator.pilot.idleTimeoutSeconds`. To also replace busy
+pilots from time to time, for example because a science image leaks memory, set
+`orchestrator.pilot.maxLifetimeSeconds`: a pilot that old finishes its file and exits.
 
 To limit the pilots of all requests together, set `transformer.maxTotalWorkers`. Slots
 go to requests in the order they arrived, and no pilot is stopped mid-file, so a new

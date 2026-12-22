@@ -10,8 +10,10 @@ object-store credentials are not here: the orchestrator gets them as env.
   "instance_name" .Release.Name
   "log_level" (.Values.app.logLevel | upper)
   "temporal" (dict
-    "address" (include "servicex.temporal.address" .)
-    "namespace" .Values.orchestrator.temporal.namespace)
+    "address" (.Values.orchestrator.pilot.temporal.address | default (include "servicex.temporal.address" .))
+    "namespace" .Values.orchestrator.temporal.namespace
+    "tls_secret" .Values.orchestrator.pilot.temporal.tlsSecret
+    "tls_ca_key" .Values.orchestrator.pilot.temporal.tlsCaKey)
   "sidecar" (dict
     "image" (printf "%s:%v" $t.sidecarImage $t.sidecarTag)
     "pull_policy" $t.sidecarPullPolicy
@@ -43,6 +45,7 @@ object-store credentials are not here: the orchestrator gets them as env.
   "priority_class" $t.priorityClassName
   "pilot" (dict
     "idle_timeout_seconds" .Values.orchestrator.pilot.idleTimeoutSeconds
+    "max_lifetime_seconds" .Values.orchestrator.pilot.maxLifetimeSeconds
     "active_deadline_seconds" .Values.orchestrator.pilot.activeDeadlineSeconds)
 }}
 {{- if and .Values.logging.vector.enabled .Values.logging.vector.transformer.enabled }}
