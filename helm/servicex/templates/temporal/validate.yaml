@@ -13,3 +13,21 @@ Install-time checks for the Temporal settings. Renders nothing.
 {{- if and (not .Values.temporal.enabled) (not .Values.orchestrator.temporal.address) }}
 {{- fail "ServiceX needs a Temporal server: set temporal.enabled=true, or orchestrator.temporal.address" }}
 {{- end }}
+{{- $ingress := .Values.orchestrator.pilot.temporal.ingress }}
+{{- if $ingress.enabled }}
+{{- if or (not .Values.temporal.enabled) .Values.orchestrator.temporal.address }}
+{{- fail "orchestrator.pilot.temporal.ingress exposes the bundled Temporal: it needs temporal.enabled=true and no orchestrator.temporal.address" }}
+{{- end }}
+{{- if $ingress.tls.certManager.enabled }}
+{{- if or $ingress.tls.secretName $ingress.tls.clientCaSecret }}
+{{- fail "orchestrator.pilot.temporal.ingress.tls: set certManager.enabled, or secretName and clientCaSecret, not both" }}
+{{- end }}
+{{- else }}
+{{- if not $ingress.tls.clientCaSecret }}
+{{- fail "orchestrator.pilot.temporal.ingress needs tls.clientCaSecret or tls.certManager.enabled: Temporal has no authentication of its own, so it must not be exposed without client certificates" }}
+{{- end }}
+{{- if not $ingress.tls.secretName }}
+{{- fail "orchestrator.pilot.temporal.ingress needs tls.secretName, the server's certificate, or tls.certManager.enabled" }}
+{{- end }}
+{{- end }}
+{{- end }}

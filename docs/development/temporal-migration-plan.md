@@ -251,7 +251,8 @@ if live < desired:
 
 ### 4.5 `HTCondorBackend` (design sketch)
 
-> Status: not started. This section is the design; nothing below is implemented yet.
+> Status: steps 1 to 4 of the order of work below are done. `HTCondorBackend` and
+> `condor_pilot.sh` (step 5) aren't started.
 
 The pool manager only uses the four methods of `WorkerBackend`
 (`backends/base.py`), and pilots already talk to nothing but Temporal and the object
@@ -379,17 +380,28 @@ VPS site) are per backend, since the HTCondor site has its own caches.
 The orchestrator needs no ingress: it only makes outbound calls, polling Temporal and
 submitting to the schedd. Off-cluster pilots need to reach:
 
-- **The Temporal frontend (gRPC).** Turning on mTLS in Temporal itself would make every
-  in-cluster client (app, DID finders, orchestrator) need certificates. Put an
-  mTLS-terminating gRPC proxy in front instead, and keep the ClusterIP service plaintext
-  for in-cluster use. ingress-nginx can do it (`backend-protocol: GRPC`,
-  `auth-tls-verify-client: "on"`, `proxy-read-timeout` above the ~70 s long poll), or
-  Envoy.
-- **Limit what the pilot certificate can do.** Temporal's default authorizer lets any
-  client do anything in the namespace: start workflows, read history. The proxy should
-  allow only the RPCs a worker makes (`PollActivityTaskQueue`, `RespondActivityTask*`,
-  `RecordActivityTaskHeartbeat`, `DescribeNamespace`, `GetSystemInfo`; confirm the list
-  against a real pilot's calls) and only from the site's address ranges.
+- **Done: the Temporal frontend (gRPC).** Turning on mTLS in Temporal itself would make
+  every in-cluster client (app, DID finders, orchestrator) need certificates. Instead
+  `orchestrator.pilot.temporal.ingress` puts an ingress-nginx Ingress in front of it that
+  terminates mTLS, and the ClusterIP service stays plaintext for in-cluster use. The
+  certificates come from the site's Secrets or from cert-manager. ingress-nginx was
+  chosen over an Envoy in the chart; the community controller's retirement was announced
+  for March 2026, so this may have to move to another proxy.
+  - **Only a pilot's RPCs.** Temporal's default authorizer lets any client do anything in
+    the namespace: start workflows, read history. The Ingress allows `GetSystemInfo`,
+    `DescribeNamespace`, `PollActivityTaskQueue`, `RecordActivityTaskHeartbeat`,
+    `RespondActivityTask{Completed,Failed,Canceled}` and `ShutdownWorker`, checked
+    against the calls of a real pilot (temporalio 1.36.1). The pilot turns the SDK's
+    worker heartbeats off over TLS, as they need `RecordWorkerHeartbeat`.
+  - **Port 80 too.** nginx asks for a certificate on 443 only, and a controller with
+    `use-forwarded-headers` or `ssl-redirect: false` passed plaintext calls on port 80 to
+    Temporal. The Ingress always sets `auth-tls-match-cn`, which nginx checks on both.
+  - **Open, to settle before step 5: the certificate isn't tied to a task queue.** The
+    Ingress limits which RPCs it can make, not which queue or namespace they name. Its
+    holder could poll the orchestrator's queue, say, and answer its tasks. In Kubernetes
+    only the sidecar has it; on HTCondor it is on the worker nodes. A private CA, source
+    ranges and short-lived certificates help. Closing it takes a Temporal authorizer, or
+    a gateway that reads the request.
 - **Done:** the pilot's `connect()` takes TLS settings: `TEMPORAL_TLS_CERT`,
   `TEMPORAL_TLS_KEY` and `TEMPORAL_TLS_CA`, as file paths. The Kubernetes backend sets
   them from `orchestrator.pilot.temporal` (address, Secret, CA key), and mounts the
@@ -441,11 +453,28 @@ submitting to the schedd. Off-cluster pilots need to reach:
 2. **Done.** Unix socket in place of port 8081.
 3. **Done.** Pilot TLS settings and `WORKER_MAX_LIFETIME_SECONDS`, for the Kubernetes
    pilots too (`orchestrator.pilot.temporal`, `orchestrator.pilot.maxLifetimeSeconds`).
-4. Expose the frontend behind the mTLS proxy; test with a Kubernetes pilot pointed at
-   the external address.
+4. **Done.** The frontend exposed behind mTLS (`orchestrator.pilot.temporal.ingress`),
+   tested in kind with Kubernetes pilots pointed at the external address.
 5. `HTCondorBackend` and `condor_pilot.sh`.
 
 Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.
+
+#### Kubernetes pilots on another cluster
+
+Not planned, but step 4 is most of what they need to connect: the same Ingress, a copy of
+the pilots' certificate Secret in the other cluster, and no change to the pilot. What is
+missing is a backend that launches them there, a sibling of `HTCondorBackend`:
+
+- **A kubeconfig for the other cluster,** to launch, count and delete Jobs.
+  `load_kube_config` uses the orchestrator's own cluster, and so does the app's worker
+  count (`transformer_manager.py`).
+- **The generated code.** This is the main gap: the PVC can't be mounted from another
+  cluster, so the request's `generated.zip` has to be sent some other way.
+- **The object store's public URL,** in place of MinIO's in-cluster name.
+- **Logs:** an exposed Vector aggregator, or no Vector in those pilots.
+- **The x509 proxy** Secret, renewed in the other cluster.
+- **Running both at once:** a deployment has one `WORKER_BACKEND`, so splitting pilots
+  between clusters needs a way to choose.
 
 ## 5. Activities
 
@@ -798,7 +827,7 @@ output naming (see *Decisions so far* at the top).
 4. **Codegen placement.** I propose keeping codegen and image validation synchronous in
    `POST /submit`, so syntax errors come back as an immediate 400. Agree?
 5. **HTCondor preconditions.** Off-cluster pilots need (a) the Temporal frontend exposed
-   with mTLS, (b) the generated code delivered without a ConfigMap, (c) the x509 proxy
+   with mTLS (done), (b) the generated code delivered without a ConfigMap, (c) the x509 proxy
    and object-store credentials. Should we do (b) now so the K8s Job path already
    matches? §4.5 proposes an answer to each: (a) an mTLS-terminating gRPC proxy that
    allows only worker RPCs, (b) the code generators write to a shared RWX volume that

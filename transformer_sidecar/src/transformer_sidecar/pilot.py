@@ -60,6 +60,7 @@ from temporalio import activity
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
+from temporalio.runtime import Runtime, TelemetryConfig
 from temporalio.service import RPCError, RPCStatusCode, TLSConfig
 from temporalio.worker import Worker
 
@@ -405,6 +406,14 @@ async def connect(
     A certificate the other side refuses looks like an unreachable frontend: the
     warning carries the reason."""
     tls = tls_config(settings)
+    # The mTLS Ingress lets a pilot make only the calls it needs, and refuses the SDK's
+    # worker heartbeats, so they are off. They only list workers in Temporal's UI; the
+    # activity's heartbeats are separate. None is the SDK's default runtime.
+    runtime = (
+        Runtime(telemetry=TelemetryConfig(), worker_heartbeat_interval=None)
+        if tls
+        else None
+    )
     backoff = 1.0
     while not stop.is_set() and not past(deadline):
         try:
@@ -412,6 +421,7 @@ async def connect(
                 settings.temporal_address,
                 namespace=settings.temporal_namespace,
                 tls=tls,
+                runtime=runtime,
             )
             await client.workflow_service.describe_namespace(
                 DescribeNamespaceRequest(namespace=settings.temporal_namespace)

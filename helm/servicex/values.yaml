@@ -480,7 +480,8 @@ postgresql:
 #   secretKey: postgresql-password
 #
 # There is no auth or TLS: the frontend and the UI are ClusterIP services, reachable
-# only from inside the cluster. To see the UI:
+# only from inside the cluster (orchestrator.pilot.temporal.ingress exposes the frontend
+# to pilots elsewhere, over mTLS). To see the UI:
 #   kubectl port-forward svc/<release>-temporal-web 8080:8080
 temporal:
   enabled: true
@@ -582,7 +583,7 @@ orchestrator:
     # below activeDeadlineSeconds by at least the time the longest file takes.
     maxLifetimeSeconds: 0
     # How the pilots reach Temporal, when it isn't the way the orchestrator does: for
-    # example through an mTLS proxy in front of the frontend.
+    # example through the mTLS Ingress below.
     temporal:
       # Frontend host:port. Leave null to use the orchestrator's.
       address: null
@@ -593,6 +594,31 @@ orchestrator:
       # The key in tlsSecret of the CA that signed the frontend's certificate. Set it
       # to null if that is a public CA, to use the system roots.
       tlsCaKey: ca.crt
+      # An mTLS Ingress in front of the bundled Temporal frontend, for pilots outside the
+      # cluster. It lets a pilot's certificate make only the calls a pilot makes. Needs
+      # the ingress-nginx controller; see docs/deployment/production.md. To send the
+      # Kubernetes pilots through it too, set address to <host>:443, and tlsSecret.
+      ingress:
+        enabled: false
+        # Leave null for app.ingress.class
+        class: null
+        # Its own hostname: client certificates are required for the whole host. Leave
+        # null for <release>-temporal.<app.ingress.host>.
+        host: null
+        # CIDRs the pilots connect from. Empty allows any.
+        allowedSourceRanges: []
+        # More annotations for the Ingress. They can't turn client certificates off.
+        annotations: {}
+        tls:
+          # Secret with the server's certificate (tls.crt and tls.key)
+          secretName: null
+          # Secret with the CA (ca.crt) that signs the pilots' certificates. Any
+          # certificate it signed gets in, so use a CA that signs nothing else.
+          clientCaSecret: null
+          certManager:
+            # Have cert-manager make a private CA and both certificates, in place of the
+            # two Secrets above. The pilots' is in <release>-temporal-pilot-tls.
+            enabled: false
     # The sidecar container's command, as a list. null runs
     # /servicex/transformer_sidecar/pilot.py.
     sidecarCommand: null

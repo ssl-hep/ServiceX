@@ -527,6 +527,26 @@ async def test_proxy_refuses_a_pilot_without_a_certificate(mtls_address, certs, 
     assert await connect(s, asyncio.Event(), time.monotonic() + 1) is None
 
 
+@pytest.mark.parametrize("over_tls", [True, False])
+async def test_worker_heartbeats_are_off_over_tls_only(mocker, tmp_path, over_tls):
+    """The mTLS Ingress refuses the calls they make (temporal/pilot-ingress.yaml)."""
+    (tmp_path / "ca.crt").write_bytes(b"ca")
+    runtime = mocker.patch.object(pilot_module, "Runtime")
+    dial = mocker.patch.object(
+        pilot_module.Client, "connect", side_effect=RuntimeError("refused")
+    )
+    s = settings(tls_ca=str(tmp_path / "ca.crt")) if over_tls else settings()
+
+    await connect(s, asyncio.Event(), time.monotonic() + 0.1)
+
+    if over_tls:
+        assert runtime.call_args.kwargs["worker_heartbeat_interval"] is None
+        assert dial.call_args.kwargs["runtime"] is runtime.return_value
+    else:
+        runtime.assert_not_called()
+        assert dial.call_args.kwargs["runtime"] is None  # the SDK's default
+
+
 def test_tls_config(tmp_path):
     for name in ("cert", "key", "ca"):
         (tmp_path / name).write_bytes(name.encode())

@@ -355,6 +355,101 @@ in line, so size the cap for your usual load.
 Temporal keeps its state in the ServiceX Postgres by default, so give Postgres persistence
 and enough resources for production.
 
+## Exposing Temporal to pilots outside the cluster
+
+Transformer pilots talk to the Temporal frontend, which has no authentication and can only be
+reached from inside the cluster. For pilots that run elsewhere, such as on HTCondor, the chart can
+put an Ingress in front of it that asks for a client certificate and allows only the calls a pilot
+makes. The app, the DID finders and the orchestrator keep using the internal address.
+
+You need:
+
+- **The [ingress-nginx](https://github.com/kubernetes/ingress-nginx) controller.** With any other
+  controller the Ingress exposes nothing. The project announced the controller's retirement for
+  March 2026, with no security fixes after that, so check what your site runs.
+  Its `annotations-risk-level` must be `High`, the default: below that it ignores the Ingress.
+- **A hostname for Temporal alone,** because nginx asks for certificates per host. The default is
+  `<helm release name>-temporal.<app.ingress.host value>`. Point its DNS record at the controller.
+- **Certificates,** in one of these two ways.
+
+### With cert-manager
+
+```yaml
+orchestrator:
+  pilot:
+    temporal:
+      ingress:
+        enabled: true
+        tls:
+          certManager:
+            enabled: true
+```
+
+cert-manager makes a private CA, the server's certificate, and the pilots' certificate, in the
+Secret `<helm release name>-temporal-pilot-tls`, and renews them.
+
+### With your own certificates
+
+```yaml
+orchestrator:
+  pilot:
+    temporal:
+      ingress:
+        enabled: true
+        tls:
+          secretName: temporal-server       # tls.crt, tls.key
+          clientCaSecret: temporal-client-ca  # ca.crt
+```
+
+The server's certificate can come from any CA the pilots trust. **The client CA must sign nothing
+but pilot certificates,** because any certificate it signed gets in. If you have to use a shared
+CA, say which certificates to accept by their CN:
+
+```yaml
+        annotations:
+          nginx.ingress.kubernetes.io/auth-tls-match-cn: "CN=servicex-pilot"
+```
+
+The pilots' certificate needs a CN in either case. This makes a CA and both certificates; set
+`HOST` first:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=servicex-pilots-ca -keyout ca.key -out ca.crt
+printf "subjectAltName=DNS:$HOST\nextendedKeyUsage=serverAuth\n" > server.ext
+printf "extendedKeyUsage=clientAuth\n" > pilot.ext
+for n in server pilot; do
+  openssl req -newkey rsa:2048 -nodes -subj /CN=servicex-$n -keyout $n.key -out $n.csr
+  openssl x509 -req -in $n.csr -days 365 -CA ca.crt -CAkey ca.key -CAcreateserial -extfile $n.ext -out $n.crt
+done
+kubectl create secret tls temporal-server --cert=server.crt --key=server.key
+kubectl create secret generic temporal-client-ca --from-file=ca.crt
+kubectl create secret generic temporal-pilot --from-file=tls.crt=pilot.crt --from-file=tls.key=pilot.key --from-file=ca.crt
+```
+
+Keep `ca.key` out of the cluster. You have to renew these certificates yourself.
+
+### Limiting where pilots connect from
+
+Set `ingress.allowedSourceRanges` to the site's address ranges. The controller has to see the real
+client addresses (`externalTrafficPolicy: Local` on its Service, or the proxy protocol), or it
+compares the load balancer's address instead.
+
+### Sending the Kubernetes pilots through it
+
+They don't need it, but it is the way to test it. Add:
+
+```yaml
+orchestrator:
+  pilot:
+    temporal:
+      address: <hostname>:443
+      tlsSecret: <helm release name>-temporal-pilot-tls  # or temporal-pilot
+```
+
+Pilots connected this way aren't in the worker list of Temporal's UI. If the Ingress is down for
+more than about 20 seconds, a pilot that finishes a file can lose its result, and Temporal has the
+file transformed again.
+
 ## Using SealedSecrets to Keep All Config In GitHub
 We use Bitnami's Sealed Secrets Controller to allow us to check all of the
 config into GitHub.

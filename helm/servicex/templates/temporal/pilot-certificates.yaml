@@ -1,0 +1,76 @@
+{{- /*
+Certificates for the pilots' mTLS Ingress, from cert-manager: a private CA that signs
+only the server's certificate and the pilots'.
+*/ -}}
+{{- $ingress := .Values.orchestrator.pilot.temporal.ingress }}
+{{- if and $ingress.enabled $ingress.tls.certManager.enabled }}
+{{- $name := printf "%s-temporal" .Release.Name }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ca
+spec:
+  isCA: true
+  commonName: {{ $name }}-ca
+  secretName: {{ $name }}-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: {{ $name }}-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-ca
+spec:
+  ca:
+    secretName: {{ $name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ingress-tls
+spec:
+  secretName: {{ include "servicex.temporal.ingressTlsSecret" . }}
+  dnsNames:
+  - {{ include "servicex.temporal.ingressHost" . }}
+  usages:
+  - digital signature
+  - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+  issuerRef:
+    name: {{ $name }}-ca
+    kind: Issuer
+---
+# The pilots' client certificate: set orchestrator.pilot.temporal.tlsSecret to this Secret
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-pilot-tls
+spec:
+  secretName: {{ $name }}-pilot-tls
+  commonName: servicex-pilot
+  usages:
+  - digital signature
+  - client auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    encoding: PKCS8
+  issuerRef:
+    name: {{ $name }}-ca
+    kind: Issuer
+{{- end }}

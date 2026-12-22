@@ -168,7 +168,10 @@ change both together.
 `orchestrator.pilot.temporal` sends only the pilots to another Temporal address, such as
 an mTLS proxy in front of the frontend; the orchestrator keeps its own. The TLS Secret is
 mounted at `/etc/temporal-tls` in the sidecar and nowhere else, because the science
-container runs the user's code.
+container runs the user's code. The chart has such a proxy, an ingress-nginx Ingress that
+allows only the calls a pilot makes (`orchestrator.pilot.temporal.ingress`,
+`helm/servicex/templates/temporal/pilot-ingress.yaml`); see the
+[production guide](../docs/deployment/production.md#exposing-temporal-to-pilots-outside-the-cluster).
 
 ### Cluster-wide worker cap
 

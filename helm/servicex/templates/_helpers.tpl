@@ -109,20 +109,48 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
+The frontend Service of the temporal subchart, and its port. The subchart names it
+<release>-temporal-frontend unless the release name already contains "temporal", and
+serves it on temporal.server.frontend.service.port (7233 unless overridden).
+*/}}
+{{- define "servicex.temporal.frontendService" -}}
+{{- if contains "temporal" .Release.Name -}}
+{{ .Release.Name }}-frontend
+{{- else -}}
+{{ .Release.Name }}-temporal-frontend
+{{- end -}}
+{{- end -}}
+
+{{- define "servicex.temporal.frontendPort" -}}
+{{- dig "server" "frontend" "service" "port" 7233 .Values.temporal | int -}}
+{{- end -}}
+
+{{/*
 Temporal frontend host:port that ServiceX components connect to: the explicit
-orchestrator.temporal.address, else the frontend Service of the temporal
-subchart. The subchart names it <release>-temporal-frontend unless the release
-name already contains "temporal", and serves it on
-temporal.server.frontend.service.port (7233 unless overridden).
+orchestrator.temporal.address, else the subchart's frontend Service.
 */}}
 {{- define "servicex.temporal.address" -}}
-{{- $port := dig "server" "frontend" "service" "port" 7233 .Values.temporal | int -}}
 {{- if .Values.orchestrator.temporal.address -}}
 {{ .Values.orchestrator.temporal.address }}
-{{- else if contains "temporal" .Release.Name -}}
-{{ .Release.Name }}-frontend:{{ $port }}
 {{- else -}}
-{{ .Release.Name }}-temporal-frontend:{{ $port }}
+{{ include "servicex.temporal.frontendService" . }}:{{ include "servicex.temporal.frontendPort" . }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The pilots' mTLS Ingress (temporal/pilot-ingress.yaml): its hostname, and the Secret with
+its server certificate.
+*/}}
+{{- define "servicex.temporal.ingressHost" -}}
+{{- .Values.orchestrator.pilot.temporal.ingress.host | default (printf "%s-temporal.%s" .Release.Name .Values.app.ingress.host) -}}
+{{- end -}}
+
+{{- define "servicex.temporal.ingressTlsSecret" -}}
+{{- $tls := .Values.orchestrator.pilot.temporal.ingress.tls -}}
+{{- if $tls.certManager.enabled -}}
+{{ .Release.Name }}-temporal-ingress-tls
+{{- else -}}
+{{ $tls.secretName }}
 {{- end -}}
 {{- end -}}
 

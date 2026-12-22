@@ -1,0 +1,77 @@
+{{- /*
+An mTLS Ingress in front of the Temporal frontend, for transformer pilots outside the
+cluster (temporal-migration-plan §4.5). For the ingress-nginx controller.
+
+Temporal's frontend has no authentication, so this is what keeps strangers out: nginx
+asks for a client certificate, and passes on only the RPCs that a pilot makes. Any other
+path is a 404, which the Temporal SDK reports as "invalid compression flag: 60" (the
+"<" of nginx's HTML page). After upgrading temporalio in the sidecar, look for 404s from
+its pilots in the controller's log: a new SDK may make a call that isn't in the list.
+
+The paths are regular expressions because ingress-nginx refuses a dot in an Exact path
+(strict-validate-path-type), and a plain prefix would also allow the RPCs whose names
+start the same, such as RespondActivityTaskCompletedById. They also fail safe: a
+controller that doesn't know these annotations takes them literally and matches nothing.
+
+nginx asks for the certificate on port 443 only, but serves the same paths on port 80. A
+controller with use-forwarded-headers believes a plaintext request that claims to be
+https, and doesn't redirect it. So auth-tls-match-cn is always set: nginx checks it on
+both ports, and a request without a certificate has no CN to match.
+*/ -}}
+{{- $ingress := .Values.orchestrator.pilot.temporal.ingress }}
+{{- if $ingress.enabled }}
+{{- $rpcs := list
+  "GetSystemInfo"
+  "DescribeNamespace"
+  "PollActivityTaskQueue"
+  "RecordActivityTaskHeartbeat"
+  "RespondActivityTaskCompleted"
+  "RespondActivityTaskFailed"
+  "RespondActivityTaskCanceled"
+  "ShutdownWorker" }}
+{{- $caSecret := ternary (include "servicex.temporal.ingressTlsSecret" .) $ingress.tls.clientCaSecret $ingress.tls.certManager.enabled }}
+{{- /* A site may change these through ingress.annotations. A poll waits for about 70 s. */}}
+{{- $defaults := dict
+  "nginx.ingress.kubernetes.io/proxy-read-timeout" "300"
+  "nginx.ingress.kubernetes.io/proxy-send-timeout" "300"
+  "nginx.ingress.kubernetes.io/proxy-body-size" "4m" }}
+{{- /* But not these, except for a stricter CN */}}
+{{- $matchCN := "nginx.ingress.kubernetes.io/auth-tls-match-cn" }}
+{{- $fixed := dict
+  $matchCN (get $ingress.annotations $matchCN | default "CN=.+")
+  "nginx.ingress.kubernetes.io/ssl-redirect" "true"
+  "kubernetes.io/ingress.class" ($ingress.class | default .Values.app.ingress.class)
+  "nginx.ingress.kubernetes.io/backend-protocol" "GRPC"
+  "nginx.ingress.kubernetes.io/use-regex" "true"
+  "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on"
+  "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" .Release.Namespace $caSecret) }}
+{{- with $ingress.allowedSourceRanges }}
+{{- $_ := set $fixed "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," .) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-temporal-pilots
+  labels:
+    app: {{ .Release.Name }}-temporal-pilots
+  annotations:
+    {{- mergeOverwrite $defaults $ingress.annotations $fixed | toYaml | nindent 4 }}
+spec:
+  tls:
+  - hosts:
+    - {{ include "servicex.temporal.ingressHost" . }}
+    secretName: {{ include "servicex.temporal.ingressTlsSecret" . }}
+  rules:
+  - host: {{ include "servicex.temporal.ingressHost" . }}
+    http:
+      paths:
+      {{- range $rpcs }}
+      - path: /temporal\.api\.workflowservice\.v1\.WorkflowService/{{ . }}$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: {{ include "servicex.temporal.frontendService" $ }}
+            port:
+              number: {{ include "servicex.temporal.frontendPort" $ }}
+      {{- end }}
+{{- end }}
