@@ -23,7 +23,7 @@ fi
 
 while true; do
   celery --config servicex_app.celery.celeryconfig \
-         --broker="$RABBIT_MQ_URL" -A servicex_app.celery.server_tasks worker \
+         --broker="$RABBIT_MQ_URL" -A servicex_app.app:celery_app worker \
          --loglevel=info \
          --concurrency=5 ;
 done &

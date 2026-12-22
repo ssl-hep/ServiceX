@@ -26,16 +26,21 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from tenacity import retry, stop_after_attempt, wait_random_exponential
+from logging import Logger, getLogger
 
 
 class ObjectStoreManager:
 
-    def __init__(self, url, username, password, use_https=False):
+    def __init__(self, url, username, password, use_https=False, logger: Logger | None = None):
         from minio import Minio
 
         self.minio_client = Minio(
             endpoint=url, access_key=username, secret_key=password, secure=use_https
         )
+
+        self.logger: Logger = logger if logger is not None else getLogger("ObjectStoreManager")
+        self._config = {"url": url, "username": username, "password": password,
+                        "use_https": use_https}
 
     @retry(
         stop=stop_after_attempt(3), wait=wait_random_exponential(max=60), reraise=True
@@ -48,7 +53,7 @@ class ObjectStoreManager:
 
     def delete_bucket_and_contents(self, bucket_name):
         if not self.minio_client.bucket_exists(bucket_name):
-            print(f"Bucket '{bucket_name}' does not exist. Nothing to delete.")
+            self.logger.warning(f"Bucket '{bucket_name}' does not exist. Nothing to delete.")
             return
 
         # List all objects in the bucket
@@ -60,4 +65,11 @@ class ObjectStoreManager:
 
         # Remove the bucket itself
         self.minio_client.remove_bucket(bucket_name)
-        print(f"Bucket '{bucket_name}' deleted successfully.")
+        self.logger.info(f"Bucket '{bucket_name}' deleted successfully.")
+
+    def get_config(self):
+        return self._config
+
+    @classmethod
+    def from_config(cls, config, logger=None):
+        return cls(logger=logger, **config)

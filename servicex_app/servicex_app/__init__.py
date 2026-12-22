@@ -31,7 +31,7 @@ import queue
 import sys
 import json
 from logging.handlers import QueueHandler, QueueListener
-from celery import Celery
+from celery import Celery, Task
 
 import base64
 import click
@@ -388,6 +388,7 @@ def create_app(
                     username=app.config["MINIO_ACCESS_KEY"],
                     password=app.config["MINIO_SECRET_KEY"],
                     use_https=use_https,
+                    logger=app.logger,
                 )
             else:
                 object_store = provided_object_store
@@ -405,9 +406,17 @@ def create_app(
             transformer_manager = provided_transformer_manager
 
         if not provided_celery_app:
+            class FlaskTask(Task):
+                def __call__(self, *args: object, **kwargs: object) -> object:
+                    with app.app_context():
+                        return self.run(*args, **kwargs)
+
             sys.path.append("/opt/servicex/celery")
 
-            celery_app = Celery("ServiceX-App", broker=app.config["RABBIT_MQ_URL"])
+            celery_app = Celery("ServiceX-App", broker=app.config["RABBIT_MQ_URL"],
+                                task_cls=FlaskTask)
+            celery_app.conf.update(worker_hijack_root_logger=False,
+                                   broker_connection_max_retries=None)
             celery_app.conf.task_routes = (route_task,)
             # Register as the process-wide default app so that @shared_task
             # invocations (e.g. add_files_to_processing_queue.delay) resolve to
@@ -415,6 +424,7 @@ def create_app(
             # create_app. Without this, Flask request worker threads fall back to
             # Celery's built-in default app and its default broker.
             celery_app.set_default()
+            app.extensions["celery"] = celery_app
         else:
             celery_app = provided_celery_app
 
