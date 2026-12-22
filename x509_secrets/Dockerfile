@@ -18,8 +18,14 @@ RUN pip install poetry==$POETRY_VERSION
 COPY pyproject.toml pyproject.toml
 COPY poetry.lock poetry.lock
 
-RUN poetry config virtualenvs.create false && \
+# Install into our own virtualenv, not the system site-packages. The base image already has
+# newer copies of some of our locked dependencies there, and poetry writes over them without
+# uninstalling, leaving packages with files from two versions.
+RUN poetry config virtualenvs.in-project true && \
     poetry install --no-root --no-interaction --no-ansi
+
+# The chart runs `python3 x509_updater.py`, so make python3 the virtualenv's
+ENV PATH="/usr/src/app/.venv/bin:$PATH"
 
 COPY . .
 

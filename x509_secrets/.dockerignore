@@ -1,0 +1,4 @@
+# Local dev artifacts. A host .venv copied over the image's venv breaks the updater.
+.venv
+.pytest_cache
+**/__pycache__
