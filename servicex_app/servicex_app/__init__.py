@@ -430,6 +430,7 @@ def create_app(
             app.extensions["celery"] = celery_app
         else:
             celery_app = provided_celery_app
+            app.extensions["celery"] = celery_app
 
         if not provided_rabbit_adaptor:
             rabbit_adaptor = RabbitAdaptor(app.config["RABBIT_MQ_URL"])

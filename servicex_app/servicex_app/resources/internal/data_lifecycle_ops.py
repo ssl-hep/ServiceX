@@ -26,20 +26,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from datetime import datetime
-from typing import List
 
 from flask import request, current_app
-from sqlalchemy import select, exists
-from sqlalchemy.orm import Session
-
-from servicex_app import ObjectStoreManager
-from servicex_app.models import (
-    TransformRequest,
-    Dataset,
-    db,
-    LogMessage,
-    DatasetFile,
-)
 from servicex_app.resources.servicex_resource import ServiceXResource
 from ...celery import server_tasks
 
@@ -82,7 +70,7 @@ class DataLifecycleOps(ServiceXResource):
         server_tasks.data_lifecycle_task.delay(
             cutoff_timestamp,
             self.max_desired_cache_size,
-            self.object_store.get_config(),
+            self.object_store.get_config() if self.object_store else None,
         )
 
         return {}

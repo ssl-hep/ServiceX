@@ -37,12 +37,14 @@ from servicex_app.models import (
     TransformRequest,
     TransformationResult,
 )
-from servicex_app.resources.internal.data_lifecycle_ops import DataLifecycleOps
+from servicex_app.celery import server_tasks
 from servicex_app_test.resource_test_base import ResourceTestBase
+import os
+import logging
 
 
 class TestDataLifecycleOps(ResourceTestBase):
-    module = "servicex_app.resources.internal.data_lifecycle_ops"
+    module = "servicex_app.celery.server_tasks"
 
     @fixture(scope="function")
     def db_session(self):
@@ -221,12 +223,9 @@ class TestDataLifecycleOps(ResourceTestBase):
     def test_expired_transforms(
         self, use_object_store, mocker, insert_transforms, insert_logs, db_session
     ):
-
-        data_life_cycle_ops = DataLifecycleOps()
-
         mock_object_store = mocker.MagicMock() if use_object_store else None
 
-        response = data_life_cycle_ops.delete_expired_transforms(
+        response = server_tasks._delete_expired_transforms(
             db_session,
             mock_object_store,
             cutoff_timestamp=datetime.fromisoformat("2021-01-01T00:00:00"),
@@ -254,8 +253,7 @@ class TestDataLifecycleOps(ResourceTestBase):
         assert "(1 log records)" in response[0]
 
     def test_orphaned_datasets(self, insert_datasets, insert_logs, db_session):
-        data_life_cycle_ops = DataLifecycleOps()
-        response = data_life_cycle_ops.delete_orphaned_datasets(db_session)
+        response = server_tasks._delete_orphaned_datasets(db_session)
         assert len(response) == 1
 
         remaining_datasets = db_session.query(Dataset).all()
@@ -277,13 +275,13 @@ class TestDataLifecycleOps(ResourceTestBase):
 
     @fixture
     def mock_delete_expired(self, mocker):
-        mock = mocker.patch(f"{self.module}.DataLifecycleOps.delete_expired_transforms")
+        mock = mocker.patch(f"{self.module}._delete_expired_transforms")
         mock.return_value = ("expired",)
         yield mock
 
     @fixture
     def mock_orphaned(self, mocker):
-        mock = mocker.patch(f"{self.module}.DataLifecycleOps.delete_orphaned_datasets")
+        mock = mocker.patch(f"{self.module}._delete_orphaned_datasets")
         mock.return_value = ("orphaned",)
         yield mock
 
@@ -310,9 +308,26 @@ class TestDataLifecycleOps(ResourceTestBase):
         max_cache_size,
         cache_size,
         reduce_by,
+        mocker,
+        caplog,
     ):
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": max_cache_size}
+        )
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            task_always_eager=True,
+            task_eager_propagates=True,  # Raises task exceptions directly in the test
         )
         mock_transform_request.total_cache_size.side_effect = [
             cache_size,
@@ -332,13 +347,14 @@ class TestDataLifecycleOps(ResourceTestBase):
             )
 
         assert response.status_code == 200
-        assert response.json == {
-            "cutoff_timestamp": "2021-01-01T00:00:00",
-            "deleted_transforms": ["expired"],
-            "deleted_datasets": ["orphaned"],
-            "total_bytes_after": cache_size - reduce_by,
-            "total_bytes_before": cache_size,
-        }
+        assert response.json == {}
+        # {
+        #     "cutoff_timestamp": "2021-01-01T00:00:00",
+        #     "deleted_transforms": ["expired"],
+        #     "deleted_datasets": ["orphaned"],
+        #     "total_bytes_after": cache_size - reduce_by,
+        #     "total_bytes_before": cache_size,
+        # }
         mock_delete_expired.assert_called_with(
             session=ANY,
             object_store=None,
@@ -348,11 +364,30 @@ class TestDataLifecycleOps(ResourceTestBase):
         mock_orphaned.assert_called_with(ANY)
 
     def test_post_reduce_cache(
-        self, mock_transform_request, mock_orphaned, mock_delete_expired
+        self, mock_transform_request, mock_orphaned, mock_delete_expired, mocker, caplog
     ):
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": "5000"}
         )
+
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            {
+                "task_always_eager": True,
+                "task_eager_propagates": True,  # Raises task exceptions directly in the test
+            }
+        )
+
         mock_transform_request.total_cache_size.side_effect = [7000, 5000]
 
         # In this test we want to delete transforms based on reducing the size of the
@@ -374,11 +409,11 @@ class TestDataLifecycleOps(ResourceTestBase):
         )
 
         assert response.json == {
-            "cutoff_timestamp": cache_reduce_timestamp,
-            "deleted_transforms": ["expired"],
-            "deleted_datasets": ["orphaned"],
-            "total_bytes_after": 5000,
-            "total_bytes_before": 7000,
+            # "cutoff_timestamp": cache_reduce_timestamp,
+            # "deleted_transforms": ["expired"],
+            # "deleted_datasets": ["orphaned"],
+            # "total_bytes_after": 5000,
+            # "total_bytes_before": 7000,
         }
         mock_delete_expired.assert_called_with(
             session=ANY,
@@ -388,11 +423,39 @@ class TestDataLifecycleOps(ResourceTestBase):
 
         mock_orphaned.assert_called_with(ANY)
 
+        assert len(caplog.records) == 7
+        assert all(_.levelno == logging.INFO for _ in caplog.records)
+        assert cache_reduce_timestamp in caplog.records[2].msg
+        assert "Deleted expired transforms" in caplog.records[3].msg
+        assert "Deleted orphaned datasets" in caplog.records[4].msg
+        assert (
+            "Total bytes before delete: 7000, after delete: 5000"
+            in caplog.records[5].msg
+        )
+
     def test_small_cache(
-        self, mock_transform_request, mock_orphaned, mock_delete_expired
+        self, mock_transform_request, mock_orphaned, mock_delete_expired, mocker, caplog
     ):
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": "5000"}
+        )
+
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            {
+                "task_always_eager": True,
+                "task_eager_propagates": True,  # Raises task exceptions directly in the test
+            }
         )
 
         # In this test, the current size of the cache is smaller than the threshold.
@@ -410,11 +473,11 @@ class TestDataLifecycleOps(ResourceTestBase):
         # We will only delete based on the cutoff timestamp.
         mock_transform_request.latest_request_to_accumulated_cache_size.assert_not_called()
         assert response.json == {
-            "cutoff_timestamp": cutoff_timestamp,
-            "deleted_transforms": ["expired"],
-            "deleted_datasets": ["orphaned"],
-            "total_bytes_after": 4000,
-            "total_bytes_before": 4000,
+            # "cutoff_timestamp": cutoff_timestamp,
+            # "deleted_transforms": ["expired"],
+            # "deleted_datasets": ["orphaned"],
+            # "total_bytes_after": 4000,
+            # "total_bytes_before": 4000,
         }
 
         mock_delete_expired.assert_called_with(
@@ -425,10 +488,41 @@ class TestDataLifecycleOps(ResourceTestBase):
 
         mock_orphaned.assert_called_with(ANY)
 
-    def test_no_cache(self, mock_transform_request, mock_orphaned, mock_delete_expired):
+        assert len(caplog.records) == 7
+        assert all(_.levelno == logging.INFO for _ in caplog.records)
+        assert cutoff_timestamp in caplog.records[2].msg
+        assert "Deleted expired transforms" in caplog.records[3].msg
+        assert "Deleted orphaned datasets" in caplog.records[4].msg
+        assert (
+            "Total bytes before delete: 4000, after delete: 4000"
+            in caplog.records[5].msg
+        )
+
+    def test_no_cache(
+        self, mock_transform_request, mock_orphaned, mock_delete_expired, mocker, caplog
+    ):
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": "5000"}
         )
+
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            {
+                "task_always_eager": True,
+                "task_eager_propagates": True,  # Raises task exceptions directly in the test
+            }
+        )
+
         mock_transform_request.total_cache_size.side_effect = [0, 0]
 
         cutoff_timestamp = "2021-02-01T00:00:00"
@@ -443,13 +537,7 @@ class TestDataLifecycleOps(ResourceTestBase):
             )
         assert response.status_code == 200
         mock_transform_request.latest_request_to_accumulated_cache_size.assert_not_called()
-        assert response.json == {
-            "cutoff_timestamp": cutoff_timestamp,
-            "deleted_transforms": ["expired"],
-            "deleted_datasets": ["orphaned"],
-            "total_bytes_after": 0,
-            "total_bytes_before": 0,
-        }
+        assert response.json == {}
 
         mock_delete_expired.assert_called_with(
             session=ANY,
@@ -459,12 +547,37 @@ class TestDataLifecycleOps(ResourceTestBase):
 
         mock_orphaned.assert_called_with(ANY)
 
+        assert len(caplog.records) == 7
+        assert all(_.levelno == logging.INFO for _ in caplog.records)
+        assert "2021-02-01T00:00:00" in caplog.records[2].msg
+        assert "Deleted expired transforms" in caplog.records[3].msg
+        assert "Deleted orphaned datasets" in caplog.records[4].msg
+        assert "Total bytes before delete: 0, after delete: 0" in caplog.records[5].msg
+
     def test_no_config_value(
-        self, mock_transform_request, mock_orphaned, mock_delete_expired
+        self, mock_transform_request, mock_orphaned, mock_delete_expired, mocker, caplog
     ):
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={}
         )  # No MAX_DESIRED_TRANSFORM_CACHE_SIZE
+
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            {
+                "task_always_eager": True,
+                "task_eager_propagates": True,  # Raises task exceptions directly in the test
+            }
+        )
 
         mock_transform_request.total_cache_size.side_effect = [0, 0]
 
@@ -478,15 +591,41 @@ class TestDataLifecycleOps(ResourceTestBase):
         assert response.status_code == 200
         mock_transform_request.latest_request_to_accumulated_cache_size.assert_not_called()
 
+        assert len(caplog.records) == 7
+        assert all(_.levelno == logging.INFO for _ in caplog.records)
+        assert "2021-02-01T00:00:00" in caplog.records[2].msg
+        assert "Deleted expired transforms" in caplog.records[3].msg
+        assert "Deleted orphaned datasets" in caplog.records[4].msg
+        assert "Total bytes before delete: 0, after delete: 0" in caplog.records[5].msg
+
     def test_post_no_op(
-        self, mock_orphaned, mock_delete_expired, mock_transform_request
+        self, mock_orphaned, mock_delete_expired, mock_transform_request, mocker, caplog
     ):
         """
         In this test, no transforms are expired and no datasets are orphaned.
         """
+        caplog.set_level(logging.INFO)
+        mocker.patch.dict(
+            os.environ,
+            {
+                "APP_CONFIG_FILE": str(
+                    os.path.join(os.path.dirname(__file__), "../../test.config")
+                ),
+            },
+        )
         client = self._test_client(
             extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": "5000"}
         )
+
+        from servicex_app.celery.server_tasks import current_app
+
+        current_app.conf.update(
+            {
+                "task_always_eager": True,
+                "task_eager_propagates": True,  # Raises task exceptions directly in the test
+            }
+        )
+
         mock_transform_request.total_cache_size.side_effect = [7000, 7000]
 
         mock_orphaned.return_value = []
@@ -504,13 +643,7 @@ class TestDataLifecycleOps(ResourceTestBase):
             )
 
         assert response.status_code == 200
-        assert response.json == {
-            "cutoff_timestamp": "2021-01-01T00:00:00",
-            "deleted_datasets": [],
-            "deleted_transforms": [],
-            "total_bytes_after": 7000,
-            "total_bytes_before": 7000,
-        }
+        assert response.json == {}
 
         mock_delete_expired.assert_called_with(
             session=ANY,
@@ -519,3 +652,13 @@ class TestDataLifecycleOps(ResourceTestBase):
         )
 
         mock_orphaned.assert_called_with(ANY)
+
+        assert len(caplog.records) == 7
+        assert all(_.levelno == logging.INFO for _ in caplog.records)
+        assert "2021-01-01T00:00:00" in caplog.records[2].msg
+        assert "No expired transforms found" in caplog.records[3].msg
+        assert "No orphaned datasets found" in caplog.records[4].msg
+        assert (
+            "Total bytes before delete: 7000, after delete: 7000"
+            in caplog.records[5].msg
+        )

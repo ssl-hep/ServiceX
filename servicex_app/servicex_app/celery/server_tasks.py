@@ -159,7 +159,7 @@ def _delete_orphaned_datasets(session: scoped_session[Session]):
 def data_lifecycle_task(
     cutoff_timestamp: datetime,
     max_desired_cache_size: int | None,
-    object_store_config: dict[str, str],
+    object_store_config: dict[str, str] | None,
 ):
     """
     Clear out old transform requests by timestamp and extends the date range to
@@ -171,7 +171,8 @@ def data_lifecycle_task(
         cutoff_timestamp: datetime
         max_desired_cache_size: int
     """
-    object_store = ObjectStoreManager.from_config(object_store_config, logger=logger)
+    object_store = (ObjectStoreManager.from_config(object_store_config, logger=logger) if object_store_config
+                    else None)
 
     with db.session.begin():
         # See how many bytes are currently in the cache
