@@ -321,7 +321,10 @@ class TestDataLifecycleOps(ResourceTestBase):
             },
         )
         client = self._test_client(
-            extra_config={"MAX_DESIRED_TRANSFORM_CACHE_SIZE": max_cache_size}
+            extra_config={
+                "MAX_DESIRED_TRANSFORM_CACHE_SIZE": max_cache_size,
+                "OBJECT_STORE_ENABLED": True,
+            }
         )
         from servicex_app.celery.server_tasks import current_app
 
@@ -348,16 +351,10 @@ class TestDataLifecycleOps(ResourceTestBase):
 
         assert response.status_code == 200
         assert response.json == {}
-        # {
-        #     "cutoff_timestamp": "2021-01-01T00:00:00",
-        #     "deleted_transforms": ["expired"],
-        #     "deleted_datasets": ["orphaned"],
-        #     "total_bytes_after": cache_size - reduce_by,
-        #     "total_bytes_before": cache_size,
-        # }
+
         mock_delete_expired.assert_called_with(
             session=ANY,
-            object_store=None,
+            object_store=ANY,
             cutoff_timestamp=datetime.fromisoformat("2021-01-01T00:00:00"),
         )
 
@@ -408,13 +405,7 @@ class TestDataLifecycleOps(ResourceTestBase):
             2000
         )
 
-        assert response.json == {
-            # "cutoff_timestamp": cache_reduce_timestamp,
-            # "deleted_transforms": ["expired"],
-            # "deleted_datasets": ["orphaned"],
-            # "total_bytes_after": 5000,
-            # "total_bytes_before": 7000,
-        }
+        assert response.json == {}
         mock_delete_expired.assert_called_with(
             session=ANY,
             object_store=None,
@@ -472,13 +463,7 @@ class TestDataLifecycleOps(ResourceTestBase):
         # We don't need to worry about final cache size since we are below the threshold
         # We will only delete based on the cutoff timestamp.
         mock_transform_request.latest_request_to_accumulated_cache_size.assert_not_called()
-        assert response.json == {
-            # "cutoff_timestamp": cutoff_timestamp,
-            # "deleted_transforms": ["expired"],
-            # "deleted_datasets": ["orphaned"],
-            # "total_bytes_after": 4000,
-            # "total_bytes_before": 4000,
-        }
+        assert response.json == {}
 
         mock_delete_expired.assert_called_with(
             session=ANY,
