@@ -39,7 +39,6 @@ from servicex_app.decorators import auth_required
 from servicex_app.did_parser import DIDParser
 from servicex_app.models import TransformRequest, db, TransformStatus
 from servicex_app.resources.servicex_resource import ServiceXResource
-from servicex_app.transformer_manager import TransformerManager
 from werkzeug.exceptions import BadRequest
 
 
