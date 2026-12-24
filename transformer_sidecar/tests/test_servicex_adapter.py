@@ -26,6 +26,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import logging
+import re
 
 from transformer_sidecar.servicex_adapter import ServiceXAdapter, FileCompleteRecord
 
@@ -82,6 +83,7 @@ class TestServiceXAdapter:
             side_effect=[requests.exceptions.ConnectionError, 200]
         )
         mocker.patch("requests.session", return_value=mock_session)
+        mocker.patch("transformer_sidecar.servicex_adapter.RETRY_DELAY", 1)
 
         adapter = ServiceXAdapter("http://foo.com")
         rec = FileCompleteRecord(
@@ -91,6 +93,37 @@ class TestServiceXAdapter:
         assert mock_session.put.call_count == 2
         assert len(caplog.records) == 2
         assert caplog.records[0].levelno == logging.WARNING
-        assert caplog.records[0].msg == "%s, retrying in %s seconds..."
+        assert re.match(
+            "Retrying .* in .* seconds as it raised ConnectionError: \\.",
+            caplog.records[0].msg,
+        )
         assert caplog.records[1].levelno == logging.INFO
         assert caplog.records[1].msg == "Put file complete."
+
+    def test_put_file_complete_retry_fail(self, mocker, caplog):
+        import requests
+
+        caplog.set_level(logging.INFO)
+        mock_session = mocker.MagicMock(requests.session)
+        mock_session.mount = mocker.Mock()
+        mock_session.put = mocker.Mock(side_effect=requests.exceptions.ConnectionError)
+        mocker.patch("requests.session", return_value=mock_session)
+        # transformer_sidecar.servicex_adapter.RETRY_DELAY = 1
+
+        mocker.patch("transformer_sidecar.servicex_adapter.RETRY_DELAY", 1)
+
+        adapter = ServiceXAdapter("http://foo.com")
+        rec = FileCompleteRecord(
+            "42", "my-root.root", 42, "testing", 1, 2, 3, "file://s3-object-name"
+        )
+        adapter.put_file_complete(rec)
+        assert mock_session.put.call_count == 3
+        assert len(caplog.records) == 3
+        for j in range(2):
+            assert caplog.records[j].levelno == logging.WARNING
+            assert re.match(
+                "Retrying .* in .* seconds as it raised ConnectionError: \\.",
+                caplog.records[j].msg,
+            )
+        assert caplog.records[-1].levelno == logging.ERROR
+        assert caplog.records[-1].msg == "Connection Error in put_file_complete"

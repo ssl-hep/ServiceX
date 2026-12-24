@@ -31,12 +31,17 @@ from typing import Any
 import requests
 import os
 
-from retry.api import retry_call
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
+from tenacity import (
+    stop_after_attempt,
+    wait_exponential_jitter,
+    Retrying,
+    before_sleep_log,
+)
 
 MAX_RETRIES = 3
-RETRY_DELAY = 2
+RETRY_DELAY = 15
 
 PLACE = {
     "host": os.getenv("HOST_NAME", "unknown"),
@@ -105,12 +110,17 @@ class ServiceXAdapter:
     def put_file_complete(self, rec: FileCompleteRecord):
         if self.server_endpoint:
             try:
-                retry_call(
+                retryer = Retrying(
+                    stop=stop_after_attempt(MAX_RETRIES),
+                    wait=wait_exponential_jitter(initial=RETRY_DELAY, exp_base=3),
+                    reraise=True,
+                    before_sleep=before_sleep_log(self.logger, logging.WARNING),
+                )
+
+                retryer(
                     self.session.put,
-                    fargs=[self.server_endpoint + "/file-complete"],
-                    fkwargs={"json": rec.to_json(), "timeout": (1.5, None)},
-                    tries=MAX_RETRIES,
-                    delay=RETRY_DELAY,
+                    self.server_endpoint + "/file-complete",
+                    **{"json": rec.to_json(), "timeout": (1.5, None)},
                 )
                 self.logger.info(
                     "Put file complete.",
