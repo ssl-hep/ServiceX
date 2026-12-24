@@ -12,6 +12,11 @@ temporalio = "^1.36.1"
 sqlalchemy = {version = "^2.0", extras = ["asyncio"]}
 asyncpg = "^0.31"
 kubernetes = "^33.1.0"
+# The HTCondor backend's client (backends/condor_client.py). There are no macOS wheels;
+# nothing else imports it, so the tests run without it.
+htcondor = {version = "~26.0", markers = "sys_platform == 'linux'"}
+# Reads the grid proxy's expiry
+cryptography = ">=42"
 
 [tool.poetry.group.test]
 optional = true

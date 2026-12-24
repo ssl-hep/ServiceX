@@ -131,6 +131,55 @@ class TestSubmitTransformationRequest(ResourceTestBase):
         response = client.post("/servicex/transformation", json=request)
         assert response.status_code == 400
 
+    @pytest.mark.parametrize(
+        "config, destination, accepted",
+        [
+            ({}, "volume", True),
+            ({"WORKER_BACKEND": "htcondor"}, "volume", False),
+            (
+                {"WORKER_BACKEND": "htcondor", "HTCONDOR_RESULTS_DIR": "/home/me"},
+                "volume",
+                True,
+            ),
+            (
+                {"WORKER_BACKEND": "htcondor", "OBJECT_STORE_ENABLED": True},
+                "object-store",
+                True,
+            ),
+            (
+                {"WORKER_BACKEND": "htcondor", "OBJECT_STORE_ENABLED": False},
+                "object-store",
+                False,
+            ),
+        ],
+    )
+    def test_submit_transformation_destination_the_backend_cannot_write(
+        self,
+        mock_dataset_manager_from_did,
+        mock_codegen,
+        mock_app_version,
+        mock_temporal,
+        config,
+        destination,
+        accepted,
+    ):
+        client = self._test_client(
+            extra_config=config,
+            code_gen_service=mock_codegen,
+            temporal_adaptor=mock_temporal,
+        )
+        with client.application.app_context():
+            response = client.post(
+                "/servicex/transformation",
+                json=self._generate_transformation_request(
+                    **{"result-destination": destination}
+                ),
+                headers=self.fake_header(),
+            )
+        assert response.status_code == (200 if accepted else 400)
+        # Refused before any code is generated
+        assert mock_codegen.generate_code_for_selection.called == accepted
+
     def test_submit_transformation_bad_result_format(self, client):
         request = self._generate_transformation_request()
         request["result-format"] = "foo"

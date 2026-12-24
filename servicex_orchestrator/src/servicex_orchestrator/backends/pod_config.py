@@ -16,11 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from servicex_orchestrator.backends.xcache import (
-    DEFAULT_CHECK_INTERVAL_SECONDS,
-    DEFAULT_LIVENESS_URL,
-    VPSConfig,
-)
+from servicex_orchestrator.backends.xcache import VPSConfig
 
 DEFAULT_SIDECAR_COMMAND = (
     "bash",
@@ -61,6 +57,19 @@ class ObjectStoreConfig:
     encrypt: Optional[bool] = None
     access_key: str = field(default="", repr=False)
     secret_key: str = field(default="", repr=False)
+
+    @classmethod
+    def from_dict(
+        cls, data: Optional[Mapping[str, Any]], env: Mapping[str, str]
+    ) -> Optional["ObjectStoreConfig"]:
+        if not data:
+            return None
+        return cls(
+            url=data["url"],
+            encrypt=data.get("encrypt"),
+            access_key=env.get("MINIO_ACCESS_KEY", ""),
+            secret_key=env.get("MINIO_SECRET_KEY", ""),
+        )
 
 
 @dataclass(frozen=True)
@@ -135,8 +144,6 @@ class TransformerPodConfig:
         generated_code = data.get("generated_code") or {}
         pilot = data.get("pilot") or {}
         vector = data.get("vector")
-        object_store = data.get("object_store")
-        cache_vps = data.get("cache_vps") or {}
         return cls(
             namespace=data["namespace"],
             sidecar_image=sidecar["image"],
@@ -163,34 +170,14 @@ class TransformerPodConfig:
             generated_code_claim=generated_code.get("existing_claim") or None,
             generated_code_root=generated_code.get("root") or None,
             cache_prefix=data.get("cache_prefix") or None,
-            cache_vps=(
-                VPSConfig(
-                    site=cache_vps["site"],
-                    liveness_url=cache_vps.get("liveness_url") or DEFAULT_LIVENESS_URL,
-                    check_interval_seconds=int(
-                        cache_vps.get("check_interval_seconds")
-                        or DEFAULT_CHECK_INTERVAL_SECONDS
-                    ),
-                )
-                if cache_vps.get("site")
-                else None
-            ),
+            cache_vps=VPSConfig.from_dict(data.get("cache_vps")),
             node_selector=dict(data.get("node_selector") or {}),
             tolerations=list(data.get("tolerations") or []),
             affinity=dict(data.get("affinity") or {}),
             pod_annotations=dict(data.get("pod_annotations") or {}),
             priority_class=data.get("priority_class") or None,
             vector=VectorConfig.from_dict(vector) if vector else None,
-            object_store=(
-                ObjectStoreConfig(
-                    url=object_store["url"],
-                    encrypt=object_store.get("encrypt"),
-                    access_key=env.get("MINIO_ACCESS_KEY", ""),
-                    secret_key=env.get("MINIO_SECRET_KEY", ""),
-                )
-                if object_store
-                else None
-            ),
+            object_store=ObjectStoreConfig.from_dict(data.get("object_store"), env),
             idle_timeout_seconds=int(pilot.get("idle_timeout_seconds", 120)),
             max_lifetime_seconds=int(pilot.get("max_lifetime_seconds") or 0) or None,
             active_deadline_seconds=int(

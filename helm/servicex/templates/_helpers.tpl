@@ -187,6 +187,18 @@ as it) and for the app (whose boot.sh creates it after migrating). Render with
 {{- end -}}
 
 {{/*
+Where clients, and pilots outside the cluster, reach the object store. Empty when it can
+only be reached from inside.
+*/}}
+{{- define "servicex.objectStore.publicURL" -}}
+{{- $default := "" -}}
+{{- if and .Values.objectStore.internal (dig "apiIngress" "enabled" false .Values.minio) -}}
+{{- $default = dig "apiIngress" "hostname" "" .Values.minio -}}
+{{- end -}}
+{{- .Values.objectStore.publicURL | default $default -}}
+{{- end -}}
+
+{{/*
 The shared volume of generated transformer code (temporal-migration-plan §4.5). The
 code generators write one directory per request to it; the app and the orchestrator
 mount it read-write to delete finished requests' directories, and the transformer

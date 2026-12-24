@@ -8,7 +8,8 @@ DEFAULT_TASK_QUEUE = "servicex-orchestrator"
 # What runs transformer pilots (WORKER_BACKEND)
 STUB_BACKEND = "stub"
 KUBERNETES_BACKEND = "kubernetes"
-WORKER_BACKENDS = (STUB_BACKEND, KUBERNETES_BACKEND)
+HTCONDOR_BACKEND = "htcondor"
+WORKER_BACKENDS = (STUB_BACKEND, KUBERNETES_BACKEND, HTCONDOR_BACKEND)
 
 
 def did_finder_task_queue(scheme: str) -> str:
@@ -55,8 +56,9 @@ class Settings:
     # Connection pool per replica: at most pool size + overflow connections each.
     db_pool_size: int = 5
     db_max_overflow: int = 5
-    # `stub` logs pilot launches; `kubernetes` creates a Job per pilot, with the pod
-    # settings read from `transformer_config_file`.
+    # `stub` logs pilot launches; `kubernetes` creates a Job per pilot; `htcondor`
+    # submits a job per pilot to an HTCondor pool. The last two read the pilots'
+    # settings from `transformer_config_file`.
     worker_backend: str = STUB_BACKEND
     transformer_config_file: Optional[str] = None
     # Most transformer pilots running at once across every request, handed out in

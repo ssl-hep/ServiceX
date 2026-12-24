@@ -4,6 +4,27 @@ Install-time checks for the orchestrator. Renders nothing.
 {{- if not .Values.postgres.enabled }}
 {{- fail "ServiceX needs postgres.enabled=true: the orchestrator writes to the ServiceX Postgres directly and can't use SQLite" }}
 {{- end }}
-{{- if not (has .Values.orchestrator.workerBackend (list "stub" "kubernetes")) }}
-{{- fail (printf "orchestrator.workerBackend must be stub or kubernetes, not %q" (toString .Values.orchestrator.workerBackend)) }}
+{{- if not (has .Values.orchestrator.workerBackend (list "stub" "kubernetes" "htcondor")) }}
+{{- fail (printf "orchestrator.workerBackend must be stub, kubernetes or htcondor, not %q" (toString .Values.orchestrator.workerBackend)) }}
+{{- end }}
+{{- if eq .Values.orchestrator.workerBackend "htcondor" }}
+{{- $condor := .Values.orchestrator.htcondor }}
+{{- range $name := list "collector" "schedd" "tokenSecret" }}
+{{- if not (index $condor $name) }}
+{{- fail (printf "orchestrator.workerBackend: htcondor needs orchestrator.htcondor.%s" $name) }}
+{{- end }}
+{{- end }}
+{{- if not .Values.orchestrator.pilot.temporal.address }}
+{{- fail "orchestrator.workerBackend: htcondor needs orchestrator.pilot.temporal.address, where the worker nodes reach Temporal: <host>:443 with orchestrator.pilot.temporal.ingress" }}
+{{- end }}
+{{- if not .Values.orchestrator.pilot.temporal.tlsSecret }}
+{{- fail "orchestrator.workerBackend: htcondor needs orchestrator.pilot.temporal.tlsSecret, the pilots' client certificate: Temporal has no authentication of its own" }}
+{{- end }}
+{{- if .Values.objectStore.enabled }}
+{{- if not (include "servicex.objectStore.publicURL" .) }}
+{{- fail "orchestrator.workerBackend: htcondor needs an object store that the worker nodes can reach: set objectStore.publicURL or minio.apiIngress, or objectStore.enabled=false with orchestrator.htcondor.resultsDir" }}
+{{- end }}
+{{- else if not $condor.resultsDir }}
+{{- fail "orchestrator.workerBackend: htcondor needs somewhere for the pilots to write: an object store, or orchestrator.htcondor.resultsDir" }}
+{{- end }}
 {{- end }}

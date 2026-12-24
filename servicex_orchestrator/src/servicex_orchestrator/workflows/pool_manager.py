@@ -10,7 +10,10 @@ with workflow.unsafe.imports_passed_through():
         PoolState,
         ReserveWorkersInput,
     )
-    from servicex_orchestrator.workflows.common import orchestrator_activity
+    from servicex_orchestrator.workflows.common import (
+        LAUNCH_TIMEOUT,
+        orchestrator_activity,
+    )
 
 
 # The worker budget drops a pool that hasn't reported for this many reconciles
@@ -110,9 +113,10 @@ class PoolManagerWorkflow:
         desired = min(demand, granted)
         if live < desired:
             # A new generation per launch keeps Job names unique, and lets a retried
-            # launch_pilots hit AlreadyExists instead of creating extra pilots.
+            # launch_pilots find its own pilots instead of creating extra ones.
             self._generation += 1
             await orchestrator_activity(
                 "launch_pilots",
                 LaunchPilotsInput(input.spec, desired - live, self._generation),
+                timeout=LAUNCH_TIMEOUT,
             )

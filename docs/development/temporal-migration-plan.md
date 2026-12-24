@@ -241,9 +241,8 @@ if live < desired:
 - `launch_pilots`, `count_live_pilots` and `delete_pool` go through a **`WorkerBackend`**
   interface:
   - `KubernetesJobBackend`: now.
-  - `HTCondorBackend` (later): `condor_submit` / `condor_q` / `condor_rm` of pilots that
-    run the same worker image under Apptainer. The workflow doesn't change. Design
-    sketch in §4.5.
+  - `HTCondorBackend`: submits pilots that run the same worker image under Apptainer to
+    an HTCondor pool. The workflow doesn't change. See §4.5.
 - When cancelled (the request is done or the user cancelled), `delete_pool` deletes all
   of the request's Jobs (propagation `Background`). Pods get SIGTERM and exit within their
   grace period. After a cancel, any file still in flight belongs to a request that is
@@ -251,8 +250,10 @@ if live < desired:
 
 ### 4.5 `HTCondorBackend` (design sketch)
 
-> Status: steps 1 to 4 of the order of work below are done. `HTCondorBackend` and
-> `condor_pilot.sh` (step 5) aren't started.
+> Status: all five steps of the order of work below are done, for the `combined_root`
+> science image. Tested against a throwaway pool
+> (`servicex_orchestrator/scripts/condor-e2e-test.sh`), not yet on a site's. Where the
+> code differs from the sketch below, "What was built differently" says how and why.
 
 The pool manager only uses the four methods of `WorkerBackend`
 (`backends/base.py`), and pilots already talk to nothing but Temporal and the object
@@ -396,7 +397,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
   - **Port 80 too.** nginx asks for a certificate on 443 only, and a controller with
     `use-forwarded-headers` or `ssl-redirect: false` passed plaintext calls on port 80 to
     Temporal. The Ingress always sets `auth-tls-match-cn`, which nginx checks on both.
-  - **Open, to settle before step 5: the certificate isn't tied to a task queue.** The
+  - **Accepted: the certificate isn't tied to a task queue.** The users of the pool are
+    in one collaboration, so this is good enough for now. The
     Ingress limits which RPCs it can make, not which queue or namespace they name. Its
     holder could poll the orchestrator's queue, say, and answer its tasks. In Kubernetes
     only the sidecar has it; on HTCondor it is on the worker nodes. A private CA, source
@@ -455,7 +457,31 @@ submitting to the schedd. Off-cluster pilots need to reach:
    pilots too (`orchestrator.pilot.temporal`, `orchestrator.pilot.maxLifetimeSeconds`).
 4. **Done.** The frontend exposed behind mTLS (`orchestrator.pilot.temporal.ingress`),
    tested in kind with Kubernetes pilots pointed at the external address.
-5. `HTCondorBackend` and `condor_pilot.sh`.
+5. **Done.** `HTCondorBackend` and `condor_pilot.sh`.
+
+#### What was built differently
+
+| Sketch | Built | Reason |
+|---|---|---|
+| The bindings through `asyncio.to_thread` | A short-lived process per schedd call | `htcondor2` holds the GIL while it waits: a blocked call froze another thread for 20 s |
+| A retry finds all of a generation or none | It also finds jobs that never got their files (no `StageInFinish`), and replaces them | Submitting and spooling are two steps |
+| A retry looks in the queue, then the history | The queue only | Finished jobs stay in it for `finishedSeconds` |
+| Held jobs are removed at once | A failed pilot goes on hold and counts as live for `holdSeconds` | Otherwise a bad node or image gets new pilots on every reconcile |
+| `x509userproxy` | The proxy is an ordinary input file | No delegation, and the pilot controls its expiry |
+| Images on `unpacked.cern.ch` | `docker://`, through a template | The `sslhep` images aren't in its recipe |
+| Only the object store | Also a results directory shared by the worker nodes, for `result-destination: volume` | The pilots can't mount the PVC |
+
+Three settings the sketch missed: `transfer_output_files = ""`, or HTCondor copies every new scratch
+file back; `leave_in_queue`, or a spooled job stays for 10 days; and `Arch` in `requirements`, or the
+bindings ask for the submitting machine's.
+
+Left for later:
+
+- The xAOD, TopCP and CMS AOD science images. Each has its own home and working directory, and the
+  xAOD code compiles into the image, so it needs a writable one.
+- The worker count on the transformation page, which shows 0.
+- The pilots' logs in the request's log grid.
+- Object-store credentials per request. Each job carries the shared ones.
 
 Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.
 

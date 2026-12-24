@@ -148,7 +148,7 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `orchestrator.temporal.namespace`            | Temporal namespace ServiceX runs in                                                                                                                                                                                                                     | servicex                                       |
 | `orchestrator.database.existingSecret`       | Name of a Secret, created by you, holding the orchestrator's Postgres password under `orchestrator-db-password`. Takes precedence over `secrets`                                                                                                        | nil                                            |
 | `orchestrator.database.password`             | Password for the orchestrator's Postgres role, when neither `orchestrator.database.existingSecret` nor `secrets` is set (else `orchestrator-db-password` in that secret)                                                                               | rightfoot2                                     |
-| `orchestrator.workerBackend`                 | What runs transformer pilots: `kubernetes` (one Job per pilot) or `stub`                                                                                                                                                                                | stub                                           |
+| `orchestrator.workerBackend`                 | What runs transformer pilots: `kubernetes` (one Job per pilot), `htcondor` (one HTCondor job per pilot) or `stub`                                                                                                                                                                                | stub                                           |
 | `orchestrator.pilot.idleTimeoutSeconds`      | Seconds an idle transformer pilot waits for work before exiting                                                                                                                                                                                         | 120                                            |
 | `orchestrator.pilot.maxLifetimeSeconds`      | Age at which a transformer pilot takes no more files, finishes the one it holds and exits, to be replaced while there is work. 0 for no limit. Keep it below `orchestrator.pilot.activeDeadlineSeconds` by at least the time your longest file takes, or the pilot is still killed mid-file | 0                                              |
 | `orchestrator.pilot.activeDeadlineSeconds`   | Backstop on a transformer pilot's whole life: Kubernetes kills it at this age, and Temporal retries its file                                                                                                                                            | 86400                                          |
@@ -163,6 +163,26 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `orchestrator.pilot.temporal.ingress.tls.secretName` | Secret with the server's certificate (`tls.crt`, `tls.key`) | nil |
 | `orchestrator.pilot.temporal.ingress.tls.clientCaSecret` | Secret with the CA that signs the pilots' certificates (`ca.crt`). Any certificate it signed gets in | nil |
 | `orchestrator.pilot.temporal.ingress.tls.certManager.enabled` | Have cert-manager make a private CA and both certificates, in place of the two Secrets. The pilots' is in `<release>-temporal-pilot-tls` | false |
+| `orchestrator.htcondor.collector` | The HTCondor pool's collector. This and the rows below are for `workerBackend: htcondor`; see [the production guide](production.md#running-transformers-on-htcondor) | nil |
+| `orchestrator.htcondor.schedd` | The schedd that the pilots are submitted to | nil |
+| `orchestrator.htcondor.tokenSecret` | Name of a Secret with an IDTOKEN that may READ and WRITE on the schedd, under the key `token` | nil |
+| `orchestrator.htcondor.imageTemplate` | What Apptainer runs for an image: `{image}` is its name, `{slug}` its name with `/`, `:` and `@` made `_` | docker://{image} |
+| `orchestrator.htcondor.apptainerOptions` | Apptainer options of the science container | [--fakeroot, --no-home] |
+| `orchestrator.htcondor.binds` | More directories to bind into the science container, as `source[:destination[:options]]` | [] |
+| `orchestrator.htcondor.scienceHome` | Home directory that the science image expects | /root |
+| `orchestrator.htcondor.scienceWorkdir` | Working directory that the science image expects | /servicex |
+| `orchestrator.htcondor.resultsDir` | Directory shared by the worker nodes where requests with `result-destination: volume` write, each in a subdirectory. Unset, that destination is refused | nil |
+| `orchestrator.htcondor.cpus` | CPUs each pilot asks for | 1 |
+| `orchestrator.htcondor.memory` | Memory each pilot asks for | 4GB |
+| `orchestrator.htcondor.disk` | Disk each pilot asks for, which holds the images when they are pulled | 20GB |
+| `orchestrator.htcondor.arch` | CPU type of the images, as in the machines' `Arch` attribute | X86_64 |
+| `orchestrator.htcondor.requirements` | Another ClassAd expression that a machine must match | nil |
+| `orchestrator.htcondor.submit` | Other submit commands, such as `accounting_group` | {} |
+| `orchestrator.htcondor.cachePrefix` | As `transformer.cachePrefix`, which HTCondor pilots don't use | nil |
+| `orchestrator.htcondor.cacheVPSSite` | As `transformer.cacheVPSSite`, which HTCondor pilots don't use | nil |
+| `orchestrator.htcondor.holdSeconds` | How long a failed pilot stays on hold, still counted as running, before it is removed | 300 |
+| `orchestrator.htcondor.finishedSeconds` | How long a finished pilot, and the files it was sent, stay on the schedd | 600 |
+| `orchestrator.htcondor.terminationGracePeriodSeconds` | Time a pilot gets on `condor_rm` or eviction to finish its file or give it back. The pool may allow less | 300 |
 | `minio.auth.rootUser`                        | Username to log into minio                                                                                                                                                                                                         | miniouser                                      |
 | `minio.auth.rootPassword`                    | Password key to log into minio                                                                                                                                                                                                     | leftfoot1                                      |
 | `minio.apiIngress.enabled`                   | Should minio chart deploy an ingress to the service?                                                                                                                                                                               | false                                          |

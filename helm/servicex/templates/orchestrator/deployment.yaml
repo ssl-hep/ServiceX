@@ -103,10 +103,37 @@ spec:
           - name: transformer-config
             mountPath: /etc/servicex-orchestrator
             readOnly: true
+          {{- if eq .Values.orchestrator.workerBackend "htcondor" }}
+          # Sent along with each pilot's job; the token is for submitting it
+          - name: htcondor-token
+            mountPath: /etc/servicex-htcondor
+            readOnly: true
+          - name: temporal-pilot-tls
+            mountPath: /etc/temporal-tls
+            readOnly: true
+          {{- if not .Values.noCerts }}
+          - name: x509-proxy
+            mountPath: /etc/grid-security-ro
+            readOnly: true
+          {{- end }}
+          {{- end }}
           # Read-write only so cleanup_request can delete a finished request's code
           {{- include "servicex.generatedCode.mount" . | nindent 10 }}
       volumes:
         - name: transformer-config
           configMap:
             name: {{ .Release.Name }}-orchestrator-transformer
+        {{- if eq .Values.orchestrator.workerBackend "htcondor" }}
+        - name: htcondor-token
+          secret:
+            secretName: {{ .Values.orchestrator.htcondor.tokenSecret }}
+        - name: temporal-pilot-tls
+          secret:
+            secretName: {{ .Values.orchestrator.pilot.temporal.tlsSecret }}
+        {{- if not .Values.noCerts }}
+        - name: x509-proxy
+          secret:
+            secretName: x509-proxy
+        {{- end }}
+        {{- end }}
         {{- include "servicex.generatedCode.volume" . | nindent 8 }}

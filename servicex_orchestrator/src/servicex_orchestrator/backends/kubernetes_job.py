@@ -9,21 +9,15 @@ ported here because the orchestrator doesn't import the app. The differences:
 - It's a Job that runs once: `backoffLimit: 0` and `restartPolicy: Never`, since
   Temporal, not Kubernetes, retries the file a dead pilot was holding.
 - The sidecar is a Temporal pilot that polls `transform-<request_id>`, configured by
-  environment (the "pilot contract" below).
+  environment (the pilot contract, `backends/pilot_contract.py`).
 - Vector is a native sidecar (an init container with `restartPolicy: Always`), so
   Kubernetes stops it once the pilot and science containers exit and the Job can
   complete. Needs Kubernetes 1.29 or later.
-
-Pilot contract: the sidecar container gets TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE,
-TEMPORAL_TASK_QUEUE, REQUEST_ID, RESULT_DESTINATION, RESULT_FORMAT, SHARED_DIR,
-WORKER_IDLE_TIMEOUT_SECONDS, WORKER_GRACEFUL_SHUTDOWN_SECONDS and, when they apply,
-WORKER_MAX_LIFETIME_SECONDS, OUTPUT_DIR (the volume destination) and TEMPORAL_TLS_CERT,
-TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths, for a frontend behind mTLS).
 """
 
 import asyncio
 import logging
-import os
+from collections.abc import Mapping
 from typing import Any, Optional
 
 from kubernetes import client, config
@@ -36,25 +30,24 @@ from servicex_orchestrator.backends.generated_code import (
     code_sub_path,
     delete_request_code,
 )
+from servicex_orchestrator.backends.pilot_contract import (
+    POSIX_VOLUME_MOUNT,
+    TEMPORAL_TLS_MOUNT,
+    VOLUME_DEST,
+    cache_env,
+    object_store_env,
+    pilot_env,
+    science_command,
+    shared_env,
+)
 from servicex_orchestrator.backends.pod_config import TransformerPodConfig
 from servicex_orchestrator.backends.xcache import CachePrefixSource
-from servicex_orchestrator.config import transform_task_queue
 from servicex_orchestrator.models import PoolSpec
 
 logger = logging.getLogger(__name__)
 
 REQUEST_ID_LABEL = "servicex/request-id"
 GENERATION_LABEL = "servicex/generation"
-POSIX_VOLUME_MOUNT = "/posix_volume"
-TEMPORAL_TLS_MOUNT = "/etc/temporal-tls"
-# Of the pod's grace period, what the pilot keeps for itself: to give an unfinished
-# file back to Temporal and stop the science container before the SIGKILL.
-SHUTDOWN_MARGIN_SECONDS = 30
-OBJECT_STORE_DEST = "object-store"
-VOLUME_DEST = "volume"
-# The sidecar's Unix socket, in the shared directory. Keep in step with SOCKET_NAME
-# in transformer_sidecar/science_container_command.py.
-SIDECAR_SOCKET = "sidecar.sock"
 # Job conditions after which a Job's pod is gone or going. SuccessCriteriaMet and
 # FailureTarget come before Complete/Failed on Kubernetes 1.31+.
 TERMINAL_JOB_CONDITIONS = frozenset(
@@ -79,6 +72,10 @@ def load_kube_config() -> None:
 
 def _env(name: str, value: Any) -> client.V1EnvVar:
     return client.V1EnvVar(name=name, value=str(value))
+
+
+def _envs(values: Mapping[str, str]) -> list[client.V1EnvVar]:
+    return [_env(name, value) for name, value in values.items()]
 
 
 def _field_env(name: str, field_path: str) -> client.V1EnvVar:
@@ -215,84 +212,16 @@ def _shared_env(
 ) -> list[client.V1EnvVar]:
     """Environment of both the sidecar and the science container."""
     env = [
-        _env("BASH_ENV", "/servicex/.bashrc"),
-        _env("LOG_LEVEL", cfg.log_level),
-        _env("INSTANCE_NAME", cfg.instance_name),
+        *_envs(shared_env(cfg)),
         _field_env("POD_NAME", "metadata.name"),
         _field_env("HOST_NAME", "spec.nodeName"),
     ]
     if cfg.vector:
         # The sidecar logs to the pod's own Vector
         env += [_env("VECTOR_HOST", "127.0.0.1"), _env("VECTOR_PORT", cfg.vector.port)]
-    if cache_prefix:
-        env.append(_env("CACHE_PREFIX", cache_prefix))
-    if spec.result_destination == OBJECT_STORE_DEST and cfg.object_store:
-        env += [
-            _env("MINIO_URL", cfg.object_store.url),
-            _env("MINIO_ACCESS_KEY", cfg.object_store.access_key),
-            _env("MINIO_SECRET_KEY", cfg.object_store.secret_key),
-        ]
-        if cfg.object_store.encrypt is not None:
-            env.append(_env("MINIO_ENCRYPT", cfg.object_store.encrypt))
+    env += _envs(cache_env(cache_prefix))
+    env += _envs(object_store_env(spec, cfg.object_store))
     return env
-
-
-def _pilot_env(spec: PoolSpec, cfg: TransformerPodConfig) -> list[client.V1EnvVar]:
-    """The sidecar's pilot contract."""
-    env = [
-        _env("TEMPORAL_ADDRESS", cfg.temporal_address),
-        _env("TEMPORAL_NAMESPACE", cfg.temporal_namespace),
-        _env("TEMPORAL_TASK_QUEUE", transform_task_queue(spec.request_id)),
-        _env("REQUEST_ID", spec.request_id),
-        _env("RESULT_DESTINATION", spec.result_destination),
-        _env("RESULT_FORMAT", spec.result_format),
-        _env("SHARED_DIR", cfg.output_dir),
-        _env("WORKER_IDLE_TIMEOUT_SECONDS", cfg.idle_timeout_seconds),
-        _env(
-            "WORKER_GRACEFUL_SHUTDOWN_SECONDS",
-            max(cfg.termination_grace_period_seconds - SHUTDOWN_MARGIN_SECONDS, 0),
-        ),
-    ]
-    if cfg.max_lifetime_seconds is not None:
-        env.append(_env("WORKER_MAX_LIFETIME_SECONDS", cfg.max_lifetime_seconds))
-    if cfg.temporal_tls_secret:
-        env += [
-            _env("TEMPORAL_TLS_CERT", os.path.join(TEMPORAL_TLS_MOUNT, "tls.crt")),
-            _env("TEMPORAL_TLS_KEY", os.path.join(TEMPORAL_TLS_MOUNT, "tls.key")),
-        ]
-        if cfg.temporal_tls_ca_key:
-            env.append(
-                _env(
-                    "TEMPORAL_TLS_CA",
-                    os.path.join(TEMPORAL_TLS_MOUNT, cfg.temporal_tls_ca_key),
-                )
-            )
-    if spec.result_destination == VOLUME_DEST:
-        env.append(
-            _env("OUTPUT_DIR", os.path.join(POSIX_VOLUME_MOUNT, cfg.persistence_subdir))
-        )
-    return env
-
-
-def _science_command(spec: PoolSpec, cfg: TransformerPodConfig) -> str:
-    command = " "
-    if cfg.x509_secret:
-        # Wait for the sidecar to publish the proxy exporter, then keep it running
-        command += (
-            "until [ -f /servicex/output/scripts/proxy-exporter.sh ];"
-            "do sleep 5;done &&"
-            " /servicex/output/scripts/proxy-exporter.sh & sleep 5 && "
-        )
-    watch_path = os.path.join(cfg.output_dir, spec.request_id)
-    socket_path = os.path.join(cfg.output_dir, SIDECAR_SOCKET)
-    command += (
-        f"cp /generated/transformer_capabilities.json {cfg.output_dir} && "
-        "PYTHONPATH=/generated:$PYTHONPATH "
-        f"bash {cfg.output_dir}/scripts/watch.sh "
-        f"{spec.transformer_language} {spec.transformer_command} {watch_path} "
-        f"{socket_path}"
-    )
-    return command
 
 
 def _vector_container(
@@ -351,7 +280,14 @@ def build_pilot_job(
     `cache_prefix` is the pilot's CACHE_PREFIX; None for none.
     """
     volumes, mounts = _volumes(spec, cfg)
-    shared_env = _shared_env(spec, cfg, cache_prefix)
+    container_env = _shared_env(spec, cfg, cache_prefix)
+    sidecar_env = pilot_env(
+        spec,
+        cfg,
+        tls=bool(cfg.temporal_tls_secret),
+        tls_ca_key=cfg.temporal_tls_ca_key,
+        output_subdir=cfg.persistence_subdir,
+    )
     # The sidecar's alone: the science container runs the user's code, which must not
     # get hold of the Temporal client key.
     sidecar_mounts = list(mounts)
@@ -377,7 +313,7 @@ def build_pilot_job(
         image=cfg.sidecar_image,
         image_pull_policy=cfg.sidecar_pull_policy,
         command=list(cfg.sidecar_command),
-        env=shared_env + _pilot_env(spec, cfg),
+        env=container_env + _envs(sidecar_env),
         volume_mounts=sidecar_mounts,
         resources=resources,
     )
@@ -386,8 +322,8 @@ def build_pilot_job(
         image=spec.image,
         image_pull_policy=cfg.science_pull_policy,
         command=["bash", "--login", "-c"],
-        args=[_science_command(spec, cfg)],
-        env=shared_env,
+        args=[science_command(spec, cfg.output_dir, bool(cfg.x509_secret))],
+        env=container_env,
         volume_mounts=mounts,
         resources=resources,
     )

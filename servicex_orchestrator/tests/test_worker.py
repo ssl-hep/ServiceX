@@ -14,6 +14,9 @@ from fakes import FakeDatabase
 
 from servicex_orchestrator import db, worker
 from servicex_orchestrator.activities import StubPoolBackend, build_stubs
+from servicex_orchestrator.backends.condor_client import CondorError
+from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
+from servicex_orchestrator.backends.htcondor import HTCondorBackend
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import REQUEST_COMPLETE, TransformRequestInput
 from servicex_orchestrator.worker import build_worker, build_workers, connect, running
@@ -396,6 +399,40 @@ def test_main_exits_1_on_a_database_check_failure(monkeypatch, caplog, error):
         worker.main()
     assert exit_.value.code == 1
     assert "Orchestrator database check failed" in caplog.text
+
+
+def test_main_exits_1_when_the_schedd_refuses_us(monkeypatch, caplog):
+    async def run(settings):
+        raise CondorError("denied")
+
+    _patch_main(monkeypatch, None, run)
+    with pytest.raises(SystemExit) as exit_:
+        worker.main()
+    assert exit_.value.code == 1
+    assert "Orchestrator HTCondor check failed: denied" in caplog.text
+
+
+async def test_the_schedd_is_checked_before_polling(monkeypatch):
+    """A bad token ends the worker at start-up, not at its first launch."""
+    backend = HTCondorBackend(
+        HTCondorPilotConfig("cm", "schedd", "/token", "sidecar:1", "t:443", "servicex")
+    )
+
+    async def refuse():
+        raise CondorError("denied")
+
+    async def connect(settings):
+        return None
+
+    def build_workers(*args, **kwargs):
+        raise AssertionError("built the workers first")
+
+    monkeypatch.setattr(backend, "check_access", refuse)
+    monkeypatch.setattr(worker, "connect", connect)
+    monkeypatch.setattr(worker, "build_backend", lambda settings: backend)
+    monkeypatch.setattr(worker, "build_workers", build_workers)
+    with pytest.raises(CondorError):
+        await worker._run(Settings.from_env({}), None)
 
 
 def test_main_lets_other_errors_through_after_flushing(monkeypatch):

@@ -3,8 +3,8 @@
 PoolManagerWorkflow only ever asks three things of a backend: how many of a
 request's pilots are still alive, to start some more, and to remove them all. The
 request workflow also asks it to clean up what the request left behind. Kubernetes
-Jobs implement it now (`kubernetes_job.py`); HTCondor will later, with no workflow
-changes (plan §4.4).
+Jobs (`kubernetes_job.py`) and HTCondor jobs (`htcondor.py`) implement it, with the same
+workflows (plan §4.4, §4.5).
 
 Every method must be idempotent: the activities that call them are retried.
 """
@@ -25,8 +25,8 @@ class WorkerBackend(Protocol):
         ...
 
     async def launch_pilots(self, spec: PoolSpec, count: int, generation: int) -> None:
-        """Start `count` pilots, named by `generation`. Re-launching a name that
-        already exists counts as success."""
+        """Start `count` pilots, marked with `generation`. A pilot of that generation
+        that an earlier attempt already started counts as success."""
         ...
 
     async def delete_pool(self, request_id: str) -> None:

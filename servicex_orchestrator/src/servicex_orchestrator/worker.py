@@ -20,6 +20,8 @@ from servicex_orchestrator.activities import (
     build_stubs,
 )
 from servicex_orchestrator.backends.base import WorkerBackend
+from servicex_orchestrator.backends.condor_client import CondorError
+from servicex_orchestrator.backends.htcondor import HTCondorBackend
 from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.log_config import configure_logging
 from servicex_orchestrator.workflows import WORKFLOWS
@@ -194,6 +196,9 @@ async def _run(settings: Settings, engine: AsyncEngine) -> None:
     client = connecting.result()
 
     backend = build_backend(settings)
+    if isinstance(backend, HTCondorBackend):
+        await backend.check_access()
+        logger.info("Launching pilots on HTCondor schedd %s", backend.cfg.schedd)
     workers = build_workers(client, settings, engine, backend=backend)
     logger.info(
         "Polling task queues %s in namespace %r at %s",
@@ -239,6 +244,9 @@ def main() -> None:
         asyncio.run(run(settings))
     except (db.DatabaseUnavailable, db.SchemaMismatch) as err:
         logger.critical("Orchestrator database check failed: %s", err)
+        raise SystemExit(1) from None
+    except CondorError as err:
+        logger.critical("Orchestrator HTCondor check failed: %s", err)
         raise SystemExit(1) from None
     finally:
         if vector:

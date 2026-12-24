@@ -88,17 +88,27 @@ while [[ $nc_PID ]] ; do
     # The header is written before the run, so tee has to append (-a) to keep
     # it - which means it also appends to abc.log, so abc.log is truncated here
     # explicitly instead.
-    chunk="$path/science.$(date +%s%N).log"
-    chunk_header="servicex-chunk $(basename "$chunk")"
-    printf '%s\n' "$chunk_header" > "$chunk"
+    #
+    # SCIENCE_LOG_CHUNKS=0 writes no chunks, for a pilot with no Vector to read and
+    # delete them (HTCondor's).
+    logs=("$path/abc.log")
+    chunk=
+    if [ "${SCIENCE_LOG_CHUNKS:-1}" != 0 ]; then
+        chunk="$path/science.$(date +%s%N).log"
+        chunk_header="servicex-chunk $(basename "$chunk")"
+        printf '%s\n' "$chunk_header" > "$chunk"
+        logs+=("$chunk")
+    fi
     : > "$path/abc.log"
     $lang "$cmd" "$download_path" "$output_file" "$output_format" 2>&1 \
-        | tee -a "$path/abc.log" "$chunk"
+        | tee -a "${logs[@]}"
     status=${PIPESTATUS[0]}
     # A chunk holding only its header came from a silent run. Delete it here
     # so the shared volume doesn't fill with header-only files. Vector may have
     # already found it; it then just sees the file vanish.
-    [ "$(wc -l < "$chunk")" -gt 1 ] || rm -f "$chunk"
+    if [ -n "$chunk" ] && [ "$(wc -l < "$chunk")" -le 1 ]; then
+        rm -f "$chunk"
+    fi
 
     # sending status back
     if [ "$status" == 0 ]; then

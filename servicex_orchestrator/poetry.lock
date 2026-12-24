@@ -746,6 +746,31 @@ docs = ["Sphinx", "furo"]
 test = ["objgraph", "psutil", "setuptools"]
 
 [[package]]
+name = "htcondor"
+version = "26.0.3"
+description = "HTCondor Python bindings"
+optional = false
+python-versions = "*"
+groups = ["main"]
+markers = "sys_platform == \"linux\""
+files = [
+    {file = "htcondor-26.0.3-cp310-cp310-manylinux_2_28_aarch64.whl", hash = "sha256:67777bcf39d7c1ddaf6fc5b4ff14dea6f2230302668ed82efc28aea3a2336f43"},
+    {file = "htcondor-26.0.3-cp310-cp310-manylinux_2_28_x86_64.whl", hash = "sha256:4f284ca390fb846b78ec21b0195fe2094bc95ea35d80fa20aa5986a55c362513"},
+    {file = "htcondor-26.0.3-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:39ddc2db93d7a01356a330b06c98894d6f19d130c361c886e2a84a60fa8b162b"},
+    {file = "htcondor-26.0.3-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:c474eb47917a666c8c8b9b59a04d656a79df0986c920fd7dc16ff4bbc745765a"},
+    {file = "htcondor-26.0.3-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:a2a763d8cbb13b350a990aaaee0687372e049051120db38caf3a365ff8e6fee1"},
+    {file = "htcondor-26.0.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:2c8a92b0a7106b8e2c8b869e189147923f153114a64e2aaae36c1a824fe9d7a3"},
+    {file = "htcondor-26.0.3-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:8986233944f476d83126d3ec7d1d7493b4ec89ceedac6b909d0c12ade43eb2af"},
+    {file = "htcondor-26.0.3-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:fd0cf07f5c5b3d21f9c25dcbca09a2335a9aae0ec1b6fdabc791db1f8628b067"},
+    {file = "htcondor-26.0.3-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:9d64a7cd8f21b2d6ecd490dffc09b169629286a1e5bc29f04fac924fab41f9a4"},
+    {file = "htcondor-26.0.3-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:ef57b1942589bf585066caccee9f009ec34097eeb18aa251e552acdad11f452d"},
+    {file = "htcondor-26.0.3-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:30ff8e31195f8c5a5bad9fcca62a1080ec81d4128d7c7c549971904cb671ffad"},
+    {file = "htcondor-26.0.3-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:0b517d86c784cbd5f76ea24f0adfe72e2ea0110ee56bcd93ca7aa9b540915d18"},
+    {file = "htcondor-26.0.3-cp39-cp39-manylinux_2_28_aarch64.whl", hash = "sha256:aa0d51a33441f197c52f42ae66b6a079ba25222c3319265bbc8a7f79c8c2c031"},
+    {file = "htcondor-26.0.3-cp39-cp39-manylinux_2_28_x86_64.whl", hash = "sha256:3b77accb6f72d96eba684cdb98a88788cfb5778fefaed487150955c2e883fdf2"},
+]
+
+[[package]]
 name = "idna"
 version = "3.20"
 description = "Internationalized Domain Names in Applications (IDNA)"
@@ -1388,4 +1413,4 @@ test = ["pytest", "websockets"]
 [metadata]
 lock-version = "2.1"
 python-versions = "~3.11"
-content-hash = "41242b1fb36ba60731e0cc36c0b4e8b91e251c5de9b287e7f1d03470949e2bcd"
+content-hash = "75403832e89ff253164988bc805c014729c4ded3775e3e0915675c005a394409"

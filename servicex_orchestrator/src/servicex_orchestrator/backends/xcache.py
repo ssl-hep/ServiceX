@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -34,6 +34,19 @@ class VPSConfig:
     site: str
     liveness_url: str = DEFAULT_LIVENESS_URL
     check_interval_seconds: int = DEFAULT_CHECK_INTERVAL_SECONDS
+
+    @classmethod
+    def from_dict(cls, data: Optional[Mapping[str, Any]]) -> Optional["VPSConfig"]:
+        """None without a site: the chart renders the other settings regardless."""
+        if not data or not data.get("site"):
+            return None
+        return cls(
+            site=data["site"],
+            liveness_url=data.get("liveness_url") or DEFAULT_LIVENESS_URL,
+            check_interval_seconds=int(
+                data.get("check_interval_seconds") or DEFAULT_CHECK_INTERVAL_SECONDS
+            ),
+        )
 
 
 def fetch_liveness(url: str) -> Any:

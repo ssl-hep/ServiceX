@@ -450,6 +450,127 @@ Pilots connected this way aren't in the worker list of Temporal's UI. If the Ing
 more than about 20 seconds, a pilot that finishes a file can lose its result, and Temporal has the
 file transformed again.
 
+## Running transformers on HTCondor
+
+With `orchestrator.workerBackend: htcondor` the orchestrator submits each transformer pilot as a
+job to an HTCondor pool, in place of a Kubernetes Job. A job runs the sidecar and the science
+container under Apptainer. It brings its own files, so the worker nodes need nothing from the
+cluster but network access to Temporal and the object store.
+
+**Only the `combined_root` science image works for now,** which the uproot, uproot-raw, python and
+rdataframe code generators use. It expects to run as root, which `--fakeroot` stands in for. Requests
+that use the xAOD, TopCP or CMS AOD images fail.
+
+You need:
+
+- **A schedd that takes remote submissions,** on version 23 or later, and worker nodes with
+  Apptainer, unprivileged user namespaces and outbound network access.
+- **An IDTOKEN with READ and WRITE on that schedd.** The pilots run as the token's user. On a
+  machine of the pool:
+
+  ```bash
+  condor_token_fetch -name <schedd> -authz READ -authz WRITE -lifetime 2592000 -token servicex
+  ```
+
+  It writes the token to `~/.condor/tokens.d/servicex`. Put it in a Secret:
+
+  ```bash
+  kubectl create secret generic htcondor-token --from-file=token=servicex
+  ```
+
+  Renew it before it expires; the orchestrator reads the Secret again for every call.
+- **Temporal reachable from the worker nodes,** as in
+  [the section above](#exposing-temporal-to-pilots-outside-the-cluster). The pilots' certificate
+  isn't tied to a request: whoever can read it, which includes the owner of the jobs and the pool's
+  administrators, can answer any ServiceX task. Use it only with a pool you trust.
+- **Somewhere to write:** the object store at an address the worker nodes can reach
+  (`objectStore.publicURL`, or `minio.apiIngress`), a directory that they share, or both.
+
+```yaml
+orchestrator:
+  workerBackend: htcondor
+  pilot:
+    temporal:
+      address: <temporal hostname>:443
+      tlsSecret: <helm release name>-temporal-pilot-tls
+      ingress:
+        enabled: true
+        tls:
+          certManager:
+            enabled: true
+  htcondor:
+    collector: condor.example.org
+    schedd: schedd.example.org
+    tokenSecret: htcondor-token
+objectStore:
+  publicURL: minio.example.org
+```
+
+The orchestrator checks the token when it starts, and exits with the reason if the schedd refuses it
+or can't be reached. The rest of `orchestrator.htcondor` is in [the reference](reference.md).
+
+### Images
+
+By default each pilot pulls both images with `docker://`, which can take several minutes. To avoid
+that, convert them once, to a directory the worker nodes can read, and point the template at it:
+
+```yaml
+  htcondor:
+    imageTemplate: /shared/servicex-images/{slug}.sif
+```
+
+`{slug}` is the image's name with `/`, `:` and `@` replaced by `_`:
+
+```bash
+apptainer pull sslhep_servicex_sidecar_transformer_develop.sif docker://sslhep/servicex_sidecar_transformer:develop
+```
+
+Every new tag of the sidecar or the science image needs its file before you deploy it, or the pilots go
+on hold with `no image at ...` in their log. A tag that moves, like `develop`, has to be converted
+again. `{image}` is the name as it is, for a site with the images on CVMFS.
+
+### Results in a directory
+
+Requests with `result-destination: volume` can write to a directory that the worker nodes share and
+the token's user can write to, such as a home directory:
+
+```yaml
+  htcondor:
+    resultsDir: /home/<user>/servicex-results
+```
+
+Each request gets the subdirectory `<request id>`, which ServiceX never deletes. Without `resultsDir`
+the app refuses that destination. With it you can do without an object store
+(`objectStore.enabled: false`), and then the app refuses `object-store`.
+
+### Grid proxy
+
+Each job carries a copy of the `x509-proxy` Secret's proxy, which isn't renewed while it waits or
+runs. A pilot takes no more files in the last hour of its proxy, finishes the one it holds, and the
+orchestrator launches another with a fresh one. A job that has waited in the queue that long is
+removed. `orchestrator.pilot.maxLifetimeSeconds` still applies, if it is shorter.
+
+### Looking at the pilots
+
+The transformation page shows 0 workers, and the science container's log isn't in the request's log
+grid. A failed file's log still is. To see a request's pilots, on a machine of the pool:
+
+```bash
+condor_q -name <schedd> -constraint 'ServiceXRequestId == "<request id>"' -af:jh JobStatus RemoteHost HoldReason
+```
+
+A pilot's log is its job's output. While it runs, `condor_tail -name <schedd> <job>` shows the end of it.
+Afterwards it is in the job's spool directory on the schedd's machine, until the job leaves the queue:
+
+```bash
+cat "$(condor_q <job> -af Iwd)/pilot.out"
+```
+
+A pilot that fails goes on hold and is removed after `orchestrator.htcondor.holdSeconds` (5 minutes).
+A finished one stays for `finishedSeconds` (10 minutes). Raise them while you look into a problem,
+but not for good: the spool directory also holds the object store's credentials. They are never in the
+job's environment, which every user of the schedd can see.
+
 ## Using SealedSecrets to Keep All Config In GitHub
 We use Bitnami's Sealed Secrets Controller to allow us to check all of the
 config into GitHub.

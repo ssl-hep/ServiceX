@@ -89,6 +89,12 @@ data:
 
     TRANSFORMER_VALIDATE_DOCKER_IMAGE = {{- ternary "True" "False" .Values.app.validateTransformerImage }}
     TRANSFORMER_PERSISTENCE_PROVIDED_CLAIM = "{{ .Values.transformer.persistence.existingClaim }}"
+    {{- if eq .Values.orchestrator.workerBackend "htcondor" }}
+    # HTCondor pilots can't mount a volume: result-destination: volume is refused, unless
+    # they have a directory of the pool to write to
+    WORKER_BACKEND = 'htcondor'
+    HTCONDOR_RESULTS_DIR = '{{ .Values.orchestrator.htcondor.resultsDir }}'
+    {{- end }}
     # The kubernetes-cleanup sweep deletes leftover generated code under here
     GENERATED_CODE_ROOT = "{{ .Values.generatedCode.mountPath }}"
 

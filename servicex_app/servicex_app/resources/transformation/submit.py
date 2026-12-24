@@ -60,6 +60,24 @@ def _validate_custom_docker_image(image_name: str) -> bool:
     )
 
 
+def _unsupported_destination(destination: str, config: dict) -> Optional[str]:
+    """Why this deployment's transformer pilots can't write to the destination, or None.
+
+    HTCondor pilots run outside the cluster, so they can't mount the volume. They write
+    to a directory of the pool instead, if the site has set one."""
+    if config.get("WORKER_BACKEND") != "htcondor":
+        return None
+    if destination == TransformRequest.VOLUME_DEST:
+        if not config.get("HTCONDOR_RESULTS_DIR"):
+            return (
+                "This ServiceX runs its transformers on HTCondor, which can't write to "
+                "a volume. Use result-destination: object-store"
+            )
+    elif not config.get("OBJECT_STORE_ENABLED"):
+        return "This ServiceX has no object store. Use result-destination: volume"
+    return None
+
+
 class SubmitTransformationRequest(ServiceXResource):
     @classmethod
     def make_api(
@@ -169,6 +187,11 @@ class SubmitTransformationRequest(ServiceXResource):
                 return {"message": msg}, 400
 
             config = current_app.config
+
+            msg = _unsupported_destination(args["result-destination"], config)
+            if msg:
+                current_app.logger.error(msg, extra={"request_id": request_id})
+                return {"message": msg}, 400
 
             did = args.get("did")
             file_list = args.get("file-list")

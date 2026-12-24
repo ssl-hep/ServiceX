@@ -92,8 +92,10 @@ the exit status is not 0 (indicating a successful execution), the script sends "
 the socket.
 
 ## Logging
-The script writes the log output of the transformation script execution to the file specified by
-the `$3` argument (usually `$path/abc.log`).
+The script writes the log output of the transformation script execution to `abc.log` in the
+directory given by the `$3` argument, and to its stdout. It also writes each file's output to a
+`science.*.log` chunk there, which the pod's Vector reads and deletes. `SCIENCE_LOG_CHUNKS=0` turns
+the chunks off, for a pilot without a Vector, as on HTCondor.
 
 
 ### Sidecar Container

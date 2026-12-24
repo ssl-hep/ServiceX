@@ -17,6 +17,9 @@ from temporalio.exceptions import (
 # timeout, unlimited retries with capped backoff, so a Postgres or API-server blip
 # stalls the request instead of failing it.
 ORCHESTRATOR_TIMEOUT = timedelta(seconds=30)
+# launch_pilots alone gets longer: HTCondor's sends the pilots' files to the schedd,
+# perhaps over a WAN. Keep it above htcondor.py's LAUNCH_DEADLINE_SECONDS.
+LAUNCH_TIMEOUT = timedelta(minutes=5)
 ORCHESTRATOR_RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=1),
     backoff_coefficient=2.0,
@@ -26,14 +29,17 @@ ORCHESTRATOR_RETRY = RetryPolicy(
 
 
 async def orchestrator_activity(
-    name: str, *args: Any, result_type: Optional[type] = None
+    name: str,
+    *args: Any,
+    result_type: Optional[type] = None,
+    timeout: timedelta = ORCHESTRATOR_TIMEOUT,
 ) -> Any:
     """Run one of the orchestrator's own activities by name."""
     return await workflow.execute_activity(
         name,
         args=list(args),
         result_type=result_type,
-        start_to_close_timeout=ORCHESTRATOR_TIMEOUT,
+        start_to_close_timeout=timeout,
         retry_policy=ORCHESTRATOR_RETRY,
     )
 

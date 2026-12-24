@@ -3,6 +3,9 @@ Transformer pilot pod settings for the orchestrator's KubernetesJobBackend
 (servicex_orchestrator/backends/pod_config.py). Rendered from the same values as the
 app's TRANSFORMER_* settings in app/configmap.yaml; keep the two in step. The
 object-store credentials are not here: the orchestrator gets them as env.
+
+With workerBackend: htcondor, the settings of HTCondorBackend's jobs instead
+(servicex_orchestrator/backends/condor_config.py).
 */ -}}
 {{- $t := .Values.transformer }}
 {{- $cfg := dict
@@ -48,6 +51,51 @@ object-store credentials are not here: the orchestrator gets them as env.
     "max_lifetime_seconds" .Values.orchestrator.pilot.maxLifetimeSeconds
     "active_deadline_seconds" .Values.orchestrator.pilot.activeDeadlineSeconds)
 }}
+{{- if eq .Values.orchestrator.workerBackend "htcondor" }}
+{{- $c := .Values.orchestrator.htcondor }}
+{{- $condorTemporal := dict
+  "address" .Values.orchestrator.pilot.temporal.address
+  "namespace" .Values.orchestrator.temporal.namespace
+  "tls_dir" "/etc/temporal-tls"
+  "tls_ca_key" .Values.orchestrator.pilot.temporal.tlsCaKey }}
+{{- $cfg = dict
+  "instance_name" $cfg.instance_name
+  "log_level" $cfg.log_level
+  "temporal" $condorTemporal
+  "sidecar" (pick $cfg.sidecar "image" "command")
+  "output_dir" $cfg.output_dir
+  "x509_proxy_file" (ternary nil "/etc/grid-security-ro/x509up" .Values.noCerts)
+  "generated_code" (pick $cfg.generated_code "root")
+  "cache_prefix" $c.cachePrefix
+  "cache_vps" (merge (dict "site" $c.cacheVPSSite) $cfg.cache_vps)
+  "pilot" $cfg.pilot
+  "htcondor" (dict
+    "collector" $c.collector
+    "schedd" $c.schedd
+    "token_file" "/etc/servicex-htcondor/token"
+    "image_template" $c.imageTemplate
+    "apptainer_options" $c.apptainerOptions
+    "binds" $c.binds
+    "science_home" $c.scienceHome
+    "science_workdir" $c.scienceWorkdir
+    "results_dir" $c.resultsDir
+    "cpus" $c.cpus
+    "memory" $c.memory
+    "disk" $c.disk
+    "arch" $c.arch
+    "requirements" $c.requirements
+    "submit" $c.submit
+    "hold_seconds" $c.holdSeconds
+    "finished_seconds" $c.finishedSeconds
+    "termination_grace_period_seconds" $c.terminationGracePeriodSeconds)
+}}
+{{- if .Values.objectStore.enabled }}
+{{- /* From outside the cluster, as the clients do */ -}}
+{{- $_ := set $cfg "object_store" (dict
+  "url" (include "servicex.objectStore.publicURL" .)
+  "encrypt" .Values.objectStore.publicClientUseTLS) }}
+{{- end }}
+{{- else }}
 {{- if and .Values.logging.vector.enabled .Values.logging.vector.transformer.enabled }}
 {{- $v := .Values.logging.vector }}
 {{- $_ := set $cfg "vector" (dict
@@ -70,6 +118,7 @@ object-store credentials are not here: the orchestrator gets them as env.
 {{- end }}
 {{- end }}
 {{- $_ := set $cfg "object_store" $os }}
+{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

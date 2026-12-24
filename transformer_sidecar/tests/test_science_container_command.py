@@ -184,13 +184,10 @@ def _start_watch_sh(shared: Path, exit_code: int, env=None):
     )
 
 
-@needs_watch_sh_tools
-@pytest.mark.parametrize(
-    "exit_code, status", [(0, "success."), (1, "failure.")], ids=["ok", "fails"]
-)
-def test_watch_sh_round_trip(shared_dir, exit_code, status):
+def _round_trip(shared_dir: Path, exit_code: int, status: str, env=None) -> None:
+    """One file through watch.sh, which should answer with `status`."""
     # watch.sh starts first and waits for the sidecar's socket to appear
-    watch = _start_watch_sh(shared_dir, exit_code)
+    watch = _start_watch_sh(shared_dir, exit_code, env)
     sidecar = {}
     accept = threading.Thread(
         target=lambda: sidecar.update(
@@ -225,6 +222,25 @@ def test_watch_sh_round_trip(shared_dir, exit_code, status):
         in (shared_dir / "req" / "abc.log").read_text()
     )
     assert not (shared_dir / "sidecar.sock").exists()
+
+
+@needs_watch_sh_tools
+@pytest.mark.parametrize(
+    "exit_code, status", [(0, "success."), (1, "failure.")], ids=["ok", "fails"]
+)
+def test_watch_sh_round_trip(shared_dir, exit_code, status):
+    _round_trip(shared_dir, exit_code, status)
+    # The chunk for Vector: a header, then the output
+    [chunk] = (shared_dir / "req").glob("science.*.log")
+    header, output = chunk.read_text().splitlines()
+    assert header == f"servicex-chunk {chunk.name}"
+    assert output.startswith("transforming root://in.root")
+
+
+@needs_watch_sh_tools
+def test_watch_sh_without_chunks(shared_dir):
+    _round_trip(shared_dir, 0, "success.", env=dict(os.environ, SCIENCE_LOG_CHUNKS="0"))
+    assert [p.name for p in (shared_dir / "req").iterdir()] == ["abc.log"]
 
 
 def test_watch_sh_refuses_an_nc_without_unix_sockets(shared_dir):

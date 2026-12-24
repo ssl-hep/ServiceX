@@ -60,8 +60,9 @@ The worker-pool activities (`count_live_pilots`, `launch_pilots`, `delete_pool`,
 it would launch and, in their place, starts one stub pilot per request inside the
 orchestrator process: a Temporal worker on `transform-<request_id>` serving the stub
 `transform_file`. `delete_pool` and `cleanup_request` stop it. Its bookkeeping is in
-process memory, so it is meant for one orchestrator replica. `kubernetes` is real; see
-[Transformer pilots](#transformer-pilots).
+process memory, so it is meant for one orchestrator replica. `kubernetes` and `htcondor` are
+real; see [Transformer pilots](#transformer-pilots) and
+[HTCondor pilots](#htcondor-pilots).
 
 `DatasetLookupWorkflow` schedules `lookup_dataset` on `did-finder-<scheme>`
 (`did-finder-rucio`, `did-finder-cernopendata`, `did-finder-atlasopenmagic`,
@@ -86,8 +87,8 @@ either, a lookup times out after 15 minutes waiting to be picked up.
 | `STUB_DID_FINDER_SCHEMES` | empty | Comma-separated DID schemes (e.g. `rucio,cernopendata`) whose `did-finder-<scheme>` queue this worker serves with the stub lookup. Leave a scheme out once its real DID finder runs. The chart sets it from `orchestrator.stubDidFinderSchemes` |
 | `DATABASE_URL` | required | The ServiceX Postgres, as the orchestrator's own role (`postgresql://` or `postgresql+asyncpg://`). The worker exits if it is unset. The chart builds it from `orchestrator.database` |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | `5`, `5` | Connection pool per replica |
-| `WORKER_BACKEND` | `stub` | What runs transformer pilots: `stub` or `kubernetes`. The chart sets it from `orchestrator.workerBackend` |
-| `TRANSFORMER_CONFIG_FILE` | unset | The pilot pod settings (JSON). Required with `WORKER_BACKEND=kubernetes`; the chart mounts its `<release>-orchestrator-transformer` ConfigMap there |
+| `WORKER_BACKEND` | `stub` | What runs transformer pilots: `stub`, `kubernetes` or `htcondor`. The chart sets it from `orchestrator.workerBackend` |
+| `TRANSFORMER_CONFIG_FILE` | unset | The pilots' settings (JSON). Required with `WORKER_BACKEND=kubernetes` or `htcondor`; the chart mounts its `<release>-orchestrator-transformer` ConfigMap there |
 | `MAX_TOTAL_WORKERS` | `0` | Most pilots across all requests (see [Cluster-wide worker cap](#cluster-wide-worker-cap)). `0` for none. The chart sets it from `transformer.maxTotalWorkers` |
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | unset | Object-store credentials, passed on to the pilots |
 
@@ -172,6 +173,39 @@ container runs the user's code. The chart has such a proxy, an ingress-nginx Ing
 allows only the calls a pilot makes (`orchestrator.pilot.temporal.ingress`,
 `helm/servicex/templates/temporal/pilot-ingress.yaml`); see the
 [production guide](../docs/deployment/production.md#exposing-temporal-to-pilots-outside-the-cluster).
+
+`backends/pilot_contract.py` builds this for both backends.
+
+### HTCondor pilots
+
+With `WORKER_BACKEND=htcondor`, `HTCondorBackend` (`backends/htcondor.py`) submits each pilot
+as a vanilla-universe job to a remote schedd. Its executable, `backends/condor_pilot.sh`, stands in
+for the pod: it runs the sidecar and the science container under Apptainer. The settings are in
+`backends/condor_config.py`, from `orchestrator.htcondor` in the chart. The
+[production guide](../docs/deployment/production.md#running-transformers-on-htcondor) says how to
+set it up.
+
+- **Schedd calls** go through `backends/condor_client.py`, which starts a process for each and kills
+  it at its deadline. The `htcondor2` bindings hold the GIL while they wait, so a slow schedd would
+  freeze the whole orchestrator from a thread. They have no macOS wheels, and nothing else
+  imports them, so the unit tests run without them.
+- **`launch_pilots`** marks its jobs with `ServiceXRequestId` and `ServiceXGeneration`. A retry looks
+  for them in the queue and submits only what is missing. Submitting and spooling the files are two
+  steps, so it first removes jobs that never got theirs: those without `StageInFinish`, which shows
+  up about a second after a spool. The activity may take 5 minutes; the others have 30 s.
+- **`count_live_pilots`** counts jobs that are idle, running, suspended, transferring output or on
+  hold. A failed pilot goes on hold for `hold_seconds`, so that a bad node or image doesn't get new
+  pilots on every reconcile.
+- **`delete_pool`** removes the request's jobs. The pilot gets SIGTERM and gives its file back, like
+  one on Kubernetes; the wrapper then stops the science container, which the pilot otherwise waits
+  for.
+- **Credentials** (the MinIO keys, the Temporal client key, the grid proxy) are input files, never
+  the job's environment, which `condor_q -l` shows to everyone. The science container gets only the
+  proxy.
+- **The proxy's lifetime** is worked out by the wrapper when the job starts, since the spooled proxy
+  ages in the queue: `WORKER_MAX_LIFETIME_SECONDS` is what it has left less an hour.
+
+`scripts/condor-e2e-test.sh` runs the backend against a throwaway HTCondor pool in Docker.
 
 ### Cluster-wide worker cap
 
@@ -332,6 +366,7 @@ poetry run pytest
 poetry run flake8
 scripts/schema-contract-test.sh   # needs docker and servicex_app's poetry env
 scripts/lookup-e2e-test.sh        # also needs the DID finder lib's poetry env
+scripts/condor-e2e-test.sh        # needs docker, and about 6 GB of disk
 ```
 
 To run against a local dev server:

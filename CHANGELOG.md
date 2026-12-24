@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Transformer pilots can reach Temporal over mTLS, at their own address
   (`orchestrator.pilot.temporal`), and can retire at a maximum age without losing the file they
-  hold (`orchestrator.pilot.maxLifetimeSeconds`, off by default). Both prepare for HTCondor pilots.
+  hold (`orchestrator.pilot.maxLifetimeSeconds`, off by default). HTCondor pilots use both.
+- Transformer pilots can run on an HTCondor pool (`orchestrator.workerBackend: htcondor` and the new
+  `orchestrator.htcondor` values), for requests that use the `combined_root` science image. They need
+  a sidecar image of this version. See the production guide.
 - The chart can expose the Temporal frontend to pilots outside the cluster
   (`orchestrator.pilot.temporal.ingress`, off by default): an ingress-nginx Ingress that requires
   a client certificate and allows only the calls a pilot makes, with certificates from your own

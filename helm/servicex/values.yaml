@@ -572,6 +572,8 @@ orchestrator:
   # needs Kubernetes 1.29+ when logging.vector.transformer is enabled (Vector runs
   # as a native sidecar), and a sidecar image with transformer_sidecar/pilot.py.
   # `stub` serves each request's transforms from a stub pilot inside the orchestrator.
+  # `htcondor` submits one job per pilot to an HTCondor pool; see the htcondor block
+  # below and docs/deployment/production.md.
   workerBackend: stub
   pilot:
     # A pilot exits after this long with no file to transform
@@ -622,6 +624,57 @@ orchestrator:
     # The sidecar container's command, as a list. null runs
     # /servicex/transformer_sidecar/pilot.py.
     sidecarCommand: null
+  # The pool, for workerBackend: htcondor. The pilots run outside the cluster, so they
+  # also need pilot.temporal.address and pilot.temporal.tlsSecret, and an object store
+  # they can reach (objectStore.publicURL, or minio.apiIngress) or a resultsDir.
+  htcondor:
+    # The pool's collector (its central manager), and the schedd to submit to
+    collector: null
+    schedd: null
+    # Secret with an IDTOKEN that may READ and WRITE on the schedd, under the key
+    # `token`. The pilots run as the token's user.
+    tokenSecret: null
+    # What Apptainer runs for an image. {image} is the image's name; {slug} is the name
+    # with every / : and @ made _, for files: /shared/images/{slug}.sif. Pulling from
+    # docker:// can take minutes for each pilot. It applies to the sidecar too.
+    imageTemplate: "docker://{image}"
+    # Options of the science container, and more directories to bind into it
+    # (source[:destination[:options]])
+    apptainerOptions: [--fakeroot, --no-home]
+    binds: []
+    # The home and working directory that the science image expects
+    scienceHome: /root
+    scienceWorkdir: /servicex
+    # A directory that the worker nodes share and the pilots' user can write to. Requests
+    # with result-destination: volume write to <resultsDir>/<request id>. Unset, the app
+    # refuses that destination.
+    resultsDir: null
+    # What each pilot asks for, both containers together. The disk holds the images too,
+    # when they are pulled.
+    cpus: 1
+    memory: 4GB
+    disk: 20GB
+    # The images' CPU type (the machines' Arch attribute)
+    arch: X86_64
+    # Another ClassAd expression that a machine must match, for example
+    # 'TARGET.HasCVMFS'. The attributes vary by site.
+    requirements: null
+    # Other submit commands, for example {accounting_group: group_servicex}
+    submit: {}
+    # This pool's xCache, in place of transformer.cachePrefix and cacheVPSSite. The VPS
+    # URL and check interval are the transformer's.
+    cachePrefix: null
+    cacheVPSSite: null
+    # A pilot that fails stays on hold this long and still counts as running, which
+    # limits how fast a bad node or image uses up new ones. Its log can be read until
+    # then.
+    holdSeconds: 300
+    # A finished pilot stays in the queue this long. Until then the schedd keeps its
+    # files, which include the object store's credentials.
+    finishedSeconds: 600
+    # On condor_rm or eviction, the time a pilot gets to finish its file, or give it
+    # back. The pool may allow less.
+    terminationGracePeriodSeconds: 300
   # The orchestrator reads and writes the ServiceX Postgres directly, so it needs
   # postgres.enabled=true. It connects as its own restricted role, which the app
   # creates (and re-grants) at every boot after migrating; see

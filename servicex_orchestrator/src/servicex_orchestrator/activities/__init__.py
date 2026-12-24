@@ -10,6 +10,7 @@ from servicex_orchestrator.activities.request_status import RequestActivities
 from servicex_orchestrator.activities.stubs import StubActivities, StubPoolBackend
 from servicex_orchestrator.backends.base import WorkerBackend
 from servicex_orchestrator.config import (
+    HTCONDOR_BACKEND,
     KUBERNETES_BACKEND,
     STUB_BACKEND,
     WORKER_BACKENDS,
@@ -45,6 +46,18 @@ def build_backend(settings: Settings) -> WorkerBackend:
         cfg = TransformerPodConfig.from_file(settings.transformer_config_file)
         load_kube_config()
         return KubernetesJobBackend(cfg)
+    if settings.worker_backend == HTCONDOR_BACKEND:
+        if not settings.transformer_config_file:
+            raise ValueError(
+                "WORKER_BACKEND=htcondor needs TRANSFORMER_CONFIG_FILE, the pool and "
+                "pilot settings"
+            )
+        from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
+        from servicex_orchestrator.backends.htcondor import HTCondorBackend
+
+        return HTCondorBackend(
+            HTCondorPilotConfig.from_file(settings.transformer_config_file)
+        )
     raise ValueError(
         f"Unknown WORKER_BACKEND {settings.worker_backend!r}; "
         f"expected one of {', '.join(WORKER_BACKENDS)}"
