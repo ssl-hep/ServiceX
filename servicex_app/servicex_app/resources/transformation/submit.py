@@ -131,10 +131,7 @@ class SubmitTransformationRequest(ServiceXResource):
         if result_destination == TransformRequest.OBJECT_STORE_DEST:
             return request_id
         if result_destination == TransformRequest.VOLUME_DEST:
-            return os.path.join(
-                TransformerManager.POSIX_VOLUME_MOUNT,
-                current_app.config["TRANSFORMER_PERSISTENCE_SUBDIR"],
-            )
+            return current_app.config["TRANSFORMER_PERSISTENCE_SUBDIR"]
         raise ValueError(f"Unknown result_destination: {result_destination}")
 
     def _initialize_dataset_manager(

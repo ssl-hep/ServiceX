@@ -691,9 +691,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             result = SubmitTransformationRequest._compute_output_path(
                 "req-123", TransformRequest.VOLUME_DEST
             )
-            assert result == os.path.join(
-                TransformerManager.POSIX_VOLUME_MOUNT, "out-dir"
-            )
+            assert result == "out-dir"
 
     def test_compute_output_path_unknown(self):
         with pytest.raises(ValueError, match="Unknown result_destination"):

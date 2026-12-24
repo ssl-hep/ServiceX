@@ -356,7 +356,10 @@ class TransformerManager:
         )
 
         if result_destination == "volume":
-            sidecar_command += " --output-dir " + output_path
+            sidecar_command += " --output-dir " + os.path.join(
+                TransformerManager.POSIX_VOLUME_MOUNT,
+                output_path,
+            )
 
         resources = client.V1ResourceRequirements(
             limits={
