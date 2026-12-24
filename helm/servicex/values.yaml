@@ -49,6 +49,19 @@ app:
   tolerations: []
   affinity: {}
   podAnnotations: {}
+  metrics:
+    enabled: true
+    # Prometheus Operator stacks (e.g. kube-prometheus-stack) ignore the
+    # prometheus.io/* annotations; enable this to create a ServiceMonitor.
+    serviceMonitor:
+      enabled: false
+      # Labels your Prometheus's serviceMonitorSelector requires,
+      # e.g. release: kube-prometheus-stack
+      labels: {}
+      # Namespace to create the ServiceMonitor in; defaults to the release's
+      namespace: null
+      # Scrape interval; defaults to the Prometheus's own
+      interval: null
   ingress:
     class: nginx
     defaultBackend: default-http-backend
@@ -435,6 +448,13 @@ minio:
     periodSeconds: 60
   persistence:
     enabled: false
+  # MinIO serves its own Prometheus metrics; this chart version already sets
+  # MINIO_PROMETHEUS_AUTH_TYPE=public (minio.metrics.prometheusAuthType).
+  # Remove these annotations to stop Prometheus scraping MinIO.
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9000"
+    prometheus.io/path: /minio/v2/metrics/cluster
 noCerts: false
 objectStore:
   enabled: true
@@ -463,6 +483,10 @@ postgresql:
         cpu: 250m
     persistence:
       enabled: false
+  metrics:
+    enabled: true
+    image:
+      repository: bitnamilegacy/postgres-exporter
 rabbitmq:
   image:
     repository: bitnamilegacy/rabbitmq
@@ -477,6 +501,8 @@ rabbitmq:
       tag: 12-debian-12-r51
   extraConfiguration: |-
     consumer_timeout = 3600000
+  metrics:
+    enabled: true
 
 rbacEnabled: true
 secrets: null
