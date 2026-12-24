@@ -46,7 +46,7 @@ class TestServiceXAdapter:
     def test_put_file_complete(self, mocker, caplog):
         import requests
 
-        caplog.set_level(logging.INFO)
+        caplog.set_level(logging.DEBUG)
         mock_session = mocker.MagicMock(requests.session)
         mock_session.mount = mocker.Mock()
         mock_session.put = mocker.Mock()
@@ -69,13 +69,13 @@ class TestServiceXAdapter:
         assert doc["avg-rate"] == 2
 
         assert len(caplog.records) == 1
-        assert caplog.records[0].levelno == logging.INFO
+        assert caplog.records[0].levelno == logging.DEBUG
         assert caplog.records[0].msg == "Put file complete."
 
     def test_put_file_complete_retry(self, mocker, caplog):
         import requests
 
-        caplog.set_level(logging.INFO)
+        caplog.set_level(logging.DEBUG)
         mock_session = mocker.MagicMock(requests.session)
         mock_session.mount = mocker.Mock()
         mock_session.put = mocker.Mock(
@@ -92,5 +92,5 @@ class TestServiceXAdapter:
         assert len(caplog.records) == 2
         assert caplog.records[0].levelno == logging.WARNING
         assert caplog.records[0].msg == "%s, retrying in %s seconds..."
-        assert caplog.records[1].levelno == logging.INFO
+        assert caplog.records[1].levelno == logging.DEBUG
         assert caplog.records[1].msg == "Put file complete."

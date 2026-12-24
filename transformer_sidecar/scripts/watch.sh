@@ -80,8 +80,11 @@ while [[ $nc_PID ]] ; do
     chunk_header="servicex-chunk $(basename "$chunk")"
     printf '%s\n' "$chunk_header" > "$chunk"
     : > "$path/abc.log"
+    # Grep out some standard reporting so it doesn't pollute
     $lang "$cmd" "$download_path" "$output_file" "$output_format" 2>&1 \
-        | tee -a "$path/abc.log" "$chunk"
+        | tee -a "$path/abc.log" \
+        | grep -vE '(^Transform stats:|Detailed transformer times\.)' \
+        | tee -a "$chunk"
     status=${PIPESTATUS[0]}
     # A chunk holding only its header came from a silent run. Delete it here
     # so the shared volume doesn't fill with header-only files. Vector may have

@@ -100,7 +100,7 @@ _vector_queue = None
 _vector_listener = None
 
 
-def initialize_logging(log=None, **kwargs):
+def initialize_logging(log=None, loglevel=logging.INFO, **kwargs):
     """
     Get a logger and initialize it so that it outputs the correct format
     :param request: Request id to insert into log messages
@@ -113,7 +113,7 @@ def initialize_logging(log=None, **kwargs):
     if log is None:
         log = logging.getLogger()
 
-    log.setLevel(logging.INFO)
+    log.setLevel(loglevel)
     stream_handler = logging.StreamHandler()
     stream_formatter = StreamFormatter(
         "%(levelname)s " + f"{instance} transformer sidecar " + "%(message)s"
