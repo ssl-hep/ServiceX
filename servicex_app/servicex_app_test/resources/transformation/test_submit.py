@@ -38,6 +38,7 @@ from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.dataset_manager import DatasetManager
 from servicex_app.models import Dataset
 from servicex_app.models import TransformRequest, DatasetStatus, TransformStatus
+from servicex_app.object_store_manager import ObjectStoreManager
 from servicex_app.temporal_adaptor import TemporalAdaptor
 from servicex_app_test.resource_test_base import ResourceTestBase
 
@@ -155,6 +156,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
     )
     def test_submit_transformation_destination_the_backend_cannot_write(
         self,
+        mocker,
         mock_dataset_manager_from_did,
         mock_codegen,
         mock_app_version,
@@ -167,6 +169,7 @@ class TestSubmitTransformationRequest(ResourceTestBase):
             extra_config=config,
             code_gen_service=mock_codegen,
             temporal_adaptor=mock_temporal,
+            object_store=mocker.MagicMock(ObjectStoreManager),
         )
         with client.application.app_context():
             response = client.post(
@@ -520,8 +523,6 @@ class TestSubmitTransformationRequest(ResourceTestBase):
     def test_submit_transformation_with_object_store(
         self, mocker, mock_dataset_manager_from_did, mock_codegen
     ):
-        from servicex_app import ObjectStoreManager
-
         local_config = {
             "OBJECT_STORE_ENABLED": True,
             "MINIO_URL": "localhost:9000",
