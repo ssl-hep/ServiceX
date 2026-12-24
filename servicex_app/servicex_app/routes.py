@@ -30,6 +30,7 @@ from flask import current_app as app
 from servicex_app.resources.datasets.delete_dataset import DeleteDataset
 from servicex_app.resources.datasets.get_all import AllDatasets
 from servicex_app.resources.datasets.get_one import OneDataset
+from servicex_app.resources.datasets.logs import DatasetLogs
 from servicex_app.resources.transformation.delete import DeleteTransform
 from servicex_app.resources.internal.data_lifecycle_ops import DataLifecycleOps
 from servicex_app.resources.internal.dataset_lifecycle_ops import DatasetLifecycleOps
@@ -63,6 +64,7 @@ def add_routes(
 
     from servicex_app.resources.transformation.submit import SubmitTransformationRequest
     from servicex_app.resources.transformation.status import TransformationStatus
+    from servicex_app.resources.transformation.logs import TransformationLogs
     from servicex_app.resources.transformation.cancel import CancelTransform
     from servicex_app.resources.transformation.cancel_all import CancelAllTransforms
     from servicex_app.resources.transformation.get_all import AllTransformationRequests
@@ -172,6 +174,7 @@ def add_routes(
     api.add_resource(AllDatasets, "/servicex/datasets")
     api.add_resource(OneDataset, "/servicex/datasets/<int:dataset_id>")
     api.add_resource(DeleteDataset, "/servicex/datasets/<int:dataset_id>")
+    api.add_resource(DatasetLogs, "/servicex/datasets/<int:dataset_id>/logs")
 
     prefix = "/servicex/transformation"
     api.add_resource(SubmitTransformationRequest, prefix)
@@ -189,6 +192,7 @@ def add_routes(
     api.add_resource(DeleteTransform, prefix)
 
     api.add_resource(TransformationStatus, prefix + "/status")
+    api.add_resource(TransformationLogs, prefix + "/logs")
 
     DeploymentStatus.make_api(transformer_manager)
     api.add_resource(DeploymentStatus, prefix + "/deployment-status")

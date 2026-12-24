@@ -37,6 +37,9 @@ class Info(ServiceXResource):
             "cancel_transform_post_method",
             "generate_file_urls",
             "bearer_exchange",
+            # GET /servicex/transformation/<id>/logs and
+            # GET /servicex/datasets/<id>/logs
+            "log_messages_api",
         ]
         if current_app.config.get("OAUTH_DEVICE_FLOW_CLIENT_ID"):
             capabilities.append("oauth_device_flow")
