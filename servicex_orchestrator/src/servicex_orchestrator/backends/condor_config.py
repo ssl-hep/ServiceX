@@ -29,6 +29,7 @@ RESERVED_SUBMIT_COMMANDS = frozenset(
         "job_max_vacate_time",
         "leave_in_queue",
         "on_exit_hold",
+        "on_exit_hold_reason",
         "output",
         "periodic_remove",
         "request_cpus",
@@ -76,6 +77,9 @@ class HTCondorPilotConfig:
     # A directory the worker nodes can write to, for `result-destination: volume`.
     # Each request gets a subdirectory. None: that destination is refused.
     results_dir: Optional[str] = None
+    # A directory the worker nodes can write to, for a copy of each pilot's log:
+    # <logs_dir>/<request id>/<pilot name>.log. None: only the job's own output.
+    logs_dir: Optional[str] = None
     cpus: str = "1"
     memory: str = "4GB"
     disk: str = "20GB"
@@ -163,6 +167,7 @@ class HTCondorPilotConfig:
             temporal_tls_ca_key=temporal.get("tls_ca_key") or None,
             requirements=condor.get("requirements") or None,
             results_dir=condor.get("results_dir") or None,
+            logs_dir=condor.get("logs_dir") or None,
             x509_proxy_file=data.get("x509_proxy_file") or None,
             cache_prefix=data.get("cache_prefix") or None,
             cache_vps=VPSConfig.from_dict(data.get("cache_vps")),

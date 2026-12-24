@@ -480,7 +480,8 @@ Left for later:
 - The xAOD, TopCP and CMS AOD science images. Each has its own home and working directory, and the
   xAOD code compiles into the image, so it needs a writable one.
 - The worker count on the transformation page, which shows 0.
-- The pilots' logs in the request's log grid.
+- The pilots' logs in the request's log grid. It has only what became of each pilot. The logs
+  themselves can go to a directory that the worker nodes share (`orchestrator.htcondor.logsDir`).
 - Object-store credentials per request. Each job carries the shared ones.
 
 Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.

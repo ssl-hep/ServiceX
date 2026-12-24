@@ -163,14 +163,25 @@ docker run --rm --name "$RUN-driver" --network "$RUN" --entrypoint bash \
 say "the volume destination's file is in the results directory"
 docker exec "$RUN-condor" find /home/submituser/results -type f -size +1k | grep volume
 
+say "every pilot's log is in the logs directory, to its last line"
+docker exec "$RUN-condor" bash -c '
+  cd /home/submituser/logs && wc -l */*.log
+  for request in files volume removed held; do
+    for log in $request/*.log; do
+      tail -1 "$log" | grep -q "condor_pilot.*the sidecar exited with" || { echo "$log is cut short"; exit 1; }
+    done
+  done
+  grep -q "Trying to transform file" files/*.log'
+
 say "a finished pilot's log can be read on the schedd's machine"
 docker exec -u submituser "$RUN-condor" bash -c '
   job=$(condor_q -allusers -constraint "ServiceXRequestId == \"files\" && JobStatus == 4" -limit 1 -af:j Iwd)
   echo "job ${job% *}"; grep condor_pilot "${job#* }/pilot.out"'
 
-say "no credentials in condor_q -l"
+say "no credentials in condor_q -l or the logs"
 docker exec "$RUN-condor" condor_q -allusers -l > "$WORK/ads"
 grep -c '^ServiceXRequestId' "$WORK/ads"
+docker exec "$RUN-condor" bash -c "cat /home/submituser/logs/*/*.log" >> "$WORK/ads"
 for secret in "$MINIO_ACCESS_KEY" "e2e-" "'secret'" "BEGIN" "$(cut -c1-40 "$WORK/token")"; do
   if grep -qF -- "$secret" "$WORK/ads"; then echo "found a secret in the job ads" >&2; exit 1; fi
 done

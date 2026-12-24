@@ -5,6 +5,7 @@ of its own."""
 import asyncio
 import dataclasses
 import io
+import logging
 import os
 import sys
 import tempfile
@@ -59,6 +60,7 @@ CONFIG = {
         "image_template": "/images/{slug}.sif",
         "binds": ["/data:/data:ro"],
         "results_dir": "/home/submituser/results",
+        "logs_dir": "/home/submituser/logs",
         "memory": "2GB",
         "disk": "1GB",
         # The pool's own: the images run there, emulated or not
@@ -87,6 +89,29 @@ minio = Minio(
     os.environ["MINIO_SECRET_KEY"],
     secure=False,
 )
+
+
+class Messages(logging.Handler):
+    """What the backend logs, for the request's log grid."""
+
+    def __init__(self):
+        super().__init__()
+        self.by_request: dict[str, list[str]] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        request_id = getattr(record, "request_id", "")
+        self.by_request.setdefault(request_id, []).append(record.getMessage())
+
+    def find(self, request_id: str, text: str) -> str:
+        found = [m for m in self.by_request.get(request_id, []) if text in m]
+        assert len(found) == 1, (text, self.by_request.get(request_id))
+        print(f"      logged: {found[0]}")
+        return found[0]
+
+
+messages = Messages()
+logging.getLogger("servicex_orchestrator").addHandler(messages)
+logging.getLogger("servicex_orchestrator").setLevel(logging.INFO)
 
 
 @workflow.defn
@@ -299,6 +324,7 @@ async def condor_rm_gives_the_file_back(client):
     await asyncio.sleep(5)
     removed_at = time.monotonic()
     await backend.delete_pool("removed")
+    messages.find("removed", f"is running on {RUN}-condor")
     failed = await activity(lambda a: a.attempt > 1)
     given_back = time.monotonic() - removed_at
     assert "Pilot shut down" in failed.last_failure.message, failed.last_failure
@@ -339,11 +365,19 @@ async def a_bad_image_is_pulled_then_held_and_removed(client):
     await held.launch_pilots(request("held", image="docker://alpine:3.20"), 1, 1)
 
     async def on_hold():
-        return [j for j in await jobs("held") if j["JobStatus"] == 5]
+        # Not on hold while its files are sent, which it is at first
+        return [
+            j
+            for j in await jobs("held")
+            if j["JobStatus"] == 5 and j.get("HoldReasonCode") != 16
+        ]
 
     [job] = await until("the pilot to go on hold", on_hold)
     print(f"      {job.get('HoldReason')}")
     assert await held.count_live_pilots("held") == 1
+    warning = messages.find("held", "is on hold")
+    assert f"last on {RUN}-condor: the pilot exited with code" in warning
+    assert "/home/submituser/logs/held/transformer-held-1-" in warning
 
     async def gone():
         return await held.count_live_pilots("held") == 0

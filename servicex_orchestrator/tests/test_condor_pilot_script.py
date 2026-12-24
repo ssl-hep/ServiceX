@@ -62,6 +62,7 @@ CONF = {
     "SCIENCE_BINDS": ("/cvmfs:/cvmfs:ro",),
     "SHARED_MOUNT": "/servicex/output",
     "RESULTS_DIR": None,
+    "LOGS_DIR": None,
     "TLS_FILES": ("tls.crt", "tls.key"),
     "MAX_LIFETIME": None,
     "PROXY_EXPIRES": None,
@@ -174,6 +175,39 @@ def test_results_directory_and_proxy(job, tmp_path):
     science = _calls(job, "science")
     assert f"{job.scratch}/x509up:/etc/grid-security-ro/x509up:ro" in science
     assert f"{results}:/posix_volume" not in science
+
+
+def test_a_copy_of_the_log_is_complete(job, tmp_path):
+    logs = tmp_path / "home" / "logs" / "request-1"
+    process = job({"LOGS_DIR": str(logs)}, sidecar="pilot fails")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 1  # not tee's
+    copy = (logs / "pilot-1.log").read_text()
+    assert copy == log
+    assert "pilot-1 on " in copy
+    assert copy.splitlines()[-1].endswith("exited with 1 before it was ready") or (
+        copy.splitlines()[-1].endswith("the sidecar exited with 1")
+    )
+
+
+def test_a_copy_of_the_log_has_the_end_of_a_removed_pilot(job, tmp_path):
+    process = job({"LOGS_DIR": str(tmp_path / "logs")})
+    _wait_for(job.scratch / "calls-science")
+    time.sleep(0.5)
+    os.killpg(process.pid, signal.SIGTERM)  # tee gets it too
+    log, _ = process.communicate(timeout=20)
+    copy = (tmp_path / "logs" / "pilot-1.log").read_text()
+    assert copy == log
+    assert "told to stop" in copy
+    assert "the sidecar exited with" in copy.splitlines()[-1]
+
+
+def test_a_logs_directory_that_cannot_be_written_is_not_fatal(job, tmp_path):
+    (tmp_path / "file").touch()
+    process = job({"LOGS_DIR": str(tmp_path / "file" / "logs")}, sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    assert "can't write a copy of this log" in log
 
 
 @pytest.mark.parametrize(

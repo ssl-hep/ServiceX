@@ -552,24 +552,46 @@ removed. `orchestrator.pilot.maxLifetimeSeconds` still applies, if it is shorter
 
 ### Looking at the pilots
 
-The transformation page shows 0 workers, and the science container's log isn't in the request's log
-grid. A failed file's log still is. To see a request's pilots, on a machine of the pool:
+The request's log grid says what became of its pilots: how many wait for a machine, where each one
+runs, and why one failed. The orchestrator looks every 30 seconds, so it misses what comes and goes
+in between. For the pilots' own logs, set a directory that the worker nodes share and the token's user
+can write to:
+
+```yaml
+  htcondor:
+    logsDir: /home/<user>/servicex-logs
+```
+
+Each pilot copies its log, with the science container's output, to
+`<request id>/<pilot name>.log` there as it runs. ServiceX never deletes these files. A job that never
+starts on a machine has none.
+
+**Without `logsDir`, the logs are gone once the request completes,** because its jobs are removed. The
+log grid doesn't have them. Until then, on a machine of the pool, this lists a request's jobs:
 
 ```bash
 condor_q -name <schedd> -constraint 'ServiceXRequestId == "<request id>"' -af:jh JobStatus RemoteHost HoldReason
 ```
 
-A pilot's log is its job's output. While it runs, `condor_tail -name <schedd> <job>` shows the end of it.
-Afterwards it is in the job's spool directory on the schedd's machine, until the job leaves the queue:
+`condor_tail -name <schedd> <job>` shows the end of a running pilot's log. Once the pilot has failed
+or finished, the log is in the job's spool directory on the schedd's machine:
 
 ```bash
-cat "$(condor_q <job> -af Iwd)/pilot.out"
+cat "$(condor_q -name <schedd> <job> -af Iwd)/pilot.out"
 ```
 
-A pilot that fails goes on hold and is removed after `orchestrator.htcondor.holdSeconds` (5 minutes).
-A finished one stays for `finishedSeconds` (10 minutes). Raise them while you look into a problem,
-but not for good: the spool directory also holds the object store's credentials. They are never in the
-job's environment, which every user of the schedd can see.
+`condor_history` shows the jobs of a request that has completed:
+
+```bash
+condor_history -name <schedd> -constraint 'ServiceXRequestId == "<request id>"' -af:jh JobStatus LastRemoteHost RemoteWallClockTime
+```
+
+While its request is running, a pilot that fails stays on hold for `orchestrator.htcondor.holdSeconds`
+(5 minutes), and a finished one stays for `finishedSeconds` (10 minutes). Raise them while you look into
+a problem, but not for good: the spool directory also holds the object store's credentials. They are
+never in the job's environment, which every user of the schedd can see.
+
+The transformation page shows 0 workers for now.
 
 ## Using SealedSecrets to Keep All Config In GitHub
 We use Bitnami's Sealed Secrets Controller to allow us to check all of the

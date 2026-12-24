@@ -172,6 +172,7 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `orchestrator.htcondor.scienceHome` | Home directory that the science image expects | /root |
 | `orchestrator.htcondor.scienceWorkdir` | Working directory that the science image expects | /servicex |
 | `orchestrator.htcondor.resultsDir` | Directory shared by the worker nodes where requests with `result-destination: volume` write, each in a subdirectory. Unset, that destination is refused | nil |
+| `orchestrator.htcondor.logsDir` | Directory shared by the worker nodes for a copy of each pilot's log, `<request id>/<pilot name>.log`. Unset, the logs are gone once the request completes | nil |
 | `orchestrator.htcondor.cpus` | CPUs each pilot asks for | 1 |
 | `orchestrator.htcondor.memory` | Memory each pilot asks for | 4GB |
 | `orchestrator.htcondor.disk` | Disk each pilot asks for, which holds the images when they are pulled | 20GB |

@@ -79,6 +79,7 @@ With workerBackend: htcondor, the settings of HTCondorBackend's jobs instead
     "science_home" $c.scienceHome
     "science_workdir" $c.scienceWorkdir
     "results_dir" $c.resultsDir
+    "logs_dir" $c.logsDir
     "cpus" $c.cpus
     "memory" $c.memory
     "disk" $c.disk

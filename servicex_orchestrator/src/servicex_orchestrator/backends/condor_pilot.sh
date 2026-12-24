@@ -84,6 +84,26 @@ get_image() {
     fi
 }
 
+# Keep a copy of the log where it outlives the job. Failing to is no reason to stop.
+finish_log() {
+    exec > /dev/null 2>&1  # the end of tee's input
+    for _ in {1..50}; do
+        alive "$log_copy" || break
+        sleep 0.1
+    done
+}
+if [ -n "$LOGS_DIR" ]; then
+    if mkdir -p "$LOGS_DIR" && : >> "$LOGS_DIR/$pilot_name.log"; then
+        # Appends, as an evicted job starts again under the same name
+        exec > >(trap '' TERM INT; exec tee -a "$LOGS_DIR/$pilot_name.log")
+        log_copy=$!
+        exec 2>&1
+        trap finish_log EXIT
+    else
+        log "can't write a copy of this log to $LOGS_DIR"
+    fi
+fi
+
 log "$pilot_name on $(hostname)"
 command -v apptainer >/dev/null || { log "no apptainer on this machine"; exit 1; }
 retire_if_too_old

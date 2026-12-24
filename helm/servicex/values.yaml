@@ -649,6 +649,10 @@ orchestrator:
     # with result-destination: volume write to <resultsDir>/<request id>. Unset, the app
     # refuses that destination.
     resultsDir: null
+    # A directory of the same kind for a copy of each pilot's log, which is otherwise
+    # gone once its request completes: <logsDir>/<request id>/<pilot name>.log.
+    # ServiceX never deletes them.
+    logsDir: null
     # What each pilot asks for, both containers together. The disk holds the images too,
     # when they are pulled.
     cpus: 1

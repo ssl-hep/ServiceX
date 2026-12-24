@@ -1,5 +1,7 @@
+import asyncio
 import dataclasses
 import json
+import logging
 import stat
 import subprocess
 import time
@@ -64,6 +66,7 @@ FULL_CONFIG = {
         "science_home": "/root",
         "science_workdir": "/servicex",
         "results_dir": None,
+        "logs_dir": None,
         "cpus": 2,
         "memory": "6GB",
         "disk": "10GB",
@@ -538,6 +541,51 @@ async def test_delete_with_nothing_there_and_cleanup(backend, condor, cfg):
     assert not code.exists()
     await backend.cleanup_request(REQUEST_ID)
     assert len(condor.removed) == 3
+
+
+async def test_a_last_look_logs_where_the_pilots_of_a_short_request_ran(
+    backend, condor, caplog
+):
+    caplog.set_level(logging.INFO)
+    await backend.launch_pilots(_spec(), 1, 1)
+    condor.jobs[0].update(JobStatus=2, RemoteHost="slot1@worker7")
+    await backend.delete_pool(REQUEST_ID)
+    [record] = [r for r in caplog.records if "is running on" in r.getMessage()]
+    assert record.getMessage() == "Pilot 1.0 is running on worker7"
+    assert record.request_id == REQUEST_ID
+    # A count that was already under way
+    caplog.clear()
+    await backend.count_live_pilots(REQUEST_ID)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("problem", ["fails", "hangs"])
+async def test_the_pilots_are_removed_even_without_a_last_look(
+    backend, condor, monkeypatch, problem
+):
+    monkeypatch.setattr(htcondor, "LAST_LOOK_SECONDS", 0.05)
+
+    async def query(constraint, attributes):
+        if problem == "hangs":
+            await asyncio.sleep(60)
+        raise CondorError("no answer")
+
+    condor.query = query
+    await backend.delete_pool(REQUEST_ID)
+    assert len(condor.removed) == 1
+
+
+async def test_logs_directory(cfg, tmp_path):
+    spec = _spec()
+    for logs_dir, expected in (
+        (None, ""),
+        ("/home/me/logs", f"/home/me/logs/{REQUEST_ID}"),
+    ):
+        job_dir = tmp_path / f"job{bool(logs_dir)}"
+        job_dir.mkdir()
+        write_job_files(job_dir, spec, dataclasses.replace(cfg, logs_dir=logs_dir))
+        files = {"job.conf": (job_dir / "job.conf").read_bytes()}
+        assert _bash(files, "job.conf", tmp_path, "LOGS_DIR") == [expected]
 
 
 async def test_check_access_uses_a_call_that_needs_write(backend, condor):

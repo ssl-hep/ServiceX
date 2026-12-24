@@ -204,6 +204,9 @@ set it up.
   proxy.
 - **The proxy's lifetime** is worked out by the wrapper when the job starts, since the spooled proxy
   ages in the queue: `WORKER_MAX_LIFETIME_SECONDS` is what it has left less an hour.
+- **What became of the pilots** is logged by `backends/condor_watch.py`, with the request's id, so
+  that it shows up in the request's log grid. It uses the poll that counts the live pilots, plus a
+  last look before `delete_pool` removes them. With `logsDir`, the wrapper also copies its log there.
 
 `scripts/condor-e2e-test.sh` runs the backend against a throwaway HTCondor pool in Docker.
 

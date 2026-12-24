@@ -31,6 +31,12 @@ from cryptography import x509
 
 from servicex_orchestrator.backends.condor_client import CondorClient, CondorError
 from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
+from servicex_orchestrator.backends.condor_watch import (
+    ATTRIBUTES,
+    SPOOLING_HOLD_CODE,
+    PilotWatcher,
+    pilot_name,
+)
 from servicex_orchestrator.backends.generated_code import (
     check_dir_name,
     delete_request_code,
@@ -56,10 +62,8 @@ TLS_FILES = ("tls.crt", "tls.key")
 
 # Idle, running, held, transferring output, suspended
 LIVE_STATUSES = frozenset({1, 2, 5, 6, 7})
-# HoldReasonCode of a job whose input files are still being spooled
-SPOOLING_HOLD_CODE = 16
-# Such a job is removed after this long, in case no retried launch gets to it. Longer
-# than a launch may take.
+# A job whose input files are still being spooled is removed after this long, in case no
+# retried launch gets to it. Longer than a launch may take.
 SPOOLING_HOLD_SECONDS = 15 * 60
 # A pilot retires this long before its proxy expires, to finish the file in hand
 PROXY_MARGIN_SECONDS = 60 * 60
@@ -68,6 +72,8 @@ SPOOL_SETTLE_SECONDS = 10.0
 # Less than the workflow's LAUNCH_TIMEOUT, so that an attempt is over, and its client
 # process killed, before the next one looks at what is in the queue
 LAUNCH_DEADLINE_SECONDS = 280.0
+# For the log only, so it must leave time for the removal that follows it
+LAST_LOOK_SECONDS = 5.0
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -103,7 +109,7 @@ def build_submit(
 
     `job_dir` has the wrapper and the `input_files` that aren't absolute paths.
     """
-    name = f"transformer-{spec.request_id}-{generation}-$(ClusterId)-$(ProcId)"
+    name = pilot_name(spec.request_id, generation, "$(ClusterId)", "$(ProcId)")
     requirements = [f'TARGET.Arch == "{cfg.arch}"', 'TARGET.OpSys == "LINUX"']
     if cfg.requirements:
         requirements.append(cfg.requirements)
@@ -140,6 +146,10 @@ def build_submit(
         "requirements": " && ".join(f"({r})" for r in requirements),
         "job_max_vacate_time": str(cfg.termination_grace_period_seconds),
         "on_exit_hold": "ExitCode =!= 0",
+        "on_exit_hold_reason": (
+            'ifThenElse(ExitBySignal =?= true, strcat("killed by signal ", ExitSignal), '
+            'strcat("the pilot exited with code ", ExitCode))'
+        ),
         "periodic_remove": " || ".join(f"({r})" for r in remove_when),
         # Finished jobs stay for a while, so that a retried launch still finds them.
         # Always set: a spooled job otherwise stays for 10 days.
@@ -232,6 +242,9 @@ def write_job_files(
         "SCIENCE_BINDS": cfg.binds,
         "SHARED_MOUNT": cfg.output_dir,
         "RESULTS_DIR": cfg.results_dir if volume else None,
+        "LOGS_DIR": (
+            os.path.join(cfg.logs_dir, spec.request_id) if cfg.logs_dir else None
+        ),
         "TLS_FILES": tls_files,
         "MAX_LIFETIME": cfg.max_lifetime_seconds,
         "PROXY_EXPIRES": proxy_expires,
@@ -265,6 +278,7 @@ class HTCondorBackend:
             cfg.cache_prefix, cfg.cache_vps
         )
         self.settle_seconds = settle_seconds
+        self.watcher = PilotWatcher(cfg.schedd, cfg.logs_dir)
 
     async def check_access(self) -> None:
         """Raise CondorError if the schedd can't be reached or doesn't let us write.
@@ -283,10 +297,12 @@ class HTCondorBackend:
             ) from err
 
     async def count_live_pilots(self, request_id: str) -> int:
-        jobs = await self.condor.query(request_constraint(request_id), ["JobStatus"])
+        jobs = await self.condor.query(request_constraint(request_id), ATTRIBUTES)
+        self.watcher.observe(request_id, jobs)
         return sum(1 for job in jobs if job.get("JobStatus") in LIVE_STATUSES)
 
     async def launch_pilots(self, spec: PoolSpec, count: int, generation: int) -> None:
+        self.watcher.open(spec.request_id)
         async with asyncio.timeout(LAUNCH_DEADLINE_SECONDS):
             launched = await self._already_launched(spec.request_id, generation)
             missing = count - launched
@@ -360,8 +376,22 @@ class HTCondorBackend:
         )
 
     async def delete_pool(self, request_id: str) -> None:
+        await self._last_look(request_id)
         # The pilots get SIGTERM and job_max_vacate_time
         await self.condor.remove(request_constraint(request_id))
+        self.watcher.close(request_id)
+
+    async def _last_look(self, request_id: str) -> None:
+        """Log where the pilots ran. A short request is over before a poll saw them."""
+        try:
+            async with asyncio.timeout(LAST_LOOK_SECONDS):
+                await self.count_live_pilots(request_id)
+        except (CondorError, TimeoutError) as err:
+            logger.info(
+                "Could not look at the pilots before removing them: %s",
+                err or "timed out",
+                extra={"request_id": request_id},
+            )
 
     async def cleanup_request(self, request_id: str) -> None:
         await self.delete_pool(request_id)
