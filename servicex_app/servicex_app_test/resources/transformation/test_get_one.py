@@ -33,6 +33,7 @@ class TestTransformationRequest(ResourceTestBase):
 
             local_config = {
                 "OBJECT_STORE_ENABLED": True,
+                "OBJECT_STORE_PROTOCOL": "s3",
                 "MINIO_PUBLIC_URL": "minio.servicex.com:9000",
                 "MINIO_ENCRYPT": True,
                 "MINIO_ACCESS_KEY": "miniouser",

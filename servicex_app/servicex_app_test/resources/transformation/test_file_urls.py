@@ -34,7 +34,10 @@ from servicex_app_test.resource_test_base import ResourceTestBase
 
 class TestFileURLGenerator(ResourceTestBase):
     @freeze_time("2026-05-13 15:57:00")
-    def test_file_urls(self, mocker, client):
+    def test_file_urls(self, mocker):
+        client = self._test_client(
+            extra_config={"OBJECT_STORE_ENABLED": True, "OBJECT_STORE_PROTOCOL": "s3"}
+        )
         "This actually doesn't need to check if the files exist"
         with patch("servicex_app.models.TransformRequest.lookup") as mock_lookup:
             with patch(
@@ -75,10 +78,13 @@ class TestFileURLGenerator(ResourceTestBase):
                 }
             }
 
-    def test_get_status_404(self, mocker, client):
+    def test_get_status_404(self, mocker):
         "If no transform in DB, return a 404"
         import servicex_app
 
+        client = self._test_client(
+            extra_config={"OBJECT_STORE_ENABLED": True, "OBJECT_STORE_PROTOCOL": "s3"}
+        )
         mock_transform_request_read = mocker.patch.object(
             servicex_app.models.TransformRequest, "lookup", return_value=None
         )
@@ -90,9 +96,12 @@ class TestFileURLGenerator(ResourceTestBase):
         assert response.status_code == 404
         mock_transform_request_read.assert_called_with("1234")
 
-    def test_non_object_store_destination(self, mocker, client):
+    def test_non_object_store_destination(self, mocker):
         import servicex_app
 
+        client = self._test_client(
+            extra_config={"OBJECT_STORE_ENABLED": True, "OBJECT_STORE_PROTOCOL": "s3"}
+        )
         fake_transform_request = self._generate_transform_request()
         fake_transform_request.result_destination = "volume"
         fake_transform_request.output_path = "/some/path"
@@ -110,9 +119,12 @@ class TestFileURLGenerator(ResourceTestBase):
         assert response.status_code == 400
         assert "does not use object-store" in response.json["message"]
 
-    def test_missing_output_path(self, mocker, client):
+    def test_missing_output_path(self, mocker):
         import servicex_app
 
+        client = self._test_client(
+            extra_config={"OBJECT_STORE_ENABLED": True, "OBJECT_STORE_PROTOCOL": "s3"}
+        )
         fake_transform_request = self._generate_transform_request()
         fake_transform_request.output_path = None
 
