@@ -442,6 +442,10 @@ objectStore:
   publicClientUseTLS: true
   publicURL: null
   useTLS: false
+xrootdStore:
+  enabled: false
+  host: null
+  path: null
 postgres:
   enabled: false
 postgresql:

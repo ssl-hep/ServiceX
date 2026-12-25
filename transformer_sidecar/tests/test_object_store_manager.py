@@ -37,98 +37,78 @@ from transformer_sidecar.object_store_manager import (
 
 class TestObjectStoreManager:
     def test_init(self, mocker):
-        mock_minio = mocker.patch("minio.Minio")
+        mock_minio = mocker.patch("fsspec.filesystem")
         ObjectStoreManager("localhost:9999", "foo", "bar")
         called_config = mock_minio.call_args[1]
-        assert called_config["endpoint"] == "localhost:9999"
-        assert called_config["access_key"] == "foo"
-        assert called_config["secret_key"] == "bar"
-        assert not called_config["secure"]
+        assert called_config["endpoint_url"] == "http://localhost:9999"
+        assert called_config["key"] == "foo"
+        assert called_config["secret"] == "bar"
 
         ObjectStoreManager("localhost:9999", "foo", "bar", True)
         called_config = mock_minio.call_args[1]
-        assert called_config["endpoint"] == "localhost:9999"
-        assert called_config["access_key"] == "foo"
-        assert called_config["secret_key"] == "bar"
-        assert called_config["secure"]
+        assert called_config["endpoint_url"] == "https://localhost:9999"
+        assert called_config["key"] == "foo"
+        assert called_config["secret"] == "bar"
 
     def test_init_from_env(self, mocker):
         os.environ["MINIO_URL"] = "localhost:9999"
         os.environ["MINIO_ACCESS_KEY"] = "test"
         os.environ["MINIO_SECRET_KEY"] = "shhh"
-        mock_minio = mocker.patch("minio.Minio")
+        mock_minio = mocker.patch("fsspec.filesystem")
 
         ObjectStoreManager()
         called_config = mock_minio.call_args[1]
-        assert called_config["endpoint"] == "localhost:9999"
-        assert called_config["access_key"] == "test"
-        assert called_config["secret_key"] == "shhh"
-        assert not called_config["secure"]
+        assert called_config["endpoint_url"] == "http://localhost:9999"
+        assert called_config["key"] == "test"
+        assert called_config["secret"] == "shhh"
 
         os.environ["MINIO_ENCRYPT"] = "True"
         ObjectStoreManager()
         called_config = mock_minio.call_args[1]
-        assert called_config["endpoint"] == "localhost:9999"
-        assert called_config["access_key"] == "test"
-        assert called_config["secret_key"] == "shhh"
-        assert called_config["secure"]
+        assert called_config["endpoint_url"] == "https://localhost:9999"
+        assert called_config["key"] == "test"
+        assert called_config["secret"] == "shhh"
 
     def test_upload_file(self, mocker):
-        import minio
+        import s3fs
 
-        mock_minio = mocker.MagicMock(minio.api.Minio)
-        mock_minio.fput_object = mocker.Mock()
-        mocker.patch("minio.Minio", return_value=mock_minio)
+        mock_minio = mocker.MagicMock(s3fs.S3FileSystem)
+        mock_minio.put_file = mocker.Mock()
+        mocker.patch("fsspec.filesystem", return_value=mock_minio)
         result = ObjectStoreManager("localhost:9999", "foo", "bar")
         result.upload_file("my-bucket", "foo.txt", "/tmp/foo.txt")
-        mock_minio.fput_object.assert_called()
+        mock_minio.put_file.assert_called()
 
     def test_upload_file_exception(self, mocker):
-        import minio
+        import s3fs
+        import errno
 
-        def s3_error(code):
-            """
-            Construct an S3Error with a specific code.
-            """
-            return minio.error.S3Error(
-                response=mocker.Mock(),
-                code=code,
-                message="Mocked S3 Error",
-                resource="test-resource",
-                request_id="test-request-id",
-                host_id="test-host-id",
-            )
+        mock_filesystem = mocker.MagicMock(s3fs.S3FileSystem)
+        mock_filesystem.put_file = mocker.Mock()
 
-        mock_minio = mocker.MagicMock(minio.api.Minio)
-        mock_minio.fput_object = mocker.Mock()
+        # Throw a retryable error
+        mock_filesystem.put_file.side_effect = [OSError(errno.EBUSY, "busy"), None]
 
-        # Throw three retryable errors
-        mock_minio.fput_object.side_effect = [
-            s3_error("SlowDown"),
-            s3_error("ServiceUnavailable"),
-            s3_error("Throttling"),
-        ]
-
-        mocker.patch("minio.Minio", return_value=mock_minio)
+        mocker.patch("fsspec.filesystem", return_value=mock_filesystem)
         result = ObjectStoreManager("localhost:9999", "foo", "bar")
         with pytest.raises(ObjectStoreError):
             result.upload_file("my-bucket", "foo.txt", "/tmp/foo.txt")
-        assert mock_minio.fput_object.call_count == 3
+        assert mock_filesystem.put_file.call_count == 2
 
         # Now throw one retryable exception and one non-retryable which should
         # cause the upload to fail after the first retry
-        mock_minio.fput_object.reset_mock()
-        mock_minio.fput_object.side_effect = [
-            s3_error("SlowDown"),
-            s3_error("ItsDeadJim"),
+        mock_filesystem.put_file.reset_mock()
+        mock_filesystem.put_file.side_effect = [
+            OSError(errno.EBUSY, "busy"),
+            OSError(errno.EINVAL, "invalid"),
         ]
         with pytest.raises(ObjectStoreError):
             result.upload_file("my-bucket", "foo.txt", "/tmp/foo.txt")
-        assert mock_minio.fput_object.call_count == 2
+        assert mock_filesystem.put_file.call_count == 2
 
-        # Now test out the MinioExceptions which are all non-retryable
-        mock_minio.fput_object.reset_mock()
-        mock_minio.fput_object.side_effect = minio.error.MinioException()
+        # Now test out something like PermissionError which is non-retryable
+        mock_filesystem.put_file.reset_mock()
+        mock_filesystem.put_file.side_effect = PermissionError()
         with pytest.raises(ObjectStoreError):
             result.upload_file("my-bucket", "foo.txt", "/tmp/foo.txt")
-        assert mock_minio.fput_object.call_count == 1
+        assert mock_filesystem.put_file.call_count == 1

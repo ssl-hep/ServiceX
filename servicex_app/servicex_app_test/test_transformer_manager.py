@@ -52,6 +52,7 @@ def _env_value(env_list, env_name):
 # Base configuration shared across most transformer manager tests
 BASE_TRANSFORMER_CONFIG = {
     "OBJECT_STORE_ENABLED": True,
+    "OBJECT_STORE_PROTOCOL": "s3",
     "MINIO_URL_TRANSFORMER": "rolling-snail-minio:9000",
     "MINIO_ACCESS_KEY": "itsame",
     "MINIO_SECRET_KEY": "shhh",

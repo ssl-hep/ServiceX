@@ -297,25 +297,44 @@ class TransformerManager:
                 ]
 
         if result_destination == "object-store":
-            env = env + [
+            env.append(
                 client.V1EnvVar(
-                    name="MINIO_URL", value=current_app.config["MINIO_URL_TRANSFORMER"]
-                ),
-                client.V1EnvVar(
-                    name="MINIO_ACCESS_KEY",
-                    value=current_app.config["MINIO_ACCESS_KEY"],
-                ),
-                client.V1EnvVar(
-                    name="MINIO_SECRET_KEY",
-                    value=current_app.config["MINIO_SECRET_KEY"],
-                ),
-            ]
-            if "MINIO_ENCRYPT" in current_app.config:
+                    name="OBJECT_STORE_PROTOCOL",
+                    value=current_app.config["OBJECT_STORE_PROTOCOL"],
+                )
+            )
+            if current_app.config["OBJECT_STORE_PROTOCOL"] == "s3":
+                env = env + [
+                    client.V1EnvVar(
+                        name="MINIO_URL",
+                        value=current_app.config["MINIO_URL_TRANSFORMER"],
+                    ),
+                    client.V1EnvVar(
+                        name="MINIO_ACCESS_KEY",
+                        value=current_app.config["MINIO_ACCESS_KEY"],
+                    ),
+                    client.V1EnvVar(
+                        name="MINIO_SECRET_KEY",
+                        value=current_app.config["MINIO_SECRET_KEY"],
+                    ),
+                ]
+                if "MINIO_ENCRYPT" in current_app.config:
+                    env += [
+                        client.V1EnvVar(
+                            name="MINIO_ENCRYPT",
+                            value=str(current_app.config["MINIO_ENCRYPT"]),
+                        )
+                    ]
+            else:
                 env += [
                     client.V1EnvVar(
-                        name="MINIO_ENCRYPT",
-                        value=str(current_app.config["MINIO_ENCRYPT"]),
-                    )
+                        name="XROOTD_STORE_HOST",
+                        value=current_app.config["XROOTD_STORE_HOST"],
+                    ),
+                    client.V1EnvVar(
+                        name="XROOTD_STORE_PATH",
+                        value=current_app.config["XROOTD_STORE_PATH"],
+                    ),
                 ]
 
         if result_destination == "volume":

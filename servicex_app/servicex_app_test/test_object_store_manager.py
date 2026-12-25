@@ -25,13 +25,13 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-from servicex_app.object_store_manager import ObjectStoreManager
+from servicex_app.object_store_manager import S3ObjectStoreManager
 
 
 class TestObjectStoreManager:
     def test_init(self, mocker):
         mock_minio = mocker.patch("minio.Minio")
-        ObjectStoreManager("localhost:9999", "foo", "bar")
+        S3ObjectStoreManager("localhost:9999", "foo", "bar")
         called_config = mock_minio.call_args[1]
         assert called_config["endpoint"] == "localhost:9999"
         assert called_config["access_key"] == "foo"
@@ -43,7 +43,7 @@ class TestObjectStoreManager:
 
         mock_minio = mocker.MagicMock(minio.api.Minio)
         mocker.patch("minio.Minio", return_value=mock_minio)
-        result = ObjectStoreManager("localhost:9999", "foo", "bar")
+        result = S3ObjectStoreManager("localhost:9999", "foo", "bar")
         result.create_bucket("123-455")
         mock_minio.make_bucket.assert_called_with("123-455")
 
@@ -53,7 +53,7 @@ class TestObjectStoreManager:
         mock_minio = mocker.MagicMock(minio.api.Minio)
         mock_minio.list_buckets = mocker.Mock(return_value=["a", "b"])
         mocker.patch("minio.Minio", return_value=mock_minio)
-        result = ObjectStoreManager("localhost:9999", "foo", "bar")
+        result = S3ObjectStoreManager("localhost:9999", "foo", "bar")
         bucket_list = result.list_buckets()
         mock_minio.list_buckets.assert_called()
         assert bucket_list == ["a", "b"]
@@ -69,7 +69,7 @@ class TestObjectStoreManager:
         mock_minio.list_objects = mocker.Mock(return_value=[mock_object])
         mocker.patch("minio.Minio", return_value=mock_minio)
 
-        object_store = ObjectStoreManager("localhost:9999", "foo", "bar")
+        object_store = S3ObjectStoreManager("localhost:9999", "foo", "bar")
         object_store.delete_bucket_and_contents("123-455")
 
         mock_minio.bucket_exists.assert_called_with("123-455")
@@ -85,7 +85,7 @@ class TestObjectStoreManager:
 
         mocker.patch("minio.Minio", return_value=mock_minio)
 
-        object_store = ObjectStoreManager("localhost:9999", "foo", "bar")
+        object_store = S3ObjectStoreManager("localhost:9999", "foo", "bar")
         object_store.delete_bucket_and_contents("123-455")
 
         mock_minio.bucket_exists.assert_called_with("123-455")

@@ -54,7 +54,11 @@ from servicex_app.cli.user_commands import (
 from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.docker_repo_adapter import DockerRepoAdapter
 from servicex_app.lookup_result_processor import LookupResultProcessor
-from servicex_app.object_store_manager import ObjectStoreManager
+from servicex_app.object_store_manager import (
+    S3ObjectStoreManager,
+    XRootDStoreManager,
+    ObjectStoreManager,
+)
 from servicex_app.rabbit_adaptor import RabbitAdaptor
 from servicex_app.routes import add_routes
 from servicex_app.transformer_manager import TransformerManager
@@ -374,21 +378,30 @@ def create_app(
         if app.config["DID_FINDER_DEFAULT_SCHEME"] not in schemes:
             raise ValueError(f"Default DID Finder Scheme not listed in {schemes}")
 
+        object_store: ObjectStoreManager | None
         if app.config["OBJECT_STORE_ENABLED"]:
             if not provided_object_store:
-                if "MINIO_ENCRYPT" in app.config:
-                    if isinstance(app.config["MINIO_ENCRYPT"], bool):
-                        use_https = app.config["MINIO_ENCRYPT"]
+                if app.config["OBJECT_STORE_PROTOCOL"] == "s3":
+                    if "MINIO_ENCRYPT" in app.config:
+                        if isinstance(app.config["MINIO_ENCRYPT"], bool):
+                            use_https = app.config["MINIO_ENCRYPT"]
+                        else:
+                            use_https = strtobool(app.config["MINIO_ENCRYPT"])
                     else:
-                        use_https = strtobool(app.config["MINIO_ENCRYPT"])
-                else:
-                    use_https = False
-                object_store = ObjectStoreManager(
-                    app.config["MINIO_URL"],
-                    username=app.config["MINIO_ACCESS_KEY"],
-                    password=app.config["MINIO_SECRET_KEY"],
-                    use_https=use_https,
-                )
+                        use_https = False
+                    object_store = S3ObjectStoreManager(
+                        app.config["MINIO_URL"],
+                        username=app.config["MINIO_ACCESS_KEY"],
+                        password=app.config["MINIO_SECRET_KEY"],
+                        use_https=use_https,
+                    )
+                elif app.config["OBJECT_STORE_PROTOCOL"] == "xrootd":
+                    object_store = XRootDStoreManager(
+                        app.config["XROOTD_STORE_HOST"],
+                        app.config["XROOTD_STORE_PATH"],
+                    )
+                else:  # pragma: no cover
+                    raise RuntimeError("Invalid ")
             else:
                 object_store = provided_object_store
         else:
