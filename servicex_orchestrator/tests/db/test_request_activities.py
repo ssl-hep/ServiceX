@@ -11,10 +11,14 @@ from servicex_orchestrator.activities.request_status import RequestActivities
 from servicex_orchestrator.models import (
     FILE_FAILURE,
     FILE_SUCCESS,
+    LOOKUP_BAD_NAME,
     LOOKUP_COMPLETE,
+    LOOKUP_DOES_NOT_EXIST,
+    LOOKUP_INTERNAL_FAILURE,
     REQUEST_BAD_DATASET,
     REQUEST_CANCELED,
     REQUEST_COMPLETE,
+    REQUEST_FATAL,
     ClaimBatchInput,
     FileResult,
     FinalizeInput,
@@ -390,6 +394,58 @@ async def test_finalize_with_a_message_and_only_once(requests_, seed):
     assert await _request(seed, request_id) == first
     assert tuple(first)[:6] == (REQUEST_BAD_DATASET, 0, 0, 0, 0, message)
     assert first.finish_time is not None
+
+
+GENERIC = "dataset lookup failed: does_not_exist"
+
+
+async def _finalized_description(requests_, seed, status, lookup, error):
+    """failure_description of a request finalized as `status`, whose dataset has this
+    lookup status and error."""
+    # Another failed dataset, whose text must never be picked up.
+    await seed.dataset(LOOKUP_DOES_NOT_EXIST, lookup_error="another dataset's error")
+    dataset_id = await seed.dataset(lookup, lookup_error=error)
+    request_id = await seed.request(dataset_id, status="lookup")
+    await run(
+        requests_.finalize_request, FinalizeInput(request_id, status, 0, 0, GENERIC)
+    )
+    row = await _request(seed, request_id)
+    assert row.status == status
+    return row.failure_description
+
+
+@pytest.mark.parametrize("lookup", [LOOKUP_DOES_NOT_EXIST, LOOKUP_BAD_NAME])
+async def test_finalize_bad_dataset_gives_the_lookup_error(requests_, seed, lookup):
+    description = await _finalized_description(
+        requests_, seed, REQUEST_BAD_DATASET, lookup, "mc23:foo not found"
+    )
+    assert description == "mc23:foo not found"
+
+
+@pytest.mark.parametrize(
+    "lookup, error",
+    [
+        (LOOKUP_DOES_NOT_EXIST, None),
+        (LOOKUP_DOES_NOT_EXIST, ""),
+        # Another request has looked the dataset up again since.
+        ("looking", None),
+        (LOOKUP_INTERNAL_FAILURE, "AuthFailed: internal details"),
+    ],
+)
+async def test_finalize_bad_dataset_falls_back(requests_, seed, lookup, error):
+    description = await _finalized_description(
+        requests_, seed, REQUEST_BAD_DATASET, lookup, error
+    )
+    assert description == GENERIC
+
+
+@pytest.mark.parametrize("status", [REQUEST_FATAL, REQUEST_CANCELED])
+@pytest.mark.parametrize("lookup", [LOOKUP_INTERNAL_FAILURE, LOOKUP_DOES_NOT_EXIST])
+async def test_finalize_otherwise_keeps_the_message(requests_, seed, status, lookup):
+    description = await _finalized_description(
+        requests_, seed, status, lookup, "AuthFailed: internal details"
+    )
+    assert description == GENERIC
 
 
 async def test_finalize_leaves_a_request_the_app_canceled(requests_, seed):

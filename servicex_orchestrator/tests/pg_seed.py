@@ -7,6 +7,7 @@ and CONTRACT_ORCHESTRATOR_URL.
 import os
 import uuid
 from dataclasses import dataclass, field
+from typing import Optional
 
 import pytest
 from sqlalchemy import text
@@ -50,19 +51,24 @@ class Seeder:
     requests: list[str] = field(default_factory=list)
 
     async def dataset(
-        self, status: str = "looking", stale: bool = False, did_finder: str = "rucio"
+        self,
+        status: str = "looking",
+        stale: bool = False,
+        did_finder: str = "rucio",
+        lookup_error: Optional[str] = None,
     ) -> int:
         async with self.admin.begin() as conn:
             dataset_id = await conn.scalar(
                 text(
                     "INSERT INTO datasets (name, last_used, last_updated, did_finder, "
-                    "lookup_status, stale, n_files, size, events) VALUES (:n, now(), "
-                    "now(), :f, :s, :stale, 0, 0, 0) RETURNING id"
+                    "lookup_status, lookup_error, stale, n_files, size, events) VALUES "
+                    "(:n, now(), now(), :f, :s, :e, :stale, 0, 0, 0) RETURNING id"
                 ),
                 {
                     "n": f"{did_finder}://db-test:{uuid.uuid4()}",
                     "f": did_finder,
                     "s": status,
+                    "e": lookup_error,
                     "stale": stale,
                 },
             )

@@ -48,6 +48,29 @@ class TestDatasetDetail(WebTestBase):
         assert template.name == "dataset.html"
         assert context["ds"] is ds
 
+    @mark.parametrize(
+        "status",
+        [
+            DatasetStatus.does_not_exist,
+            DatasetStatus.bad_name,
+            DatasetStatus.internal_failure,
+        ],
+    )
+    def test_shows_the_lookup_error_escaped(
+        self, client, user, mock_find_by_id, status
+    ):
+        mock_find_by_id.return_value = self._fake_dataset(
+            lookup_status=status, lookup_error="<script>alert(1)</script> not found"
+        )
+        html = self._get(client).data.decode()
+        assert "Lookup Error" in html
+        assert "&lt;script&gt;alert(1)&lt;/script&gt; not found</dd>" in html
+        assert "<script>alert(1)" not in html
+
+    def test_no_lookup_error(self, client, user, mock_find_by_id):
+        mock_find_by_id.return_value = self._fake_dataset()
+        assert "Lookup Error" not in self._get(client).data.decode()
+
     def test_missing_dataset_returns_404(self, client, user, mock_find_by_id):
         mock_find_by_id.return_value = None
         response: Response = client.get(

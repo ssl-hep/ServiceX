@@ -53,6 +53,11 @@
     <dt class="col-sm-3">Lookup Status</dt>
     <dd class="col-sm-9">{{ ds.lookup_status.value if ds.lookup_status else '-' }}</dd>
 
+    {% if ds.lookup_error %}
+    <dt class="col-sm-3">Lookup Error</dt>
+    <dd class="col-sm-9" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ ds.lookup_error }}</dd>
+    {% endif %}
+
     <dt class="col-sm-3">Files</dt>
     <dd class="col-sm-9">{{ humanize.intcomma(ds.n_files or 0) }}</dd>
 

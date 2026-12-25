@@ -164,6 +164,7 @@ async def test_updates_its_dataset_columns(orchestrator, seeded):
             .where(datasets.c.id == seeded["dataset_id"])
             .values(
                 lookup_status="internal_failure",
+                lookup_error="LookupFailed: no answer",
                 n_files=2,
                 size=2_000_000,
                 events=20_000,

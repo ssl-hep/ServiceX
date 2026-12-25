@@ -73,7 +73,14 @@ class TableGrant:
 ORCHESTRATOR_TABLES: dict[str, TableGrant] = {
     "datasets": TableGrant(
         select=ALL,
-        update=("lookup_status", "n_files", "size", "events", "last_updated"),
+        update=(
+            "lookup_status",
+            "lookup_error",
+            "n_files",
+            "size",
+            "events",
+            "last_updated",
+        ),
     ),
     "files": TableGrant(select=ALL),
     "requests": TableGrant(

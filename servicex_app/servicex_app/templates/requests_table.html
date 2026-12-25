@@ -122,7 +122,7 @@
             $(`#files-failed-wrapper-${req_id}`).show();
             $(`#files-failed-${req_id}`).text(failed);
           }
-          if (status === "Complete" || status === "Fatal" || status === "Canceled") {
+          if (status === "Complete" || status === "Fatal" || status === "Canceled" || status === "Bad Dataset") {
             watched.delete(req_id);
             $(`#progress-${req_id}`).remove();
             $(`#cancel-${req_id}`).remove();

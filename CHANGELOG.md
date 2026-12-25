@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`orchestrator.pilot.temporal.ingress`, off by default): an ingress-nginx Ingress that requires
   a client certificate and allows only the calls a pilot makes, with certificates from your own
   Secrets or cert-manager.
+- When a dataset doesn't exist or its name is invalid, the request's failure description is now the
+  DID finder's own message. The dataset page shows why the last lookup failed (new column
+  `datasets.lookup_error`).
 
 ### Changed
 - Every transform request runs as a Temporal workflow on the ServiceX orchestrator, and every
@@ -42,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A transformer pilot told to stop (a node drain or eviction) gives its file 270 s of the pod's
   300 s grace period to finish. It used to give up after 25 s.
+- The dashboard treats a `Bad Dataset` request as finished: it stops polling it and removes its
+  Cancel button.
 
 ### Removed
 - RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery

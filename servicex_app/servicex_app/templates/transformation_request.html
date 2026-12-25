@@ -77,7 +77,7 @@
 
     {% if req.failure_description %}
     <dt class="col-sm-3">Failure Description</dt>
-    <dd class="col-sm-9">{{ req.failure_description }} s</dd>
+    <dd class="col-sm-9">{{ req.failure_description }}</dd>
     {% endif %}
 
       <dt class="col-sm-3"><a href="{{ create_kibana_link(req.request_id, "ERROR") }}" target="_blank">

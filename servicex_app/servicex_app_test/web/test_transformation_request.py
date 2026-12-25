@@ -70,6 +70,14 @@ class TestTransformationRequest(WebTestBase):
         assert template.name == self.template_name
         assert context["req"] == mock_tr
 
+    def test_failure_description(self, client, mock_tr: TransformRequest):
+        mock_tr.failure_description = "<b>mc23:foo</b> not found"
+        resp: Response = client.get(url_for(self.endpoint, id_=mock_tr.id))
+        assert resp.status_code == 200
+        assert (
+            ">&lt;b&gt;mc23:foo&lt;/b&gt; not found</dd>" in resp.data.decode()
+        ), "escaped, with nothing after it"
+
     def test_404(self, client, mock_tr_cls):
         mock_tr_cls.lookup.return_value = None
         resp: Response = client.get(url_for(self.endpoint, id_=1))

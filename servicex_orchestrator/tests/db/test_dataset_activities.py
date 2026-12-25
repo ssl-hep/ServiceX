@@ -11,7 +11,9 @@ from servicex_orchestrator.activities.request_status import RequestActivities
 from servicex_orchestrator.models import (
     DATASET_MISSING,
     LOOKUP_COMPLETE,
+    LOOKUP_DOES_NOT_EXIST,
     LOOKUP_FAILURE_STATUSES,
+    LOOKUP_INTERNAL_FAILURE,
     GetDatasetInput,
     LookupSummary,
     MarkDatasetFailedInput,
@@ -36,6 +38,16 @@ def requests_(orchestrator):
 
 async def run(fn, *args):
     return await ActivityEnvironment().run(fn, *args)
+
+
+async def _lookup(seed, dataset_id):
+    """The row's (lookup_status, lookup_error)."""
+    return tuple(
+        await seed.row(
+            "SELECT lookup_status, lookup_error FROM datasets WHERE id = :d",
+            d=dataset_id,
+        )
+    )
 
 
 def _get(dataset_id, scheme="rucio"):
@@ -118,6 +130,18 @@ async def test_mark_looking_never_uncompletes(datasets, seed):
     assert status == LOOKUP_COMPLETE
 
 
+async def test_mark_looking_clears_the_last_error(datasets, seed):
+    dataset_id = await seed.dataset(LOOKUP_DOES_NOT_EXIST, lookup_error="not found")
+    await run(datasets.mark_dataset_looking, dataset_id)
+    assert await _lookup(seed, dataset_id) == ("looking", None)
+
+
+async def test_mark_complete_clears_the_last_error(datasets, seed):
+    dataset_id = await seed.dataset("looking", lookup_error="not found")
+    await run(datasets.mark_dataset_complete, dataset_id, LookupSummary(0, 0))
+    assert await _lookup(seed, dataset_id) == (LOOKUP_COMPLETE, None)
+
+
 async def test_mark_complete_counts_the_files_and_is_idempotent(datasets, seed):
     dataset_id = await seed.dataset("looking")
     await seed.files(dataset_id, ["a", "b", "c"], size=1000, events=10)
@@ -170,6 +194,28 @@ async def test_mark_failed(datasets, seed, status):
         )
         == status
     )
+
+
+@pytest.mark.parametrize(
+    "status, message, saved",
+    [
+        (
+            LOOKUP_DOES_NOT_EXIST,
+            "DatasetNotFound: NoSuchDatasetException: mc23:foo not found",
+            "mc23:foo not found",
+        ),
+        (LOOKUP_DOES_NOT_EXIST, "DatasetNotFound: a\x00b", "ab"),
+        (LOOKUP_DOES_NOT_EXIST, "DatasetNotFound: ", None),
+        (LOOKUP_INTERNAL_FAILURE, "AuthFailed: no proxy", "AuthFailed: no proxy"),
+    ],
+)
+async def test_mark_failed_saves_the_error(datasets, seed, status, message, saved):
+    dataset_id = await seed.dataset("looking", lookup_error="an older error")
+    await run(
+        datasets.mark_dataset_failed,
+        MarkDatasetFailedInput(dataset_id, status, message),
+    )
+    assert await _lookup(seed, dataset_id) == (status, saved)
 
 
 async def test_mark_failed_rejects_other_statuses(datasets, seed):

@@ -17,8 +17,8 @@ def test_grant_statements_reset_then_grant():
     ]
     grants = statements[5:]
     assert (
-        'GRANT SELECT, UPDATE ("lookup_status", "n_files", "size", "events", '
-        f'"last_updated") ON TABLE datasets TO {r}'
+        'GRANT SELECT, UPDATE ("lookup_status", "lookup_error", "n_files", "size", '
+        f'"events", "last_updated") ON TABLE datasets TO {r}'
     ) in grants
     assert f"GRANT SELECT ON TABLE files TO {r}" in grants
     assert f"GRANT SELECT, INSERT, UPDATE ON TABLE transform_result TO {r}" in grants

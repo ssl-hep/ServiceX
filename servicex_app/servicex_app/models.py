@@ -533,6 +533,8 @@ class Dataset(db.Model):
     size = db.Column(db.BigInteger, default=0, nullable=True)
     events = db.Column(db.BigInteger, default=0, nullable=True)
     lookup_status = db.Column(db.Enum(DatasetStatus), nullable=False)
+    # Why the last lookup failed; NULL otherwise. Written by the orchestrator.
+    lookup_error = db.Column(db.Text(), nullable=True)
     stale = db.Column(db.Boolean, default=False, nullable=False)
 
     files = relationship("DatasetFile", back_populates="dataset")

@@ -6,13 +6,14 @@ and passes them in as absolute values. (record_file_result also moves the counte
 a file at a time, while the request runs.)
 """
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 from temporalio import activity
 
-from servicex_orchestrator.activities.datasets import utc_now
-from servicex_orchestrator.db.tables import requests
+from servicex_orchestrator.activities.datasets import USER_LOOKUP_ERRORS, utc_now
+from servicex_orchestrator.db.tables import datasets, requests
 from servicex_orchestrator.models import (
+    REQUEST_BAD_DATASET,
     REQUEST_RUNNING,
     FinalizeInput,
     MarkRequestRunningInput,
@@ -25,6 +26,23 @@ from servicex_orchestrator.models import (
 # "running" is among them: submit already sets it for a complete dataset, and the
 # file count still has to be written.
 NOT_FINISHED = ("submitted", "pending_lookup", "lookup", "running")
+
+
+def _lookup_error():
+    """The text of the request's failed lookup, or NULL if there is none to show.
+
+    The dataset's status is checked again because another request may have restarted the
+    lookup since. Its row could then hold the text of an internal_failure.
+    """
+    return (
+        select(func.nullif(datasets.c.lookup_error, ""))
+        .where(
+            datasets.c.id == requests.c.did_id,
+            datasets.c.lookup_status.in_(USER_LOOKUP_ERRORS),
+        )
+        .correlate(requests)
+        .scalar_subquery()
+    )
 
 
 class RequestActivities:
@@ -109,6 +127,9 @@ class RequestActivities:
         Only a request that hasn't finished is updated: a retry finds it finished
         and leaves finish_time as first written, and a request the app already
         ended (canceled) keeps the app's record.
+
+        A bad dataset's message is replaced by the DID finder's own, read from the
+        dataset row in the same statement.
         """
         values = dict(
             status=input.status,
@@ -119,7 +140,11 @@ class RequestActivities:
             total_bytes=input.total_bytes,
         )
         if input.message is not None:
-            values["failure_description"] = input.message
+            values["failure_description"] = (
+                func.coalesce(_lookup_error(), input.message)
+                if input.status == REQUEST_BAD_DATASET
+                else input.message
+            )
         statement = (
             update(requests)
             .where(
@@ -127,17 +152,18 @@ class RequestActivities:
                 requests.c.status.in_(NOT_FINISHED),
             )
             .values(**values)
+            .returning(requests.c.failure_description)
         )
         async with self.engine.begin() as conn:
-            result = await conn.execute(statement)
-        if result.rowcount:
+            row = (await conn.execute(statement)).one_or_none()
+        if row is not None:
             activity.logger.info(
                 "Request %s %s: %d files completed, %d failed%s",
                 input.request_id,
                 input.status,
                 input.files_completed,
                 input.files_failed,
-                f" ({input.message})" if input.message else "",
+                f" ({row.failure_description})" if row.failure_description else "",
             )
         else:
             activity.logger.info(

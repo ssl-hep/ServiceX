@@ -2,11 +2,13 @@
 
 The app creates `datasets` rows at submit and owns `files` (the DID finders PUT files
 to it), so these only read the row and write the orchestrator's columns:
-`lookup_status`, `n_files`, `size`, `events` and `last_updated`. Each activity is one
-idempotent statement (see the README, "Rules for DB activities").
+`lookup_status`, `lookup_error`, `n_files`, `size`, `events` and `last_updated`. Each
+activity is one idempotent statement (see the README, "Rules for DB activities").
 """
 
+import re
 from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -15,8 +17,12 @@ from temporalio.exceptions import ApplicationError
 
 from servicex_orchestrator.db.tables import datasets, files
 from servicex_orchestrator.models import (
+    BAD_DID,
     DATASET_MISSING,
+    DATASET_NOT_FOUND,
+    LOOKUP_BAD_NAME,
     LOOKUP_COMPLETE,
+    LOOKUP_DOES_NOT_EXIST,
     LOOKUP_FAILURE_STATUSES,
     DatasetInfo,
     GetDatasetInput,
@@ -25,6 +31,27 @@ from servicex_orchestrator.models import (
 )
 
 LOOKUP_LOOKING = "looking"
+
+# Failures that are the user's to fix, so their text goes on the request. The text of an
+# internal_failure may hold internal details.
+USER_LOOKUP_ERRORS = (LOOKUP_DOES_NOT_EXIST, LOOKUP_BAD_NAME)
+
+# What the lookup workflow (the error type) and the DID finder lib (its exception's
+# name) put before the finder's own message.
+_ERROR_NAMES = re.compile(rf"^(?:{DATASET_NOT_FOUND}|{BAD_DID}): (?:\w+Exception: )?")
+
+
+def lookup_error_text(status: str, message: str) -> Optional[str]:
+    """What to save as `datasets.lookup_error`, or None if the message says nothing.
+
+    For a dataset that doesn't exist or has a bad name, that is the DID finder's message
+    alone: the status already says what kind of error it is.
+    """
+    # Postgres refuses NUL in text, and the activity would be retried forever.
+    text = message.replace("\x00", "")
+    if status in USER_LOOKUP_ERRORS:
+        text = _ERROR_NAMES.sub("", text)
+    return text.strip() or None
 
 
 def utc_now() -> datetime:
@@ -125,7 +152,7 @@ class DatasetActivities:
                 datasets.c.id == dataset_id,
                 datasets.c.lookup_status != LOOKUP_COMPLETE,
             )
-            .values(lookup_status=LOOKUP_LOOKING)
+            .values(lookup_status=LOOKUP_LOOKING, lookup_error=None)
         )
         async with self.engine.begin() as conn:
             result = await conn.execute(statement)
@@ -151,6 +178,7 @@ class DatasetActivities:
             .where(datasets.c.id == dataset_id)
             .values(
                 lookup_status=LOOKUP_COMPLETE,
+                lookup_error=None,
                 n_files=_file_count(dataset_id),
                 size=_file_sum(files.c.file_size, dataset_id),
                 events=_file_sum(files.c.file_events, dataset_id),
@@ -196,8 +224,8 @@ class DatasetActivities:
 
     @activity.defn
     async def mark_dataset_failed(self, input: MarkDatasetFailedInput) -> None:
-        """Record a failed lookup. The app has no column for the message, so it goes
-        to the dataset's log records (shown on the dataset page)."""
+        """Record a failed lookup and why. The full message also goes to the dataset's
+        log records."""
         extra = {"dataset_id": input.dataset_id}
         if input.status not in LOOKUP_FAILURE_STATUSES:
             raise ApplicationError(
@@ -208,7 +236,11 @@ class DatasetActivities:
         statement = (
             update(datasets)
             .where(datasets.c.id == input.dataset_id)
-            .values(lookup_status=input.status, last_updated=utc_now())
+            .values(
+                lookup_status=input.status,
+                lookup_error=lookup_error_text(input.status, input.message),
+                last_updated=utc_now(),
+            )
         )
         async with self.engine.begin() as conn:
             await conn.execute(statement)
