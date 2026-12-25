@@ -200,6 +200,9 @@ spec:
           - name: users
             mountPath: /default_users
           {{ end }}
+          - name: x509-secret
+            mountPath: /etc/grid-security-ro
+            readOnly: true
 
         ports:
           - containerPort: 5000
@@ -223,3 +226,7 @@ spec:
           secret:
             secretName: users
         {{ end }}
+        - name: x509-secret
+          secret:
+            defaultMode: 288
+            secretName: x509-proxy

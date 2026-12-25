@@ -84,7 +84,7 @@ class XRootDStoreManager(ObjectStoreManager):
         import fsspec
 
         self.path = path
-        storage_options = {"host": host}
+        storage_options: dict[str, str] = {"hostid": host}
         xrd_user = username if username else os.environ.get("MINIO_ACCESS_KEY")
         xrd_pass = password if password else os.environ.get("MINIO_SECRET_KEY")
         if xrd_user is not None:

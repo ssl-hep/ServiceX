@@ -12,6 +12,8 @@ do
     fi
 done
 
+./proxy_exporter.sh
+
 mkdir instance
 # SQLite doesn't handle migrations, so rely on SQLAlchmy table creation
 if grep "sqlite://" $APP_CONFIG_FILE; then

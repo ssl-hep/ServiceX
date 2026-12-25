@@ -128,7 +128,7 @@ class ObjectStoreManager:
                 "OSM > created object.",
                 extra={
                     "request_id": bucket,
-                    "object_name": result.object_name,
+                    "object_name": object_name,
                 },
             )
 
