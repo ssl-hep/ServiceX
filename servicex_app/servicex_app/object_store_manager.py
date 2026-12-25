@@ -33,15 +33,15 @@ import os
 class ObjectStoreManager(ABC):
     @abstractmethod
     def create_bucket(self, bucket_name):
-        pass
+        """Create an output directory"""
 
     @abstractmethod
     def list_buckets(self):
-        pass
+        """List all output directories"""
 
     @abstractmethod
     def delete_bucket_and_contents(self, bucket_name):
-        pass
+        """Delete an output directory and its contents"""
 
 
 class S3ObjectStoreManager(ObjectStoreManager):
