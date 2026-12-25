@@ -168,7 +168,8 @@ Signals, queries and updates:
    `lookup_finished("complete")` to the subscribers.
 4. On a non-retryable `DatasetNotFound` or `BadDID` error: mark the dataset
    `does_not_exist` / `bad_name` and notify subscribers, which then end as `bad_dataset`.
-   On exhausted retries: mark it `internal_failure`.
+   On exhausted retries: mark it `internal_failure`. The reason is saved in
+   `datasets.lookup_error` (§8.2), and the next lookup clears it.
 5. The dataset row is the cache, so the workflow ends when the lookup ends. A new request
    for a `complete` dataset never starts one. A `stale` dataset gets a new row and
    therefore a new lookup.
@@ -630,13 +631,14 @@ replicas.
 
 ## 8. Agent-assisted diagnosis
 
-> Status: not started. This section is the design; nothing below is implemented yet.
+> Status: only the first part of §8.2 is implemented: users see the real lookup error.
+> The rest of this section is the design.
 > It covers the integration only. The prompts, and what makes a good suggestion, come
 > later. The first case is a failed dataset lookup; §8.10 lists the later ones.
 
-When a lookup fails today, the user gets "dataset lookup failed: does_not_exist", and
-someone who knows Rucio has to work out why. Instead, an LLM looks into the failure,
-suggests a fix, and the user can discuss it in the dashboard.
+When a lookup fails today, the user gets the DID finder's message, such as "mc23:foo not
+found", and someone who knows Rucio has to work out why. Instead, an LLM looks into the
+failure, suggests a fix, and the user can discuss it in the dashboard.
 
 **Principles**
 
@@ -688,12 +690,25 @@ serves both.
 
 ### 8.2 Notice the error
 
-This step is worth doing without an LLM. What happens today:
+This step is worth doing without an LLM.
 
-| Case | Today | Change |
-|---|---|---|
-| `NoSuchDatasetException` | Dataset `does_not_exist`, request `bad_dataset`. The error text goes only to the logs, because no column holds it | Save it in a new `datasets.lookup_error`, and use it in `failure_description` |
-| Zero files | Dataset `complete`, request `complete` with 0 files. The empty result stays cached | Dataset `empty`, request `bad_dataset`, "the dataset has no files" |
+| Case | Before | Change | Status |
+|---|---|---|---|
+| `NoSuchDatasetException`, `BadDatasetNameException` | Dataset `does_not_exist` or `bad_name`, request `bad_dataset`. The error text goes only to the logs, because no column holds it | Save it in a new `datasets.lookup_error`, and use it in `failure_description` | Done |
+| Zero files | Dataset `complete`, request `complete` with 0 files. The empty result stays cached | Dataset `empty`, request `bad_dataset`, "the dataset has no files" | Not started |
+
+**The error text (done, migration `v1_12_0`)**
+
+- `mark_dataset_failed` saves the text, without the error names that the workflow and the
+  DID finder lib put in front of it. A new lookup clears it.
+- `finalize_request` reads it through `requests.did_id`, so the workflows and their signals
+  didn't change. Without a text, the request keeps the generic message.
+- The text of an `internal_failure` is saved too, and shown on the dataset page. It stays
+  off the request, because it may hold internal details.
+- **Dashboard fix:** `requests_table.html` didn't treat `Bad Dataset` as finished, so it
+  kept polling the request, and showed its Cancel button, until the page was reloaded.
+
+**Zero files (not started)**
 
 - **Zero files is decided in the orchestrator.** `mark_dataset_complete` already counts
   the rows in `files`. When there are none it writes `empty`, and it returns the status it
@@ -704,9 +719,10 @@ This step is worth doing without an LLM. What happens today:
 - An `empty` row is looked up again on the next submit, as `does_not_exist` already is:
   `is_lookup_required` is true for anything but `looking` and `complete`.
 - **A visible change for clients:** a request with zero files goes from `Complete` to
-  `Bad Dataset`. Check how the Python client handles that before it ships.
-- **Dashboard fix:** `requests_table.html` doesn't treat `Bad Dataset` as finished, so it
-  keeps polling the request, and shows its Cancel button, until the page is reloaded.
+  `Bad Dataset`. The Python client (3.4.0) treats `Bad Dataset` as finished, but maps the
+  dataset's status to a message with a fixed list, so `empty` would end in
+  `KeyError: 'empty'`. A client that knows `empty` has to be released first. The request
+  would also start to raise an exception, where today the client only warns.
 
 ### 8.3 Start the diagnosis
 
@@ -780,9 +796,14 @@ the agent loop, durable retries, and an MCP client. From its README and source
 Watch out for:
 
 - **Tracing uploads to OpenAI by default,** whatever endpoint the model uses, which
-  bypasses the site's choice of where data goes. With MLflow on, the OpenTelemetry option
-  replaces that exporter (§8.8). With MLflow off, call `set_tracing_disabled(True)`. Don't
-  use both: the call would also silence the MLflow traces.
+  bypasses the site's choice of where data goes. **`set_tracing_disabled(True)` does not
+  stop it:** the plugin installs its own trace provider, which ignores the call. The trial
+  caught this. Call `set_trace_processors([])` at startup, and with MLflow off also set
+  `OPENAI_AGENTS_DISABLE_TRACING=1`.
+- **A tool name the LLM makes up ends the run** by default. Set
+  `tool_not_found_behavior="return_error_to_model"`.
+- **Restarts lose spans that aren't sent yet.** The worker has to handle `SIGTERM`: finish
+  its activities, then flush the traces.
 - **It is moving fast.** It left the Temporal SDK for its own package, and 2.0 had
   breaking changes. Pin it. Turns last minutes, so few are open during an upgrade.
 
@@ -803,6 +824,38 @@ Watch out for:
    session. A worker restarted in the middle of a turn doesn't duplicate or lose spans.
    Run it against MLflow 3.17, through its service name if the trial is in the cluster.
 10. With MLflow down, the turn still answers.
+
+**Status (December 2026).** The trial is in `trials/agents_sdk`. All ten pass on a laptop,
+against a scripted LLM, a stand-in MCP server and a real MLflow 3.17.2, with
+`temporalio-openai-agents` 2.0.0. That settles the plumbing (3 to 10).
+
+Runs against real services used `qwen3-coder-next` at NCSA, the UChicago gateway and our own
+MLflow. The gateway accepts this MCP client with a portal token, and the token is not in the
+history (2). Tool calls work through the endpoint (1): asked about a realistic ATLAS name,
+the model used the tools every time. Asked about a placeholder (`user.someone:sample`), it
+used none in three runs out of three. In our MLflow each turn is one trace with the request
+id as its session, and turns survive both kinds of restart. Not shown there yet: a linked
+prompt version, because the prompt doesn't exist yet, and complete traces after a restart,
+because the check could not compare real runs. It now can.
+
+The answers are not yet good enough to act on. The question said that a dataset name was not
+found. In fact Rucio has that name, as the container of a dataset with a `_tid` suffix.
+The right answer is "this name exists, so something else went wrong". Over three runs the
+model recommended the `_tid` dataset, or the original name, or both at once while also saying
+that the original doesn't exist. With `rucio_get_did` allowed it checked the name it
+suggested, but never the name it was asked about. This is work for the prompt, the tool list
+and evaluation, not a reason to drop the SDK.
+
+Decided: ServiceX does not check suggested names itself. The prompt tells the model to look
+up a name in Rucio before recommending it, which needs `rucio_get_did` among the allowed
+tools. It should also look up the user's exact name first. The evaluation set needs names
+that really failed, and this one as a case where the name exists after all.
+A first draft of the prompt is in `trials/agents_sdk/trial/prompt.md`. It has a section on
+ATLAS names, which other experiments would replace. No real LLM has run it yet.
+
+- A graceful restart lost and repeated nothing: 8 turns, 6 of them open at the time.
+- After a `SIGKILL` every turn still finished. Its traces can lose spans from the last
+  moments: 2 of 8 were incomplete with spans sent every 500 ms, none of 32 with 100 ms.
 
 If it fails, the fallback is our own loop in the same workflow: one activity that calls
 the LLM with the `openai` package, one that calls an MCP tool. Nothing outside
@@ -902,8 +955,9 @@ could be added without changing the rest.
 
 We run MLflow 3.17, for prompt versions, traces and evaluation runs. Other sites may run
 their own. It is optional: with no `agent.mlflow.trackingUri`, the agent uses the prompt in
-its image and sends no traces. From the MLflow 3.17 source and the docs (December 2026),
-not yet run:
+its image and sends no traces. From the MLflow 3.17 source and the docs (December 2026).
+The trial (§8.5) confirmed the points on connection, traces and prompts, against a local
+MLflow 3.17.2:
 
 **Connection.** ServiceX uses only MLflow's HTTP API: for traces, prompts and feedback. It
 never gets credentials for MLflow's database, and MLflow never gets any for ours.
@@ -916,11 +970,21 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
   The option replaces the default list, so keep the names already in use. From 3.19,
   service names are allowed by default.
 - ServiceX signs in with a **service account and its token**, from a Secret in ServiceX's
-  own namespace (`agent.mlflow.existingSecret`). The MLflow client reads it from
-  `MLFLOW_TRACKING_TOKEN`. The trace exporter doesn't use that client, so it needs its own
-  `Authorization: Bearer` header, along with `x-mlflow-experiment-id`.
-- MLflow 3.17's built-in sign-in takes a username and password, not a bearer token. For
-  sites that use it, the Secret can hold those instead.
+  own namespace (`agent.mlflow.existingSecret`). Our MLflow signs people in with the
+  `mlflow-oidc-auth` add-on. A token issued there is sent as a **password**: the Secret
+  holds `MLFLOW_TRACKING_USERNAME` (the account) and `MLFLOW_TRACKING_PASSWORD` (the token).
+  The add-on takes `MLFLOW_TRACKING_TOKEN`, a bearer token, only from an identity provider
+  or Kubernetes. Its docs prefer those for services, since they are short-lived.
+- The trace exporter doesn't use the MLflow client, so it needs its own `Authorization`
+  header, along with `x-mlflow-experiment-id`.
+- **The MLflow client reports usage to `mlflow-telemetry.io`.** Set
+  `MLFLOW_DISABLE_TELEMETRY=true` wherever we use it.
+- The client also retries for minutes by default. Set `MLFLOW_HTTP_REQUEST_MAX_RETRIES=1`
+  and a short `MLFLOW_HTTP_REQUEST_TIMEOUT`, since a new diagnosis waits for its prompt.
+- Tag the trace and link its prompt only after the answer is saved. With MLflow down, the
+  retries would otherwise delay the answer by several seconds.
+- MLflow 3.17's built-in sign-in also takes a username and password, so the same Secret
+  works for sites that use it.
 - The account needs `EDIT` on the agent's experiment (send traces, link prompts, record
   votes) and `READ` on the prompt. `EDIT` on the prompt would let it move the production
   alias, and it needs no right to delete traces.
@@ -938,7 +1002,7 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
   the Agents SDK, but it wraps the runner, which here is inside the workflow. Nothing in
   it handles replay, so we expect duplicate spans.
 - **Upgrade to 3.19 before collecting traces in earnest.** Until then, MLflow doesn't store
-  the type of spans that arrive this way, so the experiment's tool-call charts can show
+  the type of spans that arrive this way (3.17.2 left it empty for all of ours), so the experiment's tool-call charts can show
   zero. Single traces look right. The fix doesn't repair traces already stored.
 
 **Prompts.** The prompt registry has immutable versions, and aliases that can be moved.
@@ -1032,7 +1096,9 @@ of our tables, and we build no page for reviewing what the agent did.
 
 ### 8.10 Order of work
 
-1. Notice the error (§8.2): `empty`, `lookup_error`, the dashboard fix. Useful with no LLM.
+1. Notice the error (§8.2), in two parts. Useful with no LLM.
+   - First `lookup_error` and the dashboard fix. *Done.*
+   - Then `empty`, once a Python client that knows it is released.
 2. The Agents SDK trial (§8.5). It depends on nothing in step 1, so it can run alongside.
    It includes tracing to MLflow. Ask the AF team about a ServiceX account at the same
    time.

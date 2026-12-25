@@ -27,11 +27,16 @@ from servicex_orchestrator.activities import (
 from servicex_orchestrator.activities.stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS
 from servicex_orchestrator.config import did_finder_task_queue
 from servicex_orchestrator.models import (
+    AUTH_FAILED,
+    BAD_DID,
     DATASET_NOT_FOUND,
+    LOOKUP_BAD_NAME,
     LOOKUP_COMPLETE,
     LOOKUP_DOES_NOT_EXIST,
+    LOOKUP_INTERNAL_FAILURE,
     REQUEST_BAD_DATASET,
     REQUEST_COMPLETE,
+    REQUEST_FATAL,
     LookupInput,
     LookupSummary,
     TransformRequestInput,
@@ -159,6 +164,12 @@ async def _dataset(seed, dataset_id):
     )
 
 
+async def _lookup_error(seed, dataset_id):
+    return await seed.scalar(
+        "SELECT lookup_error FROM datasets WHERE id = :d", d=dataset_id
+    )
+
+
 async def _request(seed, request_id):
     return await seed.row(
         "SELECT status, files, files_completed, files_failed, total_events, "
@@ -214,7 +225,9 @@ async def test_dataset_not_found(env, orchestrator, seed):
         seed,
         n_files=0,
         error=ApplicationError(
-            "no such DID", type=DATASET_NOT_FOUND, non_retryable=True
+            "NoSuchDatasetException: scope:some.dataset not found",
+            type=DATASET_NOT_FOUND,
+            non_retryable=True,
         ),
     )
     request_id = await _submit(seed, dataset_id)
@@ -232,10 +245,82 @@ async def test_dataset_not_found(env, orchestrator, seed):
         0,
         0,
         0,
-        "dataset lookup failed: does_not_exist",
+        "scope:some.dataset not found",
         True,
         0,
     )
+    assert await _lookup_error(seed, dataset_id) == "scope:some.dataset not found"
+
+
+async def test_bad_name(env, orchestrator, seed):
+    dataset_id = await seed.dataset("looking")
+    error = ApplicationError(
+        "BadDatasetNameException: no scope in some.dataset",
+        type=BAD_DID,
+        non_retryable=True,
+    )
+    request_id = await _submit(seed, dataset_id)
+    finder = FakeFinder(seed, n_files=0, error=error)
+    async with _workers(env, orchestrator, finder) as task_queue:
+        await _run(env, task_queue, request_id, dataset_id)
+
+    assert (await _dataset(seed, dataset_id)).lookup_status == LOOKUP_BAD_NAME
+    request = await _request(seed, request_id)
+    assert (request.status, request.failure_description) == (
+        REQUEST_BAD_DATASET,
+        "no scope in some.dataset",
+    )
+
+
+async def test_internal_failure_keeps_its_text_off_the_request(env, orchestrator, seed):
+    dataset_id = await seed.dataset("looking")
+    error = ApplicationError(
+        "AuthFailedException: /etc/proxy", type=AUTH_FAILED, non_retryable=True
+    )
+    request_id = await _submit(seed, dataset_id)
+    finder = FakeFinder(seed, n_files=0, error=error)
+    async with _workers(env, orchestrator, finder) as task_queue:
+        await _run(env, task_queue, request_id, dataset_id)
+
+    assert (await _dataset(seed, dataset_id)).lookup_status == LOOKUP_INTERNAL_FAILURE
+    assert (
+        await _lookup_error(seed, dataset_id)
+        == "AuthFailed: AuthFailedException: /etc/proxy"
+    )
+    request = await _request(seed, request_id)
+    assert (request.status, request.failure_description) == (
+        REQUEST_FATAL,
+        "dataset lookup failed: internal_failure",
+    )
+
+
+async def test_a_new_lookup_clears_the_error(env, orchestrator, seed):
+    """The dataset turns up on the next submit, which looks it up again."""
+    dataset_id = await seed.dataset("looking")
+    finder = FakeFinder(
+        seed,
+        n_files=5,
+        error=ApplicationError(
+            "NoSuchDatasetException: not found yet",
+            type=DATASET_NOT_FOUND,
+            non_retryable=True,
+        ),
+    )
+    first = await _submit(seed, dataset_id)
+    async with _workers(env, orchestrator, finder) as task_queue:
+        await _run(env, task_queue, first, dataset_id)
+        assert await _lookup_error(seed, dataset_id) == "not found yet"
+
+        finder.error = None
+        second = await _submit(seed, dataset_id)
+        await _run(env, task_queue, second, dataset_id)
+
+    assert finder.attempts == 2
+    assert (await _dataset(seed, dataset_id)).lookup_status == LOOKUP_COMPLETE
+    assert await _lookup_error(seed, dataset_id) is None
+    assert tuple(await _request(seed, second))[:-1] == _completed(5)
+    # The first request's record of why it failed stays.
+    assert (await _request(seed, first)).failure_description == "not found yet"
 
 
 async def test_retried_lookup_leaves_no_duplicate_files(env, orchestrator, seed):

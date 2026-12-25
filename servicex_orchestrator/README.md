@@ -27,8 +27,10 @@ Postgres: `activities/datasets.py` (`get_or_create_dataset`, `read_dataset`,
 A complete dataset row is a cache hit: the request starts no lookup.
 `mark_dataset_complete` counts `n_files`, `size` and `events` from the dataset's
 `files` rows, which is what the request transforms, rather than trusting the DID
-finder's summary of its last attempt. A failed lookup's message goes to the dataset's
-log records (shown on the dataset page); the app has no column for it.
+finder's summary of its last attempt. `mark_dataset_failed` saves why a lookup failed in
+`datasets.lookup_error`, which the dataset page shows; the next lookup clears it. For
+`does_not_exist` and `bad_name` that is the DID finder's own message, without the error
+names in front of it. The full message is in the dataset's log records.
 
 `claim_file_batch` reads the dataset's files past the request's cursor, up to the
 high-water mark the lookup signalled; it locks nothing, since the workflow's cursor is
@@ -43,6 +45,13 @@ file at a time. The request workflow also writes them as absolute values: after 
 batch (`record_request_progress`) and at the end (`finalize_request`, with
 `failure_description` when the request didn't complete). Both use the same rule, so
 they agree, and the final write is the workflow's.
+
+For a request that ends `bad_dataset`, `finalize_request` puts the dataset's
+`lookup_error` in `failure_description`, read through `requests.did_id` in the same
+statement. It keeps the workflow's generic message ("dataset lookup failed: ...") when
+there is no text, or when the dataset is no longer `does_not_exist` or `bad_name` because
+another request has restarted the lookup. An `internal_failure` ends the request `fatal`,
+always with the generic message, since its text may hold internal details.
 
 **The rest are stubs for now** (`activities/stubs.py`). Each one logs what it would
 do (`STUB launch_pilots: would create Jobs [...]`) and returns fake data: the stub DID
@@ -256,7 +265,7 @@ orchestrator needs `postgres.enabled=true`; the chart refuses to render it on SQ
 
 | | App writes | Orchestrator writes | Orchestrator reads |
 |---|---|---|---|
-| `datasets` | creates rows, `name`, `did_finder`, `last_used`, `stale` | `lookup_status`, `n_files`, `size`, `events`, `last_updated` | all |
+| `datasets` | creates rows, `name`, `did_finder`, `last_used`, `stale` | `lookup_status`, `lookup_error`, `n_files`, `size`, `events`, `last_updated` | all |
 | `files` | all inserts, as an upsert on `(dataset_id, file_key)` (DID finders PUT them to the app) | nothing | all |
 | `requests` | creates rows, every user-facing field (`status` and `files` at submit) | `status`, `files` (once the dataset's file count is known), `finish_time`, `files_completed`, `files_failed`, `total_events`, `total_bytes`, `failure_description`, `workflow_id`, `workflow_run_id` | those, plus `id`, `request_id`, `did_id` |
 | `transform_result` | nothing | all inserts and updates | all |

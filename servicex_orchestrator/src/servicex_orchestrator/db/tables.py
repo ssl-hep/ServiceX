@@ -28,7 +28,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ENUM
 
 # The oldest app migration this orchestrator works with.
-REQUIRED_SCHEMA_REVISION = "v1_10_0"
+REQUIRED_SCHEMA_REVISION = "v1_12_0"
 
 WRITES = {"writer": "orchestrator"}
 
@@ -60,6 +60,8 @@ datasets = Table(
     # A plain varchar in the database, not an enum: "internal_failure" is the
     # longest value at 16 characters.
     Column("lookup_status", String(16), nullable=False, info=WRITES),
+    # Why the last lookup failed; NULL otherwise.
+    Column("lookup_error", Text, nullable=True, info=WRITES),
     Column("n_files", Integer, nullable=True, info=WRITES),
     Column("size", BigInteger, nullable=True, info=WRITES),
     Column("events", BigInteger, nullable=True, info=WRITES),
