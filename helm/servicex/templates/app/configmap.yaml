@@ -163,6 +163,7 @@ data:
 
     {{ if .Values.objectStore.enabled }}
     OBJECT_STORE_ENABLED = True
+    OBJECT_STORE_PROTOCOL = 's3'
     # default to using a https connection to the client unless explicitly
     # turned off
       {{ if .Values.objectStore.publicClientUseTLS  }}
@@ -192,7 +193,11 @@ data:
       {{ end }}
     MINIO_ACCESS_KEY = '{{ .Values.minio.auth.rootUser }}'
     MINIO_SECRET_KEY = '{{ .Values.minio.auth.rootPassword }}'
-
+    {{ else if .Values.xrootdStore.enabled }}
+    OBJECT_STORE_ENABLED = True
+    OBJECT_STORE_PROTOCOL = 'xrootd'
+    XROOTD_STORE_HOST = '{{ .Values.xrootdStore.host }}'
+    XROOTD_STORE_PATH = '{{ .Values.xrootdStore.path }}'
     {{ else }}
     # no object store
     OBJECT_STORE_ENABLED = False

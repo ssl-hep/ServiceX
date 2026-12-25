@@ -35,25 +35,29 @@ from servicex_app.models import TransformRequest
 from servicex_app.resources.servicex_resource import ServiceXResource
 
 import boto3
+import urllib.parse
+import os.path
 
 
 class FileURLGeneratorInsecure(ServiceXResource):
     def __init__(self):
         super().__init__()
+        self.s3client = None
         # Add branches for different backends when relevant
-        # set up S3 client
-        endpoint_url = (
-            "https://"
-            if current_app.config.get("MINIO_ENCRYPT_PUBLIC", True)
-            else "http://"
-        ) + current_app.config["MINIO_PUBLIC_URL"]
-        self.s3client = boto3.client(
-            "s3",
-            endpoint_url=endpoint_url,
-            aws_access_key_id=current_app.config["MINIO_ACCESS_KEY"],
-            aws_secret_access_key=current_app.config["MINIO_SECRET_KEY"],
-            use_ssl=current_app.config.get("MINIO_ENCRYPT_PUBLIC", True),
-        )
+        if current_app.config.get("OBJECT_STORE_PROTOCOL") == "s3":
+            # set up S3 client
+            endpoint_url = (
+                "https://"
+                if current_app.config.get("MINIO_ENCRYPT_PUBLIC", True)
+                else "http://"
+            ) + current_app.config["MINIO_PUBLIC_URL"]
+            self.s3client = boto3.client(
+                "s3",
+                endpoint_url=endpoint_url,
+                aws_access_key_id=current_app.config["MINIO_ACCESS_KEY"],
+                aws_secret_access_key=current_app.config["MINIO_SECRET_KEY"],
+                use_ssl=current_app.config.get("MINIO_ENCRYPT_PUBLIC", True),
+            )
 
     def post(self):
         parser = reqparse.RequestParser()
@@ -97,18 +101,33 @@ class FileURLGeneratorInsecure(ServiceXResource):
             current_app.logger.error(msg, extra={"request_id": request_id})
             return {"message": msg}, 400
 
-        rv = {
-            f: (
-                self.s3client.generate_presigned_url(
-                    "get_object",
-                    Params={"Bucket": transform.output_path, "Key": f},
-                    ExpiresIn=expirydelta,
-                ),
-                {},
-                expiry,
-            )
-            for f in args["file_list"]
-        }
+        if self.s3client:
+            rv = {
+                f: (
+                    self.s3client.generate_presigned_url(
+                        "get_object",
+                        Params={"Bucket": transform.output_path, "Key": f},
+                        ExpiresIn=expirydelta,
+                    ),
+                    {},
+                    expiry,
+                )
+                for f in args["file_list"]
+            }
+        elif current_app.config["OBJECT_STORE_PROTOCOL"] == "xrootd":
+            rv = {
+                f: (
+                    urllib.parse.urlunparse(
+                        ("https", current_app.config["XROOTD_STORE_HOST"],
+                         os.path.join(transform.output_path, f),
+                         "", ""
+                         )
+                    )
+                )
+                for f in args["file_list"]
+            }
+        else:  # pragma: no cover
+            raise RuntimeError("Unconfigured object store protocol")
 
         return {"uris": rv}
 
