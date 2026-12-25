@@ -13,6 +13,7 @@ Temporal is the only orchestration path. The sections below are the original des
 | Max workers | Caps set in the cluster's Helm values: per request (`transformer.maxWorkers`) and, optionally, across all requests (`transformer.maxTotalWorkers`, handed out oldest request first by `WorkerBudgetWorkflow`). The user's `workers` argument is no longer used to size the pool |
 | Worker lifecycle | Workers run as Kubernetes Jobs: pilots that exit when idle, not a Deployment |
 | Output object names | Change them as needed. Names are derived from the input file's identity, not the replica |
+| LLM diagnosis of failures | Runs after the request has failed and never changes the outcome. First for dataset lookups (§8) |
 
 ## 1. Goals
 
@@ -624,146 +625,436 @@ replicas.
   today.
 - Dataset errors make the request `bad_dataset`. Infrastructure failure past every retry
   makes it `fatal`, with the cause stored on the request.
-- Before a request ends `bad_dataset` or `fatal`, an LLM agent can diagnose the cause
-  (§8).
+- After a request ends `bad_dataset`, an LLM agent can diagnose the cause and discuss it
+  with the user (§8). It never changes how the request ends.
 
 ## 8. Agent-assisted diagnosis
 
 > Status: not started. This section is the design; nothing below is implemented yet.
+> It covers the integration only. The prompts, and what makes a good suggestion, come
+> later. The first case is a failed dataset lookup; §8.10 lists the later ones.
 
-When a request fails today, the user gets a terse status, and someone who knows Rucio,
-AMI and the code generators has to work out why. An LLM agent with read access to those
-systems can do much of that work, at the moment the failure happens. The two cases we
-start with:
+When a lookup fails today, the user gets "dataset lookup failed: does_not_exist", and
+someone who knows Rucio has to work out why. Instead, an LLM looks into the failure,
+suggests a fix, and the user can discuss it in the dashboard.
 
-- **Empty or missing Rucio datasets.** The agent asks Rucio and AMI what happened and
-  suggests a replacement.
-- **Compile errors in the generated code,** once `TransformCodeError` is trapped (§5.2).
+**Principles**
 
-**Principle.** The agent explains a failure, suggests a fix and may *propose* an action.
-Workflow code decides whether the action runs, from a fixed list per issue. By default
-the agent is advisory only. If it is turned off, fails or times out, the workflow ends
-the request as it does today, so the agent is never on the critical path. It never
-changes the physics: it doesn't substitute datasets or edit the user's code.
+- **The request still fails, and at once.** The LLM never holds a request open, retries
+  it or changes it. The user puts the fix in their submit script, so the analysis stays
+  reproducible.
+- **Never on the critical path.** If the agent is off, slow or broken, the request ends
+  exactly as it does now.
+- **Read-only.** The agent has no tool that changes anything.
 
-### 8.1 Temporal hooks for an agent
+| Topic | Decision |
+|---|---|
+| First cases | `DatasetNotFound`, and a lookup that finds zero files |
+| LLM interface | OpenAI-compatible Chat Completions; each site sets the URL, model and key |
+| Evidence | The LLM looks things up itself, during the chat too, through a facility MCP gateway: UChicago's first, and we expect CMS sites to run something similar |
+| Agent framework | Try Temporal's integration for the OpenAI Agents SDK first (§8.5) |
+| Chat | One short workflow per message; the transcript is in Postgres |
+| Prompts, traces, evaluation | MLflow, where a site has one (§8.8). It records what the agent did; the chat never depends on it |
+| Resubmissions | Not linked to earlier failures. Each failed request starts a new diagnosis |
 
-Temporal makes this a small addition, because a workflow can stop at a decision point,
-wait durably for an answer from outside, and record what happened.
+### 8.1 The flow
 
-- **Decision points.** Where a request would end badly (a lookup failed or found no
-  files, fail-fast tripped, lookup retries ran out), the workflow calls
-  `diagnose_and_decide(issue)` before `finalize_request`.
-- **The agent runs in a child workflow.** `DiagnosisWorkflow` (id
-  `diagnose-<request_id>-<issue>`) runs a `diagnose` activity on its own task queue,
-  `servicex-agent`, served by a new `servicex-agent` deployment.
-  - Only that deployment holds the Anthropic API key and the MCP gateway token. The
-    orchestrator and the pilots never see them.
-  - All LLM calls are in the activity, never in workflow code, so replay stays
-    deterministic.
-  - The input the agent saw and the structured `Diagnosis` it returned are in the
-    workflow history: an audit trail for free.
-  - `start_to_close` about 10 min, a heartbeat while the agent loop runs, at most 2
-    attempts, and a token budget per diagnosis.
-- **An update brings the decision back:** `resolve(Resolution)` on
-  `TransformRequestWorkflow`, from the agent or an operator (the `temporal` CLI, the
-  Web UI, later an admin endpoint).
-  - Its validator rejects any action not allowed for the open issue, or any call when no
-    issue is open.
-  - The caller gets the outcome back, unlike a signal, and the update id makes a retried
-    call harmless.
-- **A durable wait.** When the issue's policy allows an action, the workflow waits on
-  `wait_condition(resolution is set, timeout=AGENT_DECISION_TIMEOUT)`. A waiting
-  workflow uses no worker. On timeout it takes the default: fail as today.
-- **Discovery.** Search attributes `ServiceXIssue` (keyword) and `ServiceXAwaiting`
-  (bool), set with `upsert_search_attributes`, let ops and the agent list stuck requests
-  with a visibility query. The `status` query gains the open issue and the diagnosis.
-- **The user sees the result.** The diagnosis summary goes into the request's
-  `failure_description`, and the full `Diagnosis` into a new `requests.diagnosis` JSONB
-  column for the UI. Optionally it is posted to the existing Slack webhook for ops.
-- **Rollout.** The new branches sit behind `workflow.patched("agent-diagnosis")` and the
-  Helm value `agent.enabled` (default off). When off, `diagnose_and_decide` returns at
-  once.
+```mermaid
+sequenceDiagram
+  participant U as Dashboard
+  participant A as Flask app
+  participant R as TransformRequestWorkflow
+  participant T as AgentTurnWorkflow (servicex-agent)
+  participant L as LLM endpoint
+  participant M as MCP gateway
+  R->>R: finalize_request(bad_dataset)
+  R->>R: open_diagnosis (snapshot the context)
+  R-)T: start turn 0 (abandoned child)
+  loop until the LLM answers, or the budget is spent
+    T->>L: messages + tool definitions
+    L-->>T: tool calls, or the answer
+    T->>M: run the tool calls
+  end
+  T->>T: record_reply
+  U->>A: poll: the diagnosis is ready
+  U->>A: POST message
+  A-)T: start turn n (same workflow type)
+  U->>A: poll for the reply
+```
 
-### 8.2 Empty or missing Rucio datasets
+The first diagnosis is turn 0 of the conversation, and each user message is one more
+turn. One workflow type, `AgentTurnWorkflow` (id `diagnosis-<request_id>-turn-<n>`),
+serves both.
 
-- **Prerequisite, worth doing without an agent.** Today a lookup that finds no files
-  marks the dataset `complete` (the Rucio finder returns quietly for an empty container
-  or dataset), the request ends `complete` with 0 files and no message, and the empty
-  result stays cached. Instead:
-  - `servicex_did_finder_lib` gains `EmptyDatasetException`, raised as a non-retryable
-    `DatasetEmpty`.
-  - `DatasetLookupWorkflow` maps it to a new dataset status `empty`, and the request
-    ends `bad_dataset` with "dataset has no files".
-  - An `empty` or `does_not_exist` row is never reused as a cache hit.
-- **Tools.** The read-only `rucio_*` and `ami_*` tools on the UChicago AF MCP gateway
-  (`rucio-mcp`, `ami-mcp`; https://mcp-portal.af.uchicago.edu), through the MCP
-  connector in a Messages API tool loop. Plus a local read-only tool for the request and
-  dataset rows.
-- **What it works out:**
-  - the DID was deleted (lifetime expired), obsoleted, or never existed (a typo)
-  - the replicas are on tape only, or on no available RSE
-  - AMI shows a newer production tag that supersedes it
-  - Rucio itself had a transient problem
-- **Output:** a structured `Diagnosis` with `category`, `explanation`, `candidates[]`
-  (did, reason, n_files, events, confidence) and `proposed_action`.
-- **Allowed actions:**
-  - `fail_with_advice` (the default): the candidates go into the error message, and the
-    user resubmits.
-  - `retry_lookup`: for a transient problem, run `DatasetLookupWorkflow` again.
-  - `request_replication`: a staging rule from tape. It needs operator approval through
-    `resolve`, since it writes to Rucio under the robot's quota.
-- **The agent never substitutes a dataset.** Which DID to analyse is the user's physics
-  choice.
+### 8.2 Notice the error
 
-### 8.3 Compile and transform-code errors
+This step is worth doing without an LLM. What happens today:
 
-- **Prerequisite:** the `TransformCodeError` trap (§5.2) and fail-fast (§7).
-- When fail-fast trips, the workflow cancels outstanding batches as §7 says, then
-  diagnoses before it ends the request `fatal`.
-- **Inputs, all read-only local tools:**
-  - the generated code, from the shared volume (`<root>/<request_id>/generated/`, §4.5)
-  - `log_body` and `error_info` from the failed files' `FileResult`
-  - the selection query, the code generator and the image
-- **What it works out:**
-  - a mistake in the user's query: explain it and suggest a corrected query
-  - a code-generator bug: draft an issue with a minimal reproducer
-  - an image or release mismatch
-  - a site problem: CVMFS, the x509 proxy, a library missing on the node
-- **Allowed actions:**
-  - `fail_with_advice` (the default)
-  - for a site problem only, `pause_and_page_ops`: the request waits under the durable
-    timer while ops fixes the site, and `resolve` with `resume` retries the failed files
-- **The agent never edits or regenerates the user's code.**
+| Case | Today | Change |
+|---|---|---|
+| `NoSuchDatasetException` | Dataset `does_not_exist`, request `bad_dataset`. The error text goes only to the logs, because no column holds it | Save it in a new `datasets.lookup_error`, and use it in `failure_description` |
+| Zero files | Dataset `complete`, request `complete` with 0 files. The empty result stays cached | Dataset `empty`, request `bad_dataset`, "the dataset has no files" |
 
-### 8.4 Identity, access and data
+- **Zero files is decided in the orchestrator.** `mark_dataset_complete` already counts
+  the rows in `files`. When there are none it writes `empty`, and it returns the status it
+  wrote. That covers all five DID finders and needs no `servicex_did_finder_lib` release.
+  (The earlier plan was an `EmptyDatasetException` in the lib.)
+- `lookup_status` is a `VARCHAR(16)`, so `empty` needs no type change. The migration
+  also turns cached `complete` rows that have no files into `empty`.
+- An `empty` row is looked up again on the next submit, as `does_not_exist` already is:
+  `is_lookup_required` is true for anything but `looking` and `complete`.
+- **A visible change for clients:** a request with zero files goes from `Complete` to
+  `Bad Dataset`. Check how the Python client handles that before it ships.
+- **Dashboard fix:** `requests_table.html` doesn't treat `Bad Dataset` as finished, so it
+  keeps polling the request, and shows its Cancel button, until the page is reloaded.
 
-- **Gateway identity.** A dedicated ServiceX robot identity on the UChicago gateway,
-  with the robot x509 proxy ServiceX already has (`x509_secrets`) linked to it.
-  - Its token (`mcp_pat_…`) is restricted to Rucio and AMI read permissions, mounted
-    from a Secret only into `servicex-agent`, and rotated before its 90-day expiry.
-  - Gateway tokens act "as you" today, with no service accounts, so this needs the AF
-    team's agreement.
-- **Only read tools reach the model.** A write, such as a replication rule, is a
-  ServiceX action: an orchestrator activity makes it after `resolve` approves it.
-- **Data sent to Anthropic:** the selection query, the generated code, dataset names and
-  log tails. Check that the experiments allow this. A per-deployment setting can limit it
-  to dataset names.
-- **Model and loop.** `claude-opus-5-5`, with structured output for `Diagnosis`. The
-  loop is the Anthropic SDK's tool runner inside the activity, because the activity
-  already gives us retries and durability, and the local tools need cluster access.
-- **Cost.** One diagnosis per issue per request, reused by `(issue, dataset_id)`, so ten
-  requests for the same empty DID share one diagnosis.
+### 8.3 Start the diagnosis
 
-### 8.5 Order of work
+After `finalize_request`, `TransformRequestWorkflow` runs `open_diagnosis`, which creates
+the diagnosis row. It then starts turn 0 as a child on the `servicex-agent` queue, with
+`ParentClosePolicy.ABANDON`, and carries on with its cleanup.
 
-1. Empty dataset → `bad_dataset`, and no cache hit on an empty row. Needs a
-   `servicex_did_finder_lib` release.
-2. The hooks with a stub agent: `DiagnosisWorkflow`, the `resolve` update, the search
-   attributes, the `requests.diagnosis` column.
-3. The Rucio/AMI agent through the gateway.
-4. The `TransformCodeError` trap and fail-fast (already planned), then the code-error
-   agent.
+- Only for the lookup statuses in a `DIAGNOSABLE` set: `does_not_exist` and `empty`.
+  Never for a canceled request.
+- The app sets a new `diagnose` field in the workflow input from `agent.enabled`. It
+  defaults to false, so workflows that are already running replay unchanged.
+- `open_diagnosis` gets only a few attempts, and an error in either step is logged and
+  ignored.
+- The child has an execution timeout of about 15 minutes. If no agent is running, nothing
+  can record that, so the page shows a turn still pending after that time as failed.
+- **Many failures at once.** One script can submit dozens of samples with the same
+  mistake. Above a per-user hourly limit, the diagnosis is saved as `on_demand`: the page
+  shows a "Diagnose this" button, which starts turn 0.
+
+Alternatives considered for the trigger:
+
+| Option | Why not |
+|---|---|
+| Diagnose before `finalize_request` (the earlier plan) | The user waits longer to hear about a failure we already know of |
+| One diagnosis per dataset, from `DatasetLookupWorkflow` | Cheaper when several requests share a dataset. But the selection and chat belong to one user, and must not be shown to another |
+| Only when the user clicks | Costs nothing for failures nobody reads. But there is nothing to notify the user about. Kept as the fallback above |
+
+### 8.4 Gather the context
+
+`open_diagnosis`, an orchestrator activity, writes a **snapshot** to the diagnosis row.
+Later turns use the snapshot, so they still work after the dataset's logs are purged.
+
+| Context | Source |
+|---|---|
+| Error type and text | `datasets.lookup_status`, `datasets.lookup_error` |
+| The request: DID, title, selection, code generator, submit time | `requests` |
+| The DID finder's log lines | `log_messages`, by `dataset_id`. Vector ships them asynchronously, so they may not have arrived yet; the error text above is what we rely on, and each turn reads the logs again |
+| Which replicas ServiceX can use | The Rucio finder's RSE expression, from the chart. The gateway may show replicas that a lookup would not use |
+
+The orchestrator's DB role can't read `title`, `selection`, `submitted_by` or
+`log_messages` today. It needs `SELECT` on them (`orchestrator_db_role.py`, and "One
+writer per column" in its README). It still gets nothing from `users`.
+
+### 8.5 Run the agent
+
+**`servicex-agent`** is a new deployment: a Temporal worker that hosts `AgentTurnWorkflow`,
+the LLM calls and the MCP calls. It holds the LLM key and the gateway token, and has no
+DB, Kubernetes or x509 access. The workflow reads and writes the diagnosis through
+activities on the orchestrator's queue.
+
+The workflow lives there rather than in the orchestrator because the Agents SDK plugin
+replaces the worker's data converter (with a Pydantic one) and pulls in `openai`,
+`openai-agents` and `mcp`. The transform path shouldn't take on either.
+
+#### Temporal's OpenAI Agents SDK integration
+
+`temporalio-openai-agents` runs an Agents SDK agent inside a workflow, and turns each LLM
+call and each MCP call into an activity. Those are the pieces we would otherwise write:
+the agent loop, durable retries, and an MCP client. From its README and source
+(December 2026):
+
+| We need | What it offers |
+|---|---|
+| Our versions | Python 3.11 and `temporalio` 1.36.0 or later. The orchestrator is on 3.11 and 1.36.1 |
+| Any OpenAI-compatible endpoint | A custom `model_provider` on the worker. For Chat Completions only, the SDK's `OpenAIProvider` with our `base_url` and `use_responses=False` |
+| Retries by Temporal | 408, 409, 429 and 5xx are retried, and `Retry-After` is respected; other 4xx errors are not. A client we supply must set `max_retries=0` |
+| MCP over streamable HTTP | `mcp_servers={name: factory}` on the worker and `temporal_mcp_server(name)` in the workflow. The factory reads the token on the worker, so it stays out of the workflow history |
+| Chat history | `WorkflowSession` lasts for one workflow only. We have one workflow per message, so we save the run's items (`result.to_input_list()`) in Postgres and pass them to the next turn. That way a follow-up question doesn't repeat the lookups |
+| Streaming | Experimental. Not needed at first |
+
+Watch out for:
+
+- **Tracing uploads to OpenAI by default,** whatever endpoint the model uses, which
+  bypasses the site's choice of where data goes. With MLflow on, the OpenTelemetry option
+  replaces that exporter (§8.8). With MLflow off, call `set_tracing_disabled(True)`. Don't
+  use both: the call would also silence the MLflow traces.
+- **It is moving fast.** It left the Temporal SDK for its own package, and 2.0 had
+  breaking changes. Pin it. Turns last minutes, so few are open during an upgrade.
+
+**The trial.** Before building on it, write a small standalone worker against
+`temporal server start-dev`, with nothing from ServiceX. It passes if:
+
+1. A Chat Completions endpoint we would really use calls tools reliably through it.
+2. It reaches the UChicago gateway with a token, and the token is not in the history.
+3. The LLM sees only the tools we allow (below).
+4. A run that hits its turn limit still ends with an answer, not an exception.
+5. Large tool results can be cut. Temporal's payload limit is 2 MiB, and a container can
+   have thousands of datasets.
+6. With the gateway or the LLM down, the turn ends cleanly.
+7. Nothing is sent to `api.openai.com`.
+8. A child started by the orchestrator, which uses the default data converter, reads its
+   input correctly.
+9. Each turn is one complete MLflow trace, with its LLM and tool calls, prompt version and
+   session. A worker restarted in the middle of a turn doesn't duplicate or lose spans.
+   Run it against MLflow 3.17, through its service name if the trial is in the cluster.
+10. With MLflow down, the turn still answers.
+
+If it fails, the fallback is our own loop in the same workflow: one activity that calls
+the LLM with the `openai` package, one that calls an MCP tool. Nothing outside
+`servicex-agent` would change. Running the whole loop in a single activity is simpler
+still, but a retry would repeat every step.
+
+#### Tools: the facility's MCP gateway
+
+The tools come from the UChicago AF gateway (https://mcp-portal.af.uchicago.edu), which
+serves `rucio-mcp` and `ami-mcp`. We considered Rucio tools inside our own DID finder.
+The gateway wins: it has AMI too, there are no tools for us to maintain, no
+`servicex_did_finder_lib` release is needed, and it gives other facilities a reason to
+offer the same.
+
+- **Nothing in the code names UChicago, Rucio or AMI.** A site configures a list of MCP
+  servers: name, URL, token Secret and allowed tools. The LLM learns what the tools do
+  from the descriptions they publish.
+- **For CMS sites:** the gateway is open source (`maniaclab/af-mcp-platform`) and is
+  documented as something another facility can deploy with its own set of servers.
+  `rucio-mcp` documents a CMS configuration. The counterpart to AMI would be a server for
+  DAS; we haven't looked for one.
+- **Read-only needs work.** `rucio-mcp` also has tools that add, change and delete
+  replication rules. Two layers keep them out:
+  - The gateway token is restricted to read permissions. This is the real barrier.
+  - Our own list of allowed tools: `rucio_get_did`, `rucio_list_dids`,
+    `rucio_list_content`, `rucio_list_parent_dids`, `rucio_list_did_rules`,
+    `ami_get_dataset_info`, `ami_list_datasets` and `ami_get_dataset_prov`, say. A tool
+    the gateway adds later stays out until a site allows it. The deployed names may
+    differ; only a signed-in user can list them.
+- **Identity is the main open issue** (§13). A gateway token acts as the person who made
+  it, and its docs describe no service accounts.
+  - Someone must sign in to create the token, which lasts 90 days by default. A token
+    can't create its successor, so renewal is a manual step.
+  - Rucio access uses a grid certificate that its owner links once in the portal. The
+    gateway then renews the proxy itself.
+  - So ServiceX needs its own account there, with a grid certificate, agreed with the AF
+    team. For the trial, one developer's own token is enough.
+  - Rate limits are per account, so all ServiceX users share one allowance.
+- **A gateway outage must not end the diagnosis.** A failed call goes back to the LLM as an
+  error. If the tools can't be listed at all, the turn runs without them.
+- A site with no gateway, or with a model that calls tools poorly, leaves the server list
+  empty. The LLM then works from the snapshot alone.
+- Dataset names, metadata and logs are untrusted text that could try to steer the model.
+  With read-only tools, the worst result is a bad suggestion.
+
+**Limits per turn:** number of LLM calls, size of each tool result, tokens and total time.
+
+**What is sent.** The user's name and email never are. `agent.llm.send` is `full`, or
+`minimal` to leave out the selection and the logs. What the user types in the chat is
+always sent, and the page says where it goes. The messages are also in Temporal's history
+for its 7-day retention, so its Web UI must stay admin-only. MLflow's traces hold the same
+text (§8.8).
+
+### 8.6 Tell the user
+
+- **Dashboard:** a badge next to the request's status: "looking into it", then "suggested
+  fix". The `status` endpoint gains a `diagnosis` field, and the page keeps polling a
+  failed request while its diagnosis is pending.
+- **Request page:** the error as it was raised, the suggestion below it, then the chat.
+- **Python client:** many users never open the dashboard. The API adds the request page's
+  URL to `failure-info`. It can do so right away, since the URL doesn't depend on the
+  diagnosis.
+- Email or Slack could follow, if a badge turns out not to be enough.
+
+### 8.7 The chat
+
+- `POST /servicex/transformation/<request_id>/diagnosis/messages` saves the user's
+  message, starts `AgentTurnWorkflow` for that turn and returns `202`. The page polls
+  `GET .../diagnosis` every second or two until the reply is there.
+- The page shows which tools ran ("searched Rucio for `data18_13TeV:*`"), so the user can
+  judge the answer.
+- **One turn at a time.** `UNIQUE(diagnosis_id, turn, role)` turns a double click into a
+  `409`. If a turn never gets its reply, a "Retry" button starts the same workflow id
+  again.
+- **Access:** the submitter and admins. This needs its own check, because today any
+  signed-in user can open any request's page.
+- LLM output is escaped, or rendered as sanitized Markdown. Never as raw HTML.
+- Each reply has thumbs up and down. The app passes the vote to MLflow as feedback on that
+  turn's trace.
+- Limits on message length, messages per diagnosis and messages per user per day, so it
+  doesn't become a free general-purpose chatbot.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| One long-lived conversation workflow, messages as updates | Needs idle timeouts and continue-as-new, and a copy in Postgres anyway to outlive Temporal's retention |
+| Flask calls the LLM and streams the reply | The most responsive. But the app has 5 gunicorn workers with one thread each, so every reply would tie up a fifth of the site. It also puts the key in the web app and loses the reply when a pod restarts |
+| A separate chat app (e.g. Open WebUI) | A second sign-in and access model, and no link to the request |
+| The transcript in MLflow instead of Postgres | See §8.8 |
+| The transcript in Temporal: each turn's workflow input and result | It would avoid the messages table, and the workflow id already allows only one run per turn. But a chat would vanish with Temporal's 7-day retention even if the request is kept longer, each page view would fetch every turn from Temporal, and the dashboard would still need a status column |
+
+If waiting for whole replies feels slow, the integration's streaming (experimental today)
+could be added without changing the rest.
+
+### 8.8 Prompts, traces and evaluation (MLflow)
+
+We run MLflow 3.17, for prompt versions, traces and evaluation runs. Other sites may run
+their own. It is optional: with no `agent.mlflow.trackingUri`, the agent uses the prompt in
+its image and sends no traces. From the MLflow 3.17 source and the docs (December 2026),
+not yet run:
+
+**Connection.** ServiceX uses only MLflow's HTTP API: for traces, prompts and feedback. It
+never gets credentials for MLflow's database, and MLflow never gets any for ours.
+
+- MLflow is in another namespace, so `trackingUri` is its service's full name, such as
+  `http://mlflow.<namespace>.svc.cluster.local:5000`, or its ingress. Any NetworkPolicy
+  has to let `servicex-agent` and the app through.
+- **MLflow 3.17 answers `403` to that service name by default,** because it checks the
+  `Host` header. Add `mlflow.<namespace>.svc.cluster.local:*` to its `--allowed-hosts`.
+  The option replaces the default list, so keep the names already in use. From 3.19,
+  service names are allowed by default.
+- ServiceX signs in with a **service account and its token**, from a Secret in ServiceX's
+  own namespace (`agent.mlflow.existingSecret`). The MLflow client reads it from
+  `MLFLOW_TRACKING_TOKEN`. The trace exporter doesn't use that client, so it needs its own
+  `Authorization: Bearer` header, along with `x-mlflow-experiment-id`.
+- MLflow 3.17's built-in sign-in takes a username and password, not a bearer token. For
+  sites that use it, the Secret can hold those instead.
+- The account needs `EDIT` on the agent's experiment (send traces, link prompts, record
+  votes) and `READ` on the prompt. `EDIT` on the prompt would let it move the production
+  alias, and it needs no right to delete traces.
+
+**Traces.** Neither project documents the other, but they meet at OpenTelemetry.
+
+- Temporal's plugin has `use_otel_instrumentation=True` (public preview). It emits
+  OpenInference spans and handles workflow replay.
+- MLflow accepts OTLP at `/v1/traces` from version 3.6, and translates OpenInference
+  spans. It needs a SQL backend (ours is Postgres), and takes OTLP over HTTP only. The
+  plugin's README examples use gRPC, so use the HTTP exporter.
+- Run each turn under `trace(group_id=<request_id>)`. The group id becomes MLflow's session
+  id, so its Sessions view shows the whole conversation.
+- **Don't use `mlflow.openai.autolog()` in the worker.** It is MLflow's usual way to trace
+  the Agents SDK, but it wraps the runner, which here is inside the workflow. Nothing in
+  it handles replay, so we expect duplicate spans.
+- **Upgrade to 3.19 before collecting traces in earnest.** Until then, MLflow doesn't store
+  the type of spans that arrive this way, so the experiment's tool-call charts can show
+  zero. Single traces look right. The fix doesn't repair traces already stored.
+
+**Prompts.** The prompt registry has immutable versions, and aliases that can be moved.
+
+- An activity in `servicex-agent` loads `prompts:/<name>@production` at turn 0. The
+  diagnosis keeps that version for the whole chat. Moving the alias changes new diagnoses
+  within about a minute (the client's cache), with no deployment.
+- If MLflow can't be reached, or has no such prompt, turn 0 uses the prompt in the image.
+  `prompt_version` records which one it was.
+- Each site's MLflow has its own registry, so moving our alias changes only our site. A
+  prompt that proves better is copied into the repository, and reaches other sites with
+  the next release. They can override it in their own MLflow.
+- MLflow links a prompt to a trace by itself only when both happen in one traced function.
+  Here they don't, so an activity links them (`link_prompt_versions_to_trace`).
+- Whoever can move the alias changes what the agent does in production. Restrict it.
+
+**Evaluation.** Runs outside Temporal, with `mlflow.genai.evaluate`.
+
+- The agent's definition (prompt, model, tools) is a plain Python module, which both the
+  workflow and the evaluation script import.
+- Test cases come from real traces: a failure, what the agent said and what the fix was.
+  Rucio changes, so a case also needs its recorded tool results to be repeatable.
+
+**Tuning the MCP servers.** The traces are for this as much as for the prompts.
+
+- A trace holds the tool descriptions the LLM was given, and each call's arguments, result,
+  errors and duration. That shows tools that are never chosen, are called with wrong
+  arguments, or return too much.
+- It doesn't hold the MCP server's name or version. We tag each trace with the ServiceX
+  version, and with the server's name and, if it reports one, its version. Otherwise
+  "before" and "after" a change can't be compared.
+- We cut large results before the LLM sees them (§8.5), so also record the original size.
+- MLflow has ready-made judges for tool calls, `ToolCallCorrectness` and
+  `ToolCallEfficiency`. They use an LLM, so they are a guide, not a test.
+- What we learn about the UChicago gateway goes to the AF team, who run it.
+
+**The chat stays in Postgres.** MLflow groups a conversation's traces into a session, but
+that is for looking at it, not for continuing it. We found no feature that stores an
+agent's memory. Reading the history back from traces would mean:
+
+- **Losing messages.** Trace export runs in the background and gives up after a while. A
+  lost trace should cost us a data point, not somebody's chat.
+- **Depending on MLflow.** The chat would stop when it is down, and sites without one
+  couldn't have a chat.
+- **No place for state.** A trace can't hold "pending", "failed" or a message waiting for
+  its reply, or reject a double click.
+- **Rebuilding the input.** The next turn needs the exact items the SDK produced; a trace
+  holds them flattened into span attributes.
+
+What MLflow does save us is bookkeeping: token counts, latency and model per call stay out
+of our tables, and we build no page for reviewing what the agent did.
+
+**Privacy.** A trace holds the selection, the chat and the tool results. So:
+
+- Traces carry the request id, never the user's name or email.
+- Sign-in alone doesn't hide them: by default, MLflow lets every signed-in user read every
+  experiment. Ours needs restricting to the people who tune the agent.
+- **Traces are kept after the request is purged.** Tuning needs them, so nothing deletes
+  them on a schedule. The chat page says so. So must the user documentation, since the
+  first turn runs before anyone opens that page.
+- To remove one person's data, we find the traces by request id (the session) and call
+  `delete_traces`. The request row is gone after 7 days, so they have to give us the id.
+- If the database grows too large, MLflow can move old traces to object storage. They stay
+  readable, but their text can no longer be searched, and it can't be undone. Copy the
+  useful ones into an evaluation dataset first.
+- `agent.llm.send=minimal` limits traces too, since they record what the LLM was sent.
+
+**Also in MLflow:**
+
+- **AI Gateway:** an OpenAI-compatible endpoint with central keys, usage tracking and
+  spending limits. It fits `agent.llm.baseUrl` with no code change, and could enforce the
+  budget. Unlike tracing it would be on the agent's critical path. It answers `429` when
+  the budget is spent, which the plugin retries, so the turn's time limit must end it.
+- **MCP registry:** experimental, and a catalog rather than a gateway. It doesn't replace
+  the facility's gateway or our list of allowed tools.
+
+### 8.9 Data and configuration
+
+| Table | Columns | Written by |
+|---|---|---|
+| `diagnoses` | `id`, `request_id` (unique), `issue`, `status` (`pending`, `ready`, `failed`, `on_demand`), `context` (JSON snapshot), `prompt_version`, `created_at` | Orchestrator |
+| | `viewed_at` | App |
+| `diagnosis_messages` | `diagnosis_id`, `turn`, `role`, `content`, `status`, `items` (JSON: the run's tool calls and results), `trace_id` (MLflow), `created_at` | App for `user` rows, orchestrator for `assistant` rows |
+
+- `TransformRequest.purge` deletes both, so a diagnosis lasts as long as its request
+  (7 days by default).
+- Helm: `agent.enabled` (default false); `agent.llm.baseUrl`, `model`, `existingSecret` and
+  `send`; `agent.mcpServers`, a list of `name`, `url`, `existingSecret` and
+  `allowedTools`; `agent.mlflow`, with `trackingUri`, `experimentId`, `promptName`,
+  `promptAlias` and `existingSecret`; and `agent.limits`.
+
+### 8.10 Order of work
+
+1. Notice the error (§8.2): `empty`, `lookup_error`, the dashboard fix. Useful with no LLM.
+2. The Agents SDK trial (§8.5). It depends on nothing in step 1, so it can run alongside.
+   It includes tracing to MLflow. Ask the AF team about a ServiceX account at the same
+   time.
+3. The tables, the API and the chat page, with a stub agent.
+4. `servicex-agent` with a real endpoint and the limits, working from the snapshot alone,
+   with its prompt and traces in MLflow.
+5. The MCP gateway.
+6. An evaluation set, built from the first real traces.
+
+Left for later, not designed here:
+
+- **Other lookup failures.** A Rucio dataset with files that have no replicas raises
+  `LookupFailed`, which is retried for about 40 minutes and then ends the request
+  `fatal`. It is a natural third case, along with `BadDID`.
+- **Compile and transform-code errors.** They need the `TransformCodeError` trap (§5.2)
+  and fail-fast (§7). The same workflow and chat apply, with the generated code and the
+  failed files' logs as context.
+- **History across resubmissions.** Dropped: a fix usually changes the dataset name, so
+  linking two requests means guessing. The user can tell the chat what they already tried.
+- **Actions,** such as retrying a lookup or requesting a replica from tape. The earlier
+  plan had the workflow wait for a `resolve` update from the agent or an operator.
+  Dropped for now: the request always ends in failure.
 
 ## 9. Infrastructure
 
@@ -794,10 +1085,10 @@ wait durably for an answer from outside, and record what happened.
 | new `servicex_app/orchestrator/` | workflows, orchestrator activities, the `WorkerBackend` interface + `KubernetesJobBackend` (pod template extracted from `transformer_manager.py`), worker entrypoint |
 | `transformer_sidecar` | Replace Celery with a `temporalio` worker that runs as a pilot (idle-exit, `stop.` to the science container); split `transform_file` so the core is plain Python and the activity wrapper adds heartbeating and error classification; new object naming; remove `ServiceXAdapter` calls to the app; drop the upload *process* (it existed only to coexist with Celery's prefork) |
 | `servicex_did_finder_lib` (external) | Add the `DIDFinderWorker` Temporal entrypoint; keep the Celery entrypoint for one release for the cutover. **Ben cuts the release; the finders pin the RC he names.** |
-| `did_finder_*` | Switch the entrypoint; emit `file_key`; raise `EmptyDatasetException` on zero files (§8.2) |
+| `did_finder_*` | Switch the entrypoint; emit `file_key` |
 | `servicex_code_gen_lib` (external) + `code_generator_*` | Write the generated code for a `request_id` to the shared volume (§4.5) instead of returning the zip. Ben cuts the lib release; the generators pin it and mount the volume |
 | `helm/` | Temporal subchart, orchestrator Deployment + RBAC (it now creates the transformer Jobs in place of the app), drop RabbitMQ/HPA, add `transformer.maxWorkers` / `idleTimeout`, the RWX generated-code PVC mounted by the code generators, the orchestrator and the pilots |
-| new `servicex_agent` | Temporal worker on `servicex-agent`: the `diagnose` activity (Anthropic SDK tool runner, UChicago MCP gateway, local read-only tools). `DiagnosisWorkflow`, the `resolve` update and the search attributes live in the orchestrator (§8) |
+| new `servicex_agent` | Temporal worker on the `servicex-agent` queue: `AgentTurnWorkflow`, the LLM calls and the MCP calls, using `temporalio-openai-agents` if the trial succeeds. Prompts from MLflow and traces to it. The DB activities live in the orchestrator, the chat page and API in the app (§8) |
 | `kubernetes_resource_cleanup` | Sweep orphaned transformer *Jobs* (label `servicex/request-id` of a finished request) in place of Deployments/HPAs, and orphaned generated-code directories |
 | Docs | Rewrite the RabbitMQ / Celery / Transformers sections of `docs/development/architecture.md` |
 
@@ -828,7 +1119,9 @@ wait durably for an answer from outside, and record what happened.
   (heartbeat timeout → retry → one output object, one result row); every replica bad (file `failure`, request still completes);
   fail-fast; cancel during lookup and during transforms (cleanup runs); continue-as-new
   boundaries; agent diagnosis turned off, failing or timing out (the request ends as it
-  would without it), and `resolve` rejected for an action the issue doesn't allow.
+  would without it); an agent turn that hits its limits; the MCP gateway down (the turn
+  still answers); MLflow down (the turn still answers, with the built-in prompt); two
+  messages posted at once (one turn runs).
 - Replay tests against recorded histories in CI, to catch non-determinism before deploys.
   Use `workflow.patched()` / worker versioning for changes to running workflows.
 - Integration: kind cluster with `temporal server start-dev`, a CERN Open Data request
@@ -876,11 +1169,21 @@ output naming (see *Decisions so far* at the top).
 11. **Volume (posix) destination.** Is it still in use? Its output names need the same
     `file_key` change, and partial writes to a shared filesystem aren't atomic the way S3
     PUTs are, so we would write to a temp name and rename.
-12. **Agent identity on the UChicago gateway.** Will the AF team issue a ServiceX robot
-    identity? Gateway tokens act "as you" today (§8.4).
-13. **Sending data to an external LLM.** Are the selection query, generated code,
-    dataset names and log tails acceptable to send to Anthropic, for ATLAS and for CMS?
-14. **Agent authority.** Should `retry_lookup` or `request_replication` ever run without
-    an operator's approval, or is the agent always advisory?
-15. **`AGENT_DECISION_TIMEOUT`.** How long may a request wait for an operator before it
-    fails as it would today?
+12. **Sending data to an external LLM.** Sites choose the endpoint (§8.5). Do ATLAS and
+    CMS allow the selection query, dataset names and logs to go to a commercial one? That
+    decides whether `agent.llm.send` defaults to `full` or `minimal`.
+13. **Who can read a chat.** I assumed the submitter and admins. Should a user be able to
+    share one, for example with a colleague or the support channel?
+14. **How long to keep diagnoses.** *Resolved:* in Postgres they are purged with the
+    request, after 7 days by default. The traces in MLflow are kept, for tuning the prompts
+    and the MCP servers (§8.8).
+15. **Agent limits.** Proposed defaults: 8 LLM calls per turn, 30 messages per diagnosis,
+    and 20 automatic diagnoses per user per hour. Is there a budget to size them from?
+16. **ServiceX's account on the MCP gateway.** Will the UChicago AF team give ServiceX an
+    account of its own, with a grid certificate, a token restricted to reading Rucio and
+    AMI, and a rate limit sized for all its users? Can a token be renewed without a person
+    signing in? (§8.5)
+17. **The MLflow server.** *Mostly resolved:* it is version 3.17 on Postgres, in its own
+    namespace. ServiceX uses only its HTTP API, with a service account and token. Other
+    sites may run their own. Still open: can the agent's experiment be hidden from other
+    users, and can the server be upgraded to 3.19 (§8.8)?
