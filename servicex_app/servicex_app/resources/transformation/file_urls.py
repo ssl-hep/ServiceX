@@ -118,10 +118,13 @@ class FileURLGeneratorInsecure(ServiceXResource):
             rv = {
                 f: (
                     urllib.parse.urlunparse(
-                        ("https", current_app.config["XROOTD_STORE_HOST"],
-                         os.path.join(transform.output_path, f),
-                         "", ""
-                         )
+                        (
+                            "https",
+                            current_app.config["XROOTD_STORE_HOST"],
+                            os.path.join(transform.output_path, f),
+                            "",
+                            "",
+                        )
                     )
                 )
                 for f in args["file_list"]

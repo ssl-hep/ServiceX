@@ -94,10 +94,7 @@ class TestObjectStoreManager:
         mock_filesystem.put_file = mocker.Mock()
 
         # Throw a retryable error
-        mock_filesystem.put_file.side_effect = [
-            OSError(errno.EBUSY, "busy"),
-            None
-        ]
+        mock_filesystem.put_file.side_effect = [OSError(errno.EBUSY, "busy"), None]
 
         mocker.patch("fsspec.filesystem", return_value=mock_filesystem)
         result = ObjectStoreManager("localhost:9999", "foo", "bar")
@@ -110,7 +107,7 @@ class TestObjectStoreManager:
         mock_filesystem.put_file.reset_mock()
         mock_filesystem.put_file.side_effect = [
             OSError(errno.EBUSY, "busy"),
-            OSError(errno.EINVAL, "invalid")
+            OSError(errno.EINVAL, "invalid"),
         ]
         with pytest.raises(ObjectStoreError):
             result.upload_file("my-bucket", "foo.txt", "/tmp/foo.txt")

@@ -92,8 +92,8 @@ class XRootDStoreManager(ObjectStoreManager):
         if xrd_pass is not None:
             storage_options["pass"] = xrd_pass
 
-        self.filesystem: fsspec.AbstractFileSystem = fsspec.filesystem('root',
-            **storage_options
+        self.filesystem: fsspec.AbstractFileSystem = fsspec.filesystem(
+            "root", **storage_options
         )
 
     @retry(

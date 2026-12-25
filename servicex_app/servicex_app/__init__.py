@@ -54,7 +54,11 @@ from servicex_app.cli.user_commands import (
 from servicex_app.code_gen_adapter import CodeGenAdapter
 from servicex_app.docker_repo_adapter import DockerRepoAdapter
 from servicex_app.lookup_result_processor import LookupResultProcessor
-from servicex_app.object_store_manager import S3ObjectStoreManager, XRootDStoreManager, ObjectStoreManager
+from servicex_app.object_store_manager import (
+    S3ObjectStoreManager,
+    XRootDStoreManager,
+    ObjectStoreManager,
+)
 from servicex_app.rabbit_adaptor import RabbitAdaptor
 from servicex_app.routes import add_routes
 from servicex_app.transformer_manager import TransformerManager

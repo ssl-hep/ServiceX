@@ -62,8 +62,8 @@ class ObjectStoreManager:
                     secure_connection = use_https
                 http_proto = "https" if secure_connection else "http"
                 endpoint = f"{http_proto}://{url if url else os.environ['MINIO_URL']}"
-                access_key = (username if username else os.environ["MINIO_ACCESS_KEY"])
-                secret_key = (password if password else os.environ["MINIO_SECRET_KEY"])
+                access_key = username if username else os.environ["MINIO_ACCESS_KEY"]
+                secret_key = password if password else os.environ["MINIO_SECRET_KEY"]
                 self.fs = fsspec.filesystem(
                     "s3",
                     endpoint_url=endpoint,
@@ -71,7 +71,9 @@ class ObjectStoreManager:
                     secret=secret_key,
                 )
             case "xrootd":
-                storage_options = {"host": url if url else os.environ["XROOTD_STORE_HOST"]}
+                storage_options = {
+                    "host": url if url else os.environ["XROOTD_STORE_HOST"]
+                }
                 xrd_user = username if username else os.environ.get("MINIO_ACCESS_KEY")
                 xrd_pass = password if password else os.environ.get("MINIO_SECRET_KEY")
                 if xrd_user is not None:
@@ -112,7 +114,7 @@ class ObjectStoreManager:
         return result
 
     def upload_file(self, bucket, object_name, path):
-        if self.target_path: 
+        if self.target_path:
             bucket = os.path.join(self.target_path, bucket)
 
         try:

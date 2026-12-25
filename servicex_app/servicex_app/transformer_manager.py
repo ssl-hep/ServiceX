@@ -297,14 +297,17 @@ class TransformerManager:
                 ]
 
         if result_destination == "object-store":
-            env.append(client.V1EnvVar(
-                name="OBJECT_STORE_PROTOCOL", value=current_app.config["OBJECT_STORE_PROTOCOL"]
-            )
+            env.append(
+                client.V1EnvVar(
+                    name="OBJECT_STORE_PROTOCOL",
+                    value=current_app.config["OBJECT_STORE_PROTOCOL"],
+                )
             )
             if current_app.config["OBJECT_STORE_PROTOCOL"] == "s3":
                 env = env + [
                     client.V1EnvVar(
-                        name="MINIO_URL", value=current_app.config["MINIO_URL_TRANSFORMER"]
+                        name="MINIO_URL",
+                        value=current_app.config["MINIO_URL_TRANSFORMER"],
                     ),
                     client.V1EnvVar(
                         name="MINIO_ACCESS_KEY",
@@ -325,10 +328,12 @@ class TransformerManager:
             else:
                 env += [
                     client.V1EnvVar(
-                        name="XROOTD_STORE_HOST", value=current_app.config["XROOTD_STORE_HOST"]
+                        name="XROOTD_STORE_HOST",
+                        value=current_app.config["XROOTD_STORE_HOST"],
                     ),
                     client.V1EnvVar(
-                        name="XROOTD_STORE_PATH", value=current_app.config["XROOTD_STORE_PATH"]
+                        name="XROOTD_STORE_PATH",
+                        value=current_app.config["XROOTD_STORE_PATH"],
                     ),
                 ]
 
