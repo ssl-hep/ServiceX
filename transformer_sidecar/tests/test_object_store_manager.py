@@ -81,14 +81,7 @@ class TestObjectStoreManager:
 
     def test_upload_file_exception(self, mocker):
         import s3fs
-        import asyncio
         import errno
-
-        def s3_error(code):
-            """
-            Construct an S3Error with a specific code.
-            """
-            return OSError(err)
 
         mock_filesystem = mocker.MagicMock(s3fs.S3FileSystem)
         mock_filesystem.put_file = mocker.Mock()
