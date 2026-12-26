@@ -1,4 +1,6 @@
+import base64
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -46,6 +48,18 @@ def _check_url(name: str, url: str) -> None:
         raise SettingsError(f"{name} must not contain a login. Use a Secret for it")
 
 
+def _mlflow_headers(env: Mapping[str, str]) -> dict[str, str]:
+    """The sign-in for the trace exporter. MLflow's own client reads the same variables,
+    and also prefers a user name and password to a token."""
+    user = (env.get("MLFLOW_TRACKING_USERNAME") or "").strip()
+    password = (env.get("MLFLOW_TRACKING_PASSWORD") or "").strip()
+    token = (env.get("MLFLOW_TRACKING_TOKEN") or "").strip()
+    if user and password:
+        login = base64.b64encode(f"{user}:{password}".encode()).decode()
+        return {"Authorization": f"Basic {login}"}
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 @dataclass(frozen=True)
 class Settings:
     """The agent worker's settings, read from the environment."""
@@ -62,6 +76,15 @@ class Settings:
     llm_send: str = MINIMAL
     limits: TurnLimits = TurnLimits()
 
+    # Where the prompt comes from and the traces go. Empty for neither
+    mlflow_tracking_uri: str = ""
+    mlflow_experiment_id: str = "0"
+    mlflow_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+    prompt_name: str = "servicex-diagnosis"
+    prompt_alias: str = "production"
+    # For the traces: which agent wrote this
+    agent_version: str = ""
+
     # Canned answers from stub.py, for tests and for work on the page. Never a fallback:
     # without it, and without a language model, the worker doesn't start.
     stub: bool = False
@@ -70,6 +93,10 @@ class Settings:
     # The stub fails this many attempts at each diagnosis before it answers, to try out
     # the page's error and its Retry button
     stub_fail_attempts: int = 0
+
+    @property
+    def mlflow(self) -> bool:
+        return bool(self.mlflow_tracking_uri)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
@@ -93,6 +120,13 @@ class Settings:
                 tokens=number("AGENT_TOKENS_PER_TURN", TurnLimits.tokens),
                 seconds=number("AGENT_SECONDS_PER_TURN", TurnLimits.seconds),
             ),
+            mlflow_tracking_uri=(env.get("MLFLOW_TRACKING_URI") or "").strip(),
+            mlflow_experiment_id=env.get("MLFLOW_EXPERIMENT_ID")
+            or cls.mlflow_experiment_id,
+            mlflow_headers=_mlflow_headers(env),
+            prompt_name=env.get("AGENT_PROMPT_NAME") or cls.prompt_name,
+            prompt_alias=env.get("AGENT_PROMPT_ALIAS") or cls.prompt_alias,
+            agent_version=env.get("AGENT_VERSION") or "",
             stub=_flag(env.get("AGENT_STUB")),
             stub_delay_seconds=number(
                 "AGENT_STUB_DELAY_SECONDS", cls.stub_delay_seconds, float
@@ -123,3 +157,10 @@ class Settings:
         if self.llm_send not in (MINIMAL, FULL):
             raise SettingsError(f"AGENT_LLM_SEND must be {MINIMAL} or {FULL}")
         self.limits.check()
+        if self.mlflow:
+            _check_url("MLFLOW_TRACKING_URI", self.mlflow_tracking_uri)
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", self.prompt_name):
+                # With its version it has to fit in a column of 64 characters.
+                raise SettingsError(
+                    "AGENT_PROMPT_NAME must be up to 40 letters, digits, '-', '_' or '.'"
+                )

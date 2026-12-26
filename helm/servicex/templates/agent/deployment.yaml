@@ -70,6 +70,31 @@ spec:
           {{- end }}
           {{- end }}
           {{- end }}
+          {{- with .Values.agent.mlflow }}
+          {{- if .trackingUri }}
+          - name: MLFLOW_TRACKING_URI
+            value: {{ .trackingUri | quote }}
+          - name: MLFLOW_EXPERIMENT_ID
+            value: {{ .experimentId | quote }}
+          - name: AGENT_PROMPT_NAME
+            value: {{ .promptName | quote }}
+          - name: AGENT_PROMPT_ALIAS
+            value: {{ .promptAlias | quote }}
+          {{- $secret := .existingSecret }}
+          {{- if $secret }}
+          {{- range list "MLFLOW_TRACKING_USERNAME" "MLFLOW_TRACKING_PASSWORD" "MLFLOW_TRACKING_TOKEN" }}
+          - name: {{ . }}
+            valueFrom:
+              secretKeyRef:
+                name: {{ $secret }}
+                key: {{ . }}
+                optional: true
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          - name: AGENT_VERSION
+            value: {{ .Values.agent.tag | quote }}
           {{- with .Values.agent.limits }}
           - name: AGENT_LLM_CALLS_PER_TURN
             value: {{ .llmCallsPerTurn | int64 | quote }}

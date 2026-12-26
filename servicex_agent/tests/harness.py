@@ -1,10 +1,17 @@
 """Runs a turn as in production: the app and the orchestrator with Temporal's default data
 converter (`env.client`), the agent with a client of its own from `worker.connect`."""
 
+import asyncio
+import contextlib
 import dataclasses
+import os
+import signal
+import subprocess
+import sys
 import uuid
 from datetime import timedelta
 
+from scripted_llm import KEY
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
@@ -76,3 +83,73 @@ async def run_turn(env, orchestrator, settings, turn=0, attempt=1, workflow_id=N
             task_queue=TASK_QUEUE,
             execution_timeout=timedelta(minutes=15),
         )
+
+
+# Writes down every host that the process looks up or connects to
+WORKER = """
+import sys
+out = open(sys.argv[1], "a", buffering=1)
+def hook(event, args):
+    if event == "socket.getaddrinfo":
+        host = args[0]
+        print(host.decode() if isinstance(host, bytes) else host, file=out)
+    elif event == "socket.connect" and isinstance(args[1], tuple):
+        print(args[1][0], file=out)
+sys.addaudithook(hook)
+from servicex_agent.worker import main
+main()
+"""
+
+
+@contextlib.asynccontextmanager
+async def agent_process(env, tmp_path, **settings):
+    """Yields the paths of its log and of the hosts it contacted."""
+    log, hosts = tmp_path / "log", tmp_path / "hosts"
+    hosts.touch()
+    with log.open("w") as out:
+        process = subprocess.Popen(
+            [sys.executable, "-c", WORKER, str(hosts)],
+            env={
+                **os.environ,
+                "PYTHONPATH": "src",
+                "TEMPORAL_ADDRESS": env.client.service_client.config.target_host,
+                "TEMPORAL_NAMESPACE": env.client.namespace,
+                "LOG_LEVEL": "DEBUG",
+                # What a debugging admin could have left behind
+                "OPENAI_LOG": "debug",
+                "OPENAI_AGENTS_DONT_LOG_MODEL_DATA": "0",
+                # With this, the Agents SDK would upload its traces to OpenAI
+                "OPENAI_API_KEY": KEY,
+                **settings,
+            },
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        yield log, hosts
+    finally:
+        process.send_signal(signal.SIGTERM)
+        code = await asyncio.to_thread(process.wait, 30)
+    assert code == 0, log.read_text()
+
+
+async def start_turn(env, turn=1):
+    """For a worker that runs already. Returns the status and Temporal's history."""
+    id = f"diagnosis-{uuid.uuid4()}"
+    result = await env.client.execute_workflow(
+        "AgentTurnWorkflow",
+        dataclasses.asdict(AgentTurnInput(REQUEST_ID, turn, 1, ORCHESTRATOR_QUEUE)),
+        id=id,
+        task_queue=TASK_QUEUE,
+    )
+    history = await env.client.get_workflow_handle(id).fetch_history()
+    return result["status"], history.to_json()
+
+
+def with_llm(llm, **settings):
+    return {
+        "LLM_BASE_URL": llm.url,
+        "LLM_MODEL": "scripted",
+        "LLM_API_KEY": f"{KEY}\n",
+        **settings,
+    }

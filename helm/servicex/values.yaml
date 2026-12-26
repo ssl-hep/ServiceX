@@ -569,6 +569,21 @@ agent:
     # title, the selection and the log of the lookup. Always the chat. ServiceX adds no
     # name or email of the user, but a dataset's name can have one in it.
     send: minimal
+  # Where the agent gets its prompt and sends a trace of each turn. Off without a
+  # trackingUri: then it uses the prompt in its image, and nothing is traced.
+  mlflow:
+    # The address of an MLflow server (3.x), without a login in it. A trace holds what the
+    # language model gets and answers, and MLflow keeps it after the request is deleted.
+    trackingUri: null
+    # The experiment that gets the traces, in quotes: Helm rounds long numbers
+    experimentId: null
+    # The prompt is <promptName>-no-tools, as long as the agent has no tools. If there is
+    # none, the agent uses the one in its image.
+    promptName: servicex-diagnosis
+    promptAlias: production
+    # A Secret of yours with MLFLOW_TRACKING_USERNAME and MLFLOW_TRACKING_PASSWORD, or with
+    # MLFLOW_TRACKING_TOKEN. Unset for a server without a login.
+    existingSecret: null
   # What one answer, one chat and one user may use
   limits:
     # Calls to the language model, with the ones that fail

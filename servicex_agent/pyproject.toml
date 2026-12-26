@@ -15,6 +15,10 @@ temporalio = "1.36.1"
 temporalio-openai-agents = {version = "2.0.0", extras = ["openinference"]}
 openai-agents = "0.24.0"
 openai = "3.76.1"
+# For the prompt and the traces, where MLflow is set up. The exporter goes with the plugin's
+# opentelemetry-sdk.
+mlflow-skinny = "3.17.2"
+opentelemetry-exporter-otlp-proto-http = "1.46.2"
 pydantic = "^2.14"
 
 [tool.poetry.group.test]
