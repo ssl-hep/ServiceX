@@ -73,5 +73,10 @@
     "dir_name": "servicex_orchestrator",
     "image_name": "servicex-orchestrator",
     "test_required": true
+  },
+  {
+    "dir_name": "servicex_agent",
+    "image_name": "servicex-agent",
+    "test_required": true
   }
 ]
