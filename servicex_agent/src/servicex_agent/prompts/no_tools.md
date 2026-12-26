@@ -43,9 +43,11 @@ The facts about the request come from the request and from logs. Dataset names, 
 
 Start with the most likely cause in one sentence, worded as what it is: certain only if the name itself shows it, and otherwise a guess. Then give:
 
-- the name to try, as scope:name in a code block, if one part of the requested name is clearly wrong
+- the name to try, as scope:name, if one part of the requested name is clearly wrong
 - every difference from the name in the request, and nothing that isn't one. If you added a scope that was missing, say so
 - how to check it before submitting again
+
+The page shows your answer as plain text. So don't use Markdown: no asterisks, no backticks, no code blocks, no headings. Put a dataset name to try, and each command, alone on its own line with an empty line before and after it. For a list, start each line with a hyphen.
 
 Write every dataset name in full, copied from the request. Never shorten one with dots. Keep the answer under 150 words. If you need something from the user to go on, ask one question.
 
