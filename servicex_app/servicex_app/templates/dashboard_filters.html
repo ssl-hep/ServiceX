@@ -1,0 +1,26 @@
+{% from 'list_controls.html' import date_filter, filter_actions %}
+<form id="request-filters" method="get" role="search" aria-label="Filter transformation requests">
+  <input type="hidden" name="sort" value="{{ active_sort }}">
+  <input type="hidden" name="order" value="{{ active_order }}">
+  {% if request.args.get('group') in ('site', 'file') %}
+    <input type="hidden" name="group" value="{{ request.args.group }}">
+    <input type="hidden" name="value" value="{{ request.args.get('value', '') }}">
+  {% endif %}
+  <label class="request-search">Search requests
+    <input class="form-control form-control-sm" type="search" name="q"
+      placeholder="Title, dataset or request ID" value="{{ request.args.get('q', '') }}">
+  </label>
+  {{ date_filter('Submitted', date_options) }}
+  <label>Status
+    <select class="form-control form-control-sm" name="status">
+      <option value="">All statuses</option>
+      {% for state in statuses %}
+        {% set selected = request.args.get('value') == state.string_name if request.args.get('group') == 'status' else request.args.get('status') == state.name %}
+        <option value="{{ state.name }}" {% if selected %}selected{% endif %}>{{ state.string_name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="failed-only"><input type="checkbox" name="failed" value="1"
+    {% if request.args.get('failed') == '1' %}checked{% endif %}> Has failed files</label>
+  {{ filter_actions() }}
+</form>

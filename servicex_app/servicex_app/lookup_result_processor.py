@@ -49,3 +49,12 @@ class LookupResultProcessor:
             request.to_json(),
             files=[file.to_json() for file in files],
         )
+
+        # The broker accepted the dispatch task. Worker pickup is a separate
+        # event, and can race this log entry on a fast worker.
+        if current_app.config.get("TRANSFORMER_VECTOR_ENABLED"):
+            for file in files:
+                current_app.logger.info(
+                    "Submitted file for processing.",
+                    extra={"request_id": request.request_id, "file_id": file.id},
+                )

@@ -25,6 +25,8 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import pytest
+
 from servicex_app.lookup_result_processor import LookupResultProcessor
 from servicex_app_test.resource_test_base import ResourceTestBase
 from servicex_app.celery.server_tasks import add_files_to_processing_queue
@@ -60,3 +62,30 @@ class TestLookupResultProcessor(ResourceTestBase):
                 request.to_json(), [self._generate_datafile().to_json()]
             )
             task.assert_called_once()
+
+    def test_dispatch_reports_only_submitted_files(self, mocker):
+        request = self._generate_transform_request()
+        request.result_destination = "object-store"
+        app = self._test_client().application
+        with app.app_context():
+            mocker.patch.dict(app.config, TRANSFORMER_VECTOR_ENABLED=True)
+            dispatch = mocker.patch.object(add_files_to_processing_queue, "delay")
+            info = mocker.patch.object(app.logger, "info")
+            files = [self._generate_datafile(), self._generate_datafile()]
+            files[0].id, files[1].id = 21, 22
+            processor = LookupResultProcessor()
+
+            dispatch.side_effect = RuntimeError("broker unavailable")
+            with pytest.raises(RuntimeError, match="broker unavailable"):
+                processor.add_files_to_processing_queue(request, files)
+            info.assert_not_called()
+
+            dispatch.side_effect = None
+            processor.add_files_to_processing_queue(request, files)
+            assert info.call_args_list == [
+                mocker.call(
+                    "Submitted file for processing.",
+                    extra={"request_id": request.request_id, "file_id": file.id},
+                )
+                for file in files
+            ]

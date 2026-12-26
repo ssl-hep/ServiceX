@@ -26,6 +26,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import os
+from datetime import datetime, timezone
 
 import logstash
 
@@ -47,7 +48,11 @@ class VectorFormatter(logstash.formatter.LogstashFormatterBase):
     def format(self, record):
         extra = self.get_extra_fields(record)
         message = {
-            "timestamp": self.format_timestamp(record.created),
+            # Logstash's millisecond timestamps can tie a fast failure with
+            # the next replica. Preserve PostgreSQL's microsecond precision.
+            "timestamp": datetime.fromtimestamp(
+                record.created, timezone.utc
+            ).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "instance": instance,

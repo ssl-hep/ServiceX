@@ -6,44 +6,37 @@
     <caption>All times in timezone: <span class="tz"></span>.</caption>
     <thead class="thead-dark">
       <tr>
-        <th scope="col">ID</th>
-        <th scope="col">Name</th>
-        <th scope="col">DID Finder</th>
-        <th scope="col">Lookup Status</th>
-        <th scope="col">Files</th>
-        <th scope="col">Events</th>
-        <th scope="col">Size</th>
-        <th scope="col">Last Used</th>
-        <th scope="col">Last Updated</th>
-        <th scope="col">Actions</th>
+        <th scope="col" data-column="id" data-width="54">ID</th>
+        <th scope="col" data-column="name" data-width="205">Name</th>
+        <th scope="col" data-column="finder" data-width="97">DID Finder</th>
+        <th scope="col" data-column="lookup" data-width="120">Lookup Status</th>
+        <th scope="col" data-column="files" data-width="65">Files</th>
+        <th scope="col" data-column="size" data-width="83">Size</th>
+        <th scope="col" data-column="updated" data-width="112">Last Updated</th>
+        <th scope="col" data-column="actions" data-width="85">Actions</th>
       </tr>
     </thead>
     <tbody>
       {% for ds in pagination.items %}
       <tr id="dataset-row-{{ ds.id }}">
         <th scope="row">{{ ds.id }}</th>
-        <td style="max-width: 400px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-            title="{{ ds.name }}">
+        <td class="request-title" title="{{ ds.name }}">
           <a href="{{ url_for('dataset', id_=ds.id) }}">
             {% if ds.did_finder == "user" %}(file list){% else %}{{ ds.name }}{% endif %}
           </a>
         </td>
         <td>{{ ds.did_finder }}</td>
-        <td>{{ ds.lookup_status.value if ds.lookup_status else '-' }}</td>
+        <td><span class="lookup-badge lookup-{{ ds.lookup_status.value }}">{{ lookup_labels.get(ds.lookup_status, 'Unknown') }}</span></td>
         <td>{{ humanize.intcomma(ds.n_files or 0) }}</td>
-        <td>{{ humanize.intcomma(ds.events or 0) }}</td>
         <td>{{ humanize.naturalsize(ds.size or 0) }}</td>
-        <td>{{ moment(ds.last_used).format("YYYY-MM-DD HH:mm") if ds.last_used else "-" }}</td>
         <td>{{ moment(ds.last_updated).format("YYYY-MM-DD HH:mm") if ds.last_updated else "-" }}</td>
         <td>
           {% if not ds.stale %}
           <button id="delete-{{ ds.id }}"
-            onclick="deleteDataset({{ ds.id }}, '{{ ds.name|e }}')"
+            data-name="{{ ds.name }}" onclick="deleteDataset({{ ds.id }}, this.dataset.name)"
             type="button" class="btn btn-danger btn-sm">
             Flush
           </button>
-          {% elif ds.lookup_status and ds.lookup_status.value in ('bad_name', 'does_not_exist', 'internal_failure') %}
-          <span class="badge badge-danger">{{ ds.lookup_status.value }}</span>
           {% else %}
           <span class="badge badge-secondary">Flushed</span>
           {% endif %}
@@ -56,7 +49,7 @@
     {{ render_pagination(pagination, align='center') }}
   {% else %}
     <div class="text-center text-muted p-4">
-      No datasets found.
+      No matching datasets. <a href="{{ request.path }}?date=all">Show all dates and clear filters</a>
     </div>
   {% endif %}
 </div>
@@ -80,8 +73,5 @@
       .catch((err) => alert(`Failed to flush dataset ${datasetId}: ${err}`));
   }
 
-  $(document).ready(function () {
-    $(".tz").text(moment.tz(moment.tz.guess()).format("z"));
-  });
 </script>
 {% endmacro %}

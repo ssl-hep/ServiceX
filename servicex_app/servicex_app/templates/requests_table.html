@@ -2,26 +2,36 @@
 {% from 'bootstrap5/pagination.html' import render_pager %}
 {% from 'bootstrap5/pagination.html' import render_pagination %}
 
+{% macro column_picker() %}
+<details id="request-columns">
+  <summary class="btn btn-sm btn-outline-secondary dropdown-toggle">Columns</summary>
+  <div class="column-options">
+    <div class="column-choices"></div>
+    <button type="button" class="btn btn-link btn-sm">Reset columns</button>
+  </div>
+</details>
+{% endmacro %}
+
 {% macro requests_table(pagination, humanize) %}
-<div class="table-responsive">
+<div class="table-responsive" data-total="{{ pagination.total }}">
   <table class="table table-sm table-bordered table-striped">
       <caption>All times in timezone: <span class="tz"></span>.</caption>
       <thead class="thead-dark">
         <tr>
-          <th scope="col">Title</th>
-          {% if config['ENABLE_AUTH'] %}<th scope="col">Submitted by</th>{% endif %}
-          <th scope="col">Start time</th>
-          <th scope="col">Finish time</th>
-          <th scope="col">Status</th>
-          <th scope="col">Files completed</th>
-          <th scope="col">Workers</th>
-          <th scope="col">Actions</th>
+          <th scope="col" data-column="title" data-width="240">Title</th>
+          {% if config['ENABLE_AUTH'] %}<th scope="col" data-column="owner" data-width="130">Submitted by</th>{% endif %}
+          <th scope="col" data-column="start" data-width="154">Start time</th>
+          <th scope="col" data-column="finish" data-width="154">Finish time</th>
+          <th scope="col" data-column="status" data-width="109">Status</th>
+          <th scope="col" data-column="files" data-width="135">Files completed</th>
+          <th scope="col" data-column="workers" data-width="85">Workers</th>
+          <th scope="col" data-column="actions" data-width="82">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% for req in pagination.items %}
-        <tr>
-          <th scope="row" style="max-width: 250px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+        <tr data-rid="{{ req.request_id }}" data-state="{{ req.status.string_name }}">
+          <th scope="row" class="request-title">
             <a href="{{ create_kibana_link(req.request_id, "ERROR") }}" target="_blank">
             <img src="{{ url_for('static', filename='logs.svg') }}" height="25" alt="Get Logs" />
             </a>
@@ -41,7 +51,8 @@
             </div>
             {% if req.status.string_name == 'Running' %}
             <div class="progress" id="progress-{{ req.request_id }}">
-              <div class="progress-bar progress-bar-striped progress-bar-animated" id="progress-bar-{{ req.request_id }}">
+              {% set pct = [100, ((req.files_completed + req.files_failed) * 100 / req.files)|int]|min if req.files else 0 %}
+              <div class="progress-bar{% if req.files_failed %} bg-warning{% endif %}" style="width:{{ pct }}%" id="progress-bar-{{ req.request_id }}">{{ pct }}%
               </div>
             </div>
             {% endif %}
@@ -63,6 +74,9 @@
               (<a id="files-failed-{{ req.request_id }}"
                 href="/transformation-request/{{ req.id }}/results?status=failure">{{ req.files_failed }}</a> failed)
             </div>
+            {% if not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
+            <a href="{{ url_for('file_activity', id_=req.id) }}">File activity</a>
+            {% endif %}
 
       </td>
       <td id="replicas-{{ req.request_id }}">-</td>
@@ -81,6 +95,8 @@
 </table>
 {% if pagination.items %}
 {{ render_pagination(pagination, align='center') }}
+{% elif request.args.get("date", "today") != "all" or request.args.get("group") or request.args.get("status") or request.args.get("q") or request.args.get("failed") or pagination.page > 1 %}
+<p class="text-center text-muted">No matching requests. <a href="{{ request.path }}?date=all">Show all dates and clear filters</a></p>
 {% else %}
 {% include "get_started.html" %}
 {% endif %}
@@ -89,67 +105,22 @@
 {% macro requests_table_update_script(pagination) %}
 <script>
 
-  let watched = new Set();
-  {% for req in pagination.items %}
-  {% if req.status.string_name == 'Running' or req.status.string_name == 'Submitted' or req.status.string_name == 'Lookup' %}
-  watched.add("{{ req.request_id }}");
-  {% endif %}
-  {% endfor %}
-
-  // console.log(watched);
-
-  function update_progress() {
-    $('#spinner').show();
-    Promise.all([...watched].map((req_id) => {
-      return fetch(document.location.origin + `/servicex/transformation/${req_id}/status`)
-        .then((resp) => resp.json())
-        .then((data) => {
-          const status = data["status"];
-          const processed = data["files-completed"];
-          const remaining = data["files-remaining"];
-          const failed = data["files-failed"];
-          const total_files = processed + remaining + failed
-          const progress = (processed + failed) / total_files * 100;
-
-          $(`#status-${req_id}`).text(status);
-          $(`#files-completed-${req_id}`).text(processed);
-          $(`#files-total-${req_id}`).text(total_files);
-          const progressBar = $(`#progress-bar-${req_id}`)
-          progressBar.text(`${Math.floor(progress)}%`)
-          progressBar.css("width", `${progress}%`);
-          if (failed > 0) {
-            progressBar.addClass("bg-warning");
-            $(`#files-failed-wrapper-${req_id}`).show();
-            $(`#files-failed-${req_id}`).text(failed);
-          }
-          if (status === "Complete" || status === "Fatal" || status === "Canceled") {
-            watched.delete(req_id);
-            $(`#progress-${req_id}`).remove();
-            $(`#cancel-${req_id}`).remove();
-            $(`#replicas-${req_id}`).text("-");
-            const [d, t] = data["finish-time"].split("T");
-            $(`#finish-time-${req_id}`).text(`${d} ${t.split(".")[0]}`)
-          }
-          return status
-        })
-        .then((status) => {
-          if (status === "Running") {
-            fetch(document.location.origin + `/servicex/transformation/${req_id}/deployment-status`)
-              .then((resp) => resp.json())
-              .then((data) => {
-                $(`#replicas-${req_id}`).text(data["replicas"]);
-              });
-          }
-        })
-    })).then((data) => {
-      $('#spinner').hide();
-    });
-    setTimeout(update_progress, 20000);
+  // Worker replica counts are live Kubernetes data, separate from log samples.
+  async function update_replicas() {
+    if (document.hidden) return;
+    const rows = document.querySelectorAll('#request-list tr[data-state="Running"]');
+    await Promise.all(Array.from(rows, async row => {
+      try {
+        const id = row.dataset.rid;
+        const response = await fetch('/servicex/transformation/' + encodeURIComponent(id) + '/deployment-status');
+        if (!response.ok) return;
+        const data = await response.json();
+        const cell = document.getElementById('replicas-' + id);
+        if (cell) cell.textContent = data.replicas ?? '-';
+      } catch { /* The table remains usable without deployment metrics. */ }
+    }));
   }
-
-  $(document).ready(function () {
-    $(".tz").text(moment.tz(moment.tz.guess()).format("z"));
-    update_progress();
-  })
+  update_replicas();
+  setInterval(update_replicas, 20000);
 </script>
 {% endmacro %}

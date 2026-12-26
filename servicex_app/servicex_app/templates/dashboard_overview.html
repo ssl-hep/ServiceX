@@ -1,0 +1,31 @@
+<link rel="stylesheet" href="{{ url_for('static',filename='dashboard.css') }}">
+<section id="overview" aria-label="Activity overview">
+  <div class="ov-heading">
+    <h2>Activity overview</h2>
+    <span id="ov-sync" role="status">Loading…</span>
+    <button id="ov-toggle" type="button" aria-expanded="true" aria-controls="ov-body">Collapse</button>
+  </div>
+  <div id="ov-body">
+    <div class="ov-stats">
+      {% for key,label,hint in [
+        ('running','Running transforms','Requests currently running'),
+        ('workers','Active workers','Distinct worker pods reporting in the last minute'),
+        ('remaining','Files remaining','Discovered files without a result in running requests'),
+        ('rate','Incoming rate','Estimated from positive socket samples in the last 30 seconds'),
+        ('failed','Failed files','Failed results in currently running requests')] %}
+        <div title="{{ hint }}"><span>{{ label }}</span><strong id="ov-{{ key }}">—</strong></div>
+      {% endfor %}
+    </div>
+    <div class="ov-charts">
+      {% for key,name,scope in [('file','File activity','Running transforms'),('status','Transform status','All requests'),('site','Grid sites','Requested sources of active transfers')] %}
+        <section><h3>{{ name }}</h3><small>{{ scope }}</small><div id="ov-{{ key }}" class="ov-plot"></div></section>
+      {% endfor %}
+    </div>
+    <div class="ov-trend">
+      <h3>Incoming throughput</h3><small>Estimated · Last 15 minutes</small>
+      <div id="ov-history"></div>
+    </div>
+    <div id="ov-note" hidden>Worker logging is disabled. Transfer rates and grid sites require Vector.</div>
+  </div>
+</section>
+<div id="ov-filter" hidden><span></span><a href="{{ request.path }}">Clear filter ×</a></div>

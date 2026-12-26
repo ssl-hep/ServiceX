@@ -4,13 +4,16 @@
 <style>
   .selection-content {
     margin-bottom: 0;
-    overflow: hidden;
+    background: #f6f8fb;
+    border: 1px solid #dce4ed;
+    border-radius: 6px;
+    padding: .65rem .85rem;
     white-space: pre-wrap;
     word-break: break-word;
     overflow-wrap: anywhere;
   }
-  .selection-content.collapsed {
-    max-height: 7.5em;
+  #selection {
+    scroll-margin-top: 5rem;
   }
   .log-message-preview, .log-message-full {
     word-break: break-word;
@@ -22,11 +25,32 @@
     font-size: 0.875rem;
   }
 </style>
-<div class="content-section">
-  <div class="row justify-content-between align-items-center">
-    <h4 class="mb-3 col-auto">Transformation Request</h4>
-  </div>
-  <dl class="row">
+{% set show_activity = not config['ENABLE_AUTH'] or session.get('user_id') == req.submitted_by or is_admin_user() %}
+<div class="content-section col-12{% if show_activity %} request-overview{% endif %}">
+  <h4 class="mb-3">Transformation Request</h4>
+  {% if show_activity %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='activity.css') }}">
+  <section class="activity activity-card stage-card" data-source="{{ url_for('file_activity_data', id_=req.id) }}">
+    <div class="activity-line">
+      <strong id="summary">Files by stage</strong>
+      <a id="view-files" href="{{ url_for('file_activity', id_=req.id) }}">File activity →</a>
+    </div>
+    <div id="lookup-state" class="lookup-state"></div>
+    <div class="stage-breakdown">
+      <svg id="stage-pie" viewBox="-1 -1 2 2" aria-hidden="true" style="display:none"></svg>
+      <div id="stage-legend"></div>
+    </div>
+    <div class="activity-line">
+      <span id="freshness" role="status">Loading activity</span>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    {% if not config.get('TRANSFORMER_VECTOR_ENABLED') %}
+    <p class="activity-note warning mx-3">Worker log forwarding is disabled. Files may show only their final results.</p>
+    {% endif %}
+  </section>
+  <script defer src="{{ url_for('static', filename='activity.js') }}"></script>
+  {% endif %}
+  <dl class="row request-details">
     <dt class="col-sm-3">Title</dt>
     <dd class="col-sm-9">{{ req.title or "Untitled" }}</dd>
 
@@ -37,7 +61,7 @@
     <dd class="col-sm-9">{{ req.request_id }}</dd>
 
     <dt class="col-sm-3">Status</dt>
-    <dd class="col-sm-9">{{ req.status.string_name }}</dd>
+    <dd class="col-sm-9"><span id="request-status">{{ req.status.string_name }}</span></dd>
 
     {% if config['ENABLE_AUTH'] %}
     <dt class="col-sm-3">Submitted by</dt>
@@ -62,37 +86,25 @@
       {% endif %}
     </dd>
 
-    <dt class="col-sm-3">Selection</dt>
-    <dd class="col-sm-9">
-      <div class="selection-wrapper">
-        {% if 'python' in req.code_gen_image %}
-        <pre class="selection-content collapsed">{{ req.selection | b64decode }}</pre>
-        {% else %}
-        <pre class="selection-content collapsed">{{ req.selection }}</pre>
-        {% endif %}
-        <button type="button" class="btn btn-link btn-sm p-0 selection-toggle" style="display: none">Show more</button>
-      </div>
-    </dd>
-
     <dt class="col-sm-3">Result Format</dt>
     <dd class="col-sm-9">{{ req.result_format }}</dd>
 
     <dt class="col-sm-3">Files</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status=None) }}">{{ humanize.intcomma(req.files) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status=None) }}"><span id="request-files">{{ humanize.intcomma(req.files) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Files Remaining</dt>
-    <dd class="col-sm-9">{{ humanize.intcomma(req.files_remaining) }}</dd>
+    <dd class="col-sm-9"><span id="request-remaining">{{ humanize.intcomma(req.files_remaining) }}</span></dd>
 
     <dt class="col-sm-3">Files Succeeded</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status='success') }}">{{ humanize.intcomma(req.files_completed) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status='success') }}"><span id="request-succeeded">{{ humanize.intcomma(req.files_completed) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Files Failed</dt>
     <dd class="col-sm-9">
-      <a href="{{ url_for('transformation_results', id_=req.request_id, status='failure') }}">{{ humanize.intcomma(req.files_failed) }}</a>
+      <a href="{{ url_for('transformation_results', id_=req.request_id, status='failure') }}"><span id="request-failed">{{ humanize.intcomma(req.files_failed) }}</span></a>
     </dd>
 
     <dt class="col-sm-3">Total Events</dt>
@@ -108,16 +120,31 @@
     <dt class="col-sm-3">Failure Description</dt>
     <dd class="col-sm-9">{{ req.failure_description }} s</dd>
     {% endif %}
-
-      <dt class="col-sm-3"><a href="{{ create_kibana_link(req.request_id, "ERROR") }}" target="_blank">
-          <img src="{{ url_for('static', filename='logs.svg') }}" height="25" alt="Get Logs" />
-          See Logs</a></dt>
-
   </dl>
 </div>
 
+<section class="content-section col-12 selection-wrapper" id="selection" aria-labelledby="selection-heading">
+  <h4 class="mb-2" id="selection-heading">Selection</h4>
+  {% if python_selection %}
+  <div class="small text-muted mb-1">
+    {% if req.selection.strip().startswith('(') %}
+    Reconstructed Python · Generated metadata hidden
+    {% else %}
+    Python
+    {% endif %}
+  </div>
+  {% endif %}
+  <pre class="selection-content">{{ python_selection or req.selection }}</pre>
+  {% if python_selection %}
+  <details class="mt-2 small">
+    <summary>Original selection</summary>
+    <pre class="mt-2" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ req.selection }}</pre>
+  </details>
+  {% endif %}
+</section>
+
 {% set level_badges = {"CRITICAL": "danger", "ERROR": "danger", "WARNING": "warning", "INFO": "info"} %}
-<div class="content-section" id="logs">
+<div class="content-section col-12" id="logs">
   <div class="row justify-content-between align-items-center mb-3">
     <h4 class="col-auto mb-0">Log Messages</h4>
     <div class="dropdown col-auto">
@@ -126,7 +153,7 @@
         Level: <b>{{ active_level or "All" }}</b>
       </button>
       <div class="dropdown-menu dropdown-menu-right" aria-labelledby="logLevelDropdown">
-        <a href="?#logs" class="dropdown-item">All</a>
+        <a href="?log_level=ALL#logs" class="dropdown-item">All</a>
         {% for level in log_levels %}
         <a href="?log_level={{ level }}#logs" class="dropdown-item">{{ level }}</a>
         {% endfor %}
@@ -134,7 +161,7 @@
     </div>
   </div>
 
-  <table class="table table-sm table-bordered table-striped">
+  <table class="table-responsive-md table table-sm table-bordered table-striped">
     <thead class="thead-dark">
       <tr>
         <th scope="col">Time</th>
@@ -206,27 +233,13 @@
     </div>
   </div>
 </div>
+
 {% endblock %}
 
 {% block scripts %}
 <script>
   $(document).ready(function () {
     $(".tz").text(moment.tz(moment.tz.guess()).format("z"));
-
-    $(".selection-content").each(function () {
-      var content = this;
-      var $content = $(content);
-      var $toggle = $content.siblings(".selection-toggle");
-      if (content.scrollHeight > content.clientHeight) {
-        $toggle.show();
-        $toggle.on("click", function () {
-          var collapsed = $content.toggleClass("collapsed").hasClass("collapsed");
-          $toggle.text(collapsed ? "Show more" : "Show less");
-        });
-      } else {
-        $content.removeClass("collapsed");
-      }
-    });
 
     // Fill the shared dialog from the View link that opened it. Read the full
     // message with .attr() rather than .data(), which would try to parse a

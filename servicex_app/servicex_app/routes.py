@@ -97,6 +97,7 @@ def add_routes(
     from servicex_app.web.edit_profile import edit_profile
     from servicex_app.web.api_token import api_token
     from servicex_app.web.servicex_file import servicex_file
+    from servicex_app.web.file_activity import file_activity, file_activity_data
     from servicex_app.web.transformation_request import transformation_request
     from servicex_app.web.transformation_results import transformation_results
     from servicex_app.web.multiple_codegen_list import multiple_codegen_list
@@ -142,6 +143,10 @@ def add_routes(
     )
     app.add_url_rule(
         "/profile/edit", "edit_profile", edit_profile, methods=["GET", "POST"]
+    )
+    app.add_url_rule("/transformation-request/<id_>/activity", view_func=file_activity)
+    app.add_url_rule(
+        "/transformation-request/<id_>/activity/data", view_func=file_activity_data
     )
     app.add_url_rule(
         "/transformation-request/<id_>",

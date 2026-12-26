@@ -1,0 +1,61 @@
+.activity {color:#20384c; overflow-wrap:anywhere; font-variant-numeric:tabular-nums}
+.activity h1 {font-size:1.85rem; margin:0 auto 0 0; font-weight:650}
+.activity-line, #filters {display:flex; flex-wrap:wrap; gap:10px; align-items:center}
+.activity-line {margin:14px 0 20px}
+.activity-card {background:white; border:1px solid #d6dfe7; border-radius:10px; overflow:hidden}
+.activity-card .activity-line {margin:16px 20px}
+#summary, #page-info {margin-right:auto}
+#distribution {display:flex; height:8px; background:#eef2f6; border-radius:4px; overflow:hidden; margin:0 20px}
+#distribution span, .activity-dot {background:var(--tone)}
+#filters {padding:16px 20px}
+.activity button {font:inherit; font-size:.875rem; color:#284659; background:white; border:1px solid #c8d4de; border-radius:6px; padding:5px 10px}
+.activity button:hover, .activity button[aria-pressed=true] {background:#e8f2ff; border-color:#4076b3; color:#164e91}
+.activity button:disabled {opacity:.5}
+.activity table {width:100%; table-layout:fixed; font-size:.92rem}
+.activity th {background:#f1f5f8; color:#45596a; font-size:.82rem}
+.activity td, .activity th {padding:13px 18px; text-align:left; border-bottom:1px solid #e3eaf0; vertical-align:top}
+.activity th:first-child {width:31%}
+.activity th:nth-child(3) {width:29%}
+.activity th:last-child {width:15%}
+.activity td:first-child {font-weight:600}
+.activity small, .activity-note, #freshness {font-size:.84rem; color:#52687b; font-weight:400}
+.activity small {display:block; margin-top:3px}
+.activity-note {margin:16px 2px}
+.activity-dot {height:9px; width:9px; border-radius:50%; display:inline-block; margin-right:7px}
+.activity .rate {color:#006a59; font-weight:600}
+.activity .warning, #freshness.warning {color:#9c4706}
+@media(max-width:767px){
+  .activity table, .activity tbody, .activity tr, .activity td {display:block}
+  .activity thead {display:none}
+  .activity tr {padding:12px 0; border-bottom:1px solid #d6dfe7}
+  .activity td {border:0; padding:3px 16px}
+  .activity td:last-child:before {content:"Last event · "}
+  .activity h1 {width:100%}
+  #filters {gap:6px; padding:12px}
+}
+/* Keep the request details visible beside the chart. */
+.stage-card {width:100%; margin-bottom:16px; font-size:.84rem}
+.stage-card .activity-line {margin:9px 12px; justify-content:space-between; gap:5px}
+.stage-card #freshness {font-size:.75rem}
+.stage-card button {font-size:.75rem; padding:2px 7px}
+.stage-breakdown {display:flex; align-items:center; gap:12px; margin:0 12px}
+#stage-pie {width:27%; max-width:90px; flex:none; order:1}
+#stage-pie a:hover {opacity:.78}
+#stage-legend {flex:1; min-width:0}
+#stage-legend a {display:grid; grid-template-columns:auto 1fr auto auto; align-items:center; gap:5px; padding:2px 0; color:inherit}
+#stage-legend .activity-dot {margin:0}
+#stage-legend a:hover {background:#f1f5f8}
+#stage-legend a span:last-child {text-align:right; min-width:44px; color:#52687b; font-size:.78rem}
+.request-details {overflow-wrap:anywhere}
+@media(min-width:992px){
+  .request-overview {display:grid; grid-template-columns:minmax(0,1fr) 364px; column-gap:24px; grid-template-rows:auto 1fr}
+  .stage-card {grid-column:2; grid-row:1 / 3; align-self:start}
+}
+.lookup-state {font-size:.82rem; font-weight:600; color:#45596a}
+.stage-card .lookup-state {margin:0 12px 4px}
+.activity details {font-size:.82rem; margin-top:5px}
+.activity summary {color:#165fa7; cursor:pointer}
+.activity details ol {padding-left:1.3rem; margin:5px 0}
+.activity .failure-reason {color:#9a303c; font-weight:500}
+.replica-attempt + .replica-attempt {margin-top:6px; padding-top:6px; border-top:1px solid #e3eaf0}
+#failure-note {padding:9px 12px; background:#f1f5fa; border-left:3px solid #819abc}
