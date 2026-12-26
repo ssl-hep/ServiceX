@@ -84,6 +84,12 @@ data:
     TEMPORAL_ADDRESS = '{{ include "servicex.temporal.address" . }}'
     TEMPORAL_NAMESPACE = '{{ .Values.orchestrator.temporal.namespace }}'
     TEMPORAL_TASK_QUEUE = '{{ .Values.orchestrator.temporal.taskQueue }}'
+    {{- if .Values.agent.enabled }}
+    # Offer a diagnosis of failed requests, by servicex-agent
+    AGENT_ENABLED = True
+    # What the Rucio finder filters replicas with, for the agent to know
+    AGENT_RSE_EXPRESSION = {{ .Values.didFinder.rucio.rseExpression | toJson }}
+    {{- end }}
     # Most transformer pilots the orchestrator runs at once for one request
     TRANSFORMER_MAX_WORKERS = {{ .Values.transformer.maxWorkers }}
 

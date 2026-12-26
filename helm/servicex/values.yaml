@@ -548,6 +548,27 @@ temporal:
       # this override once the subchart ships 2.58.1 or later.
       tag: 2.58.1
 
+# The assistant that explains to users why a request failed, when they ask it to on the
+# request's page. Off, that page is as it was.
+agent:
+  enabled: false
+  image: sslhep/servicex-agent
+  tag: develop
+  pullPolicy: Always
+  replicas: 1
+  logLevel: INFO
+  # For now every answer is canned: there is no language model yet. These make the stub
+  # slow, or make it fail, to try out the page.
+  stub:
+    delaySeconds: 2
+    # How many attempts at each diagnosis fail before one works
+    failAttempts: 0
+  resources: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
+
 # The ServiceX orchestrator: a Temporal worker that hosts the transform request
 # workflows and the activities that touch Postgres, Kubernetes and the object store.
 orchestrator:

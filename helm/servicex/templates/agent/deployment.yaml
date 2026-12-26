@@ -1,0 +1,60 @@
+{{- if .Values.agent.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels:
+    app: {{ .Release.Name }}-agent
+spec:
+  replicas: {{ .Values.agent.replicas }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-agent
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-agent
+      {{- with .Values.agent.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # It works on text written by strangers, so it gets as little as it can: no
+      # Kubernetes API, database password, proxy certificate or volume.
+      automountServiceAccountToken: false
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The worker finishes open turns for up to 20s on SIGTERM.
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: agent
+        image: {{ .Values.agent.image }}:{{ .Values.agent.tag }}
+        imagePullPolicy: {{ .Values.agent.pullPolicy }}
+        {{- with .Values.agent.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        env:
+          - name: TEMPORAL_ADDRESS
+            value: {{ include "servicex.temporal.address" . | quote }}
+          - name: TEMPORAL_NAMESPACE
+            value: {{ .Values.orchestrator.temporal.namespace | quote }}
+          - name: LOG_LEVEL
+            value: {{ .Values.agent.logLevel | quote }}
+          # Its logs stay in the pod: they may quote a private chat, and every user can
+          # read the log grid on a request's page.
+          - name: AGENT_STUB_DELAY_SECONDS
+            value: {{ .Values.agent.stub.delaySeconds | quote }}
+          - name: AGENT_STUB_FAIL_ATTEMPTS
+            value: {{ .Values.agent.stub.failAttempts | quote }}
+{{- end }}
