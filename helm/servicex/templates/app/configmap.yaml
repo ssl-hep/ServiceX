@@ -91,6 +91,15 @@ data:
     # Its answers are canned, and the page says so
     AGENT_STUB = True
     {{- end }}
+    {{- with .Values.agent.llm }}
+    {{- if .baseUrl }}
+    # For the page to say where the text goes
+    AGENT_LLM_MODEL = {{ .model | toJson }}
+    AGENT_LLM_OPERATOR = {{ .operator | default (urlParse .baseUrl).hostname | toJson }}
+    AGENT_LLM_SEND = {{ .send | toJson }}
+    AGENT_TRACES = {{ ternary "True" "False" (not (empty $.Values.agent.mlflow.trackingUri)) }}
+    {{- end }}
+    {{- end }}
     AGENT_MESSAGES_PER_DIAGNOSIS = {{ .Values.agent.limits.messagesPerDiagnosis | int64 }}
     AGENT_DIAGNOSES_PER_USER_PER_HOUR = {{ .Values.agent.limits.diagnosesPerUserPerHour | int64 }}
     # What the Rucio finder filters replicas with, for the agent to know

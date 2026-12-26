@@ -63,11 +63,53 @@ class TestDiagnosisPage(DiagnosisTestBase):
         assert 'show_diagnosis("BR549"' not in client.get(TABLE).text
 
 
+LLM = {
+    "AGENT_LLM_MODEL": "glm-5.4",
+    "AGENT_LLM_OPERATOR": "Example Lab",
+    "AGENT_LLM_SEND": "minimal",
+}
+KEPT = "is kept for the ServiceX admins, also after the request is deleted"
+OPEN = "anyone who can open this site can read the chat"
+
+
+def words(page):
+    """The page's text without its line breaks"""
+    return " ".join(page.text.split())
+
+
+class TestWhereTheTextGoes(DiagnosisTestBase):
+    config = {**DiagnosisTestBase.config, **LOGS, **LLM}
+
+    def test_minimal(self, client, failed):
+        page = words(client.get(PAGE))
+        assert "<strong>glm-5.4</strong>, run by <strong>Example Lab</strong>" in page
+        assert "It doesn't get the request's title and selection or the log" in page
+        assert "<li>the request's title and selection" not in page
+        assert "<code>user.&lt;name&gt;:&hellip;</code> can have a name in it" in page
+        assert "Your message goes to glm-5.4, run by Example Lab." in page
+        assert KEPT not in page
+
+    def test_full(self, client, failed):
+        client.application.config["AGENT_LLM_SEND"] = "full"
+        page = words(client.get(PAGE))
+        assert "<li>the request's title and selection, and the log of" in page
+        assert "It doesn't get" not in page
+
+    def test_traces(self, client, failed):
+        client.application.config["AGENT_TRACES"] = True
+        assert KEPT in words(client.get(PAGE))
+
+    def test_without_a_sign_in(self, client, failed):
+        page = words(client.get(PAGE))
+        assert OPEN in page and "Only the submitter" not in page
+
+
 class TestStub(DiagnosisTestBase):
     config = {**DiagnosisTestBase.config, **LOGS, "AGENT_STUB": True}
 
     def test_the_page_says_that_the_answers_are_canned(self, client, failed):
-        assert "answers are canned" in client.get(PAGE).text
+        page = client.get(PAGE).text
+        assert "answers are canned" in page and "run by" not in page
 
 
 class TestAgentOff(DiagnosisTestBase):
@@ -106,5 +148,7 @@ class TestAccess(DiagnosisTestBase):
         page = client.get(PAGE)
         assert page.status_code == 200
         assert (CARD in page.text) is sees
+        assert ("Only the submitter and the ServiceX admins" in page.text) is sees
+        assert OPEN not in words(page)
         # The chat itself only comes from the API, which checks again
         assert "Try mc23." not in page.text

@@ -44,6 +44,9 @@
     node.append(element("div", "message-text", message.content));
     if (message.tools && message.tools.length) {
       node.append(toolList(message.tools));
+    } else if (message.role === "assistant" && !failed) {
+      node.append(element("div", "unchecked",
+        "Nothing was looked up for this answer. Check any name it suggests before you use it."));
     }
     return node;
   }
