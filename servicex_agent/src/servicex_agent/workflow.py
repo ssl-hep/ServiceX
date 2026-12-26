@@ -11,8 +11,16 @@ from temporalio.exceptions import (
 )
 
 with workflow.unsafe.imports_passed_through():
-    from agents import Agent, ModelRetrySettings, ModelSettings, RunConfig, Runner
+    from agents import (
+        Agent,
+        ModelRetrySettings,
+        ModelSettings,
+        RunConfig,
+        Runner,
+        trace,
+    )
     from agents.exceptions import AgentsException, MaxTurnsExceeded, ModelRefusalError
+    from opentelemetry import trace as otel
 
     from servicex_agent import failures
     from servicex_agent.contract import (
@@ -34,8 +42,9 @@ with workflow.unsafe.imports_passed_through():
         failure_kind,
     )
     from servicex_agent.prompt import NO_TOOLS_TAIL, Preparation, TurnSetup
-    from servicex_agent.question import build_input
+    from servicex_agent.question import build_input, build_question
     from servicex_agent.stub import Answer, AnswerInput, StubAgent
+    from servicex_agent.tracing import TraceRecord, Tracing, trace_id
 
 # Reads and writes on the orchestrator. Retried without end: the app gives the workflow 15
 # minutes in all, and an answer is worth waiting that long to save.
@@ -75,24 +84,90 @@ class AgentTurnWorkflow:
                 return AgentTurnResult(TURN_GONE)
             raise
 
-        reply = await self._reply(input, context)
+        try:
+            setup = await self._prepare(context)
+        except ActivityError as err:
+            if is_cancelled_exception(err):
+                raise
+            reply = self._failed(input, TurnSetup(), None, err)
+        else:
+            reply = await self._traced(input, context, setup)
         saved = await self._orchestrator(RECORD_REPLY, input, reply, bool)
+        # Only now: MLflow must not hold up the answer, and a reply that nobody waited for
+        # is no turn of the chat.
+        if saved and reply.trace_id is not None:
+            await self._record_trace(setup, reply)
         return AgentTurnResult(reply.status if saved else TURN_GONE)
 
-    async def _reply(self, input: AgentTurnInput, context: TurnContext) -> TurnReply:
+    async def _prepare(self, context: TurnContext) -> TurnSetup:
+        return await workflow.execute_activity_method(
+            Preparation.prepare_turn,
+            context.prompt_version,
+            start_to_close_timeout=timedelta(seconds=30),
+            schedule_to_close_timeout=timedelta(seconds=90),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+
+    async def _traced(
+        self, input: AgentTurnInput, context: TurnContext, setup: TurnSetup
+    ) -> TurnReply:
+        if not setup.mlflow:
+            return await self._reply(input, context, setup)
+        with trace("servicex-diagnosis", group_id=input.request_id):
+            root = otel.get_current_span()
+            # MLflow shows these two as the trace's request and response. After a restart
+            # the span is a new object with the same id, so they are set again on replay.
+            root.set_attribute(
+                "input.value",
+                context.message or build_question(context.snapshot, setup.send),
+            )
+            reply = await self._reply(input, context, setup)
+            root.set_attribute("output.value", reply.content)
+            reply.trace_id = trace_id(root)
+        return reply
+
+    async def _record_trace(self, setup: TurnSetup, reply: TurnReply) -> None:
+        in_mlflow = not setup.prompt_version.startswith("built-in-")
+        record = TraceRecord(
+            reply.trace_id,
+            {
+                "servicex.request_id": reply.request_id,
+                "servicex.turn": str(reply.turn),
+                "servicex.attempt": str(reply.attempt),
+                "servicex.status": reply.status,
+                # What this turn used. The chat's pin can be another one, if MLflow was
+                # down in between.
+                "servicex.prompt_version": setup.prompt_version,
+                "servicex.model": setup.model,
+                "servicex.send": setup.send,
+                "servicex.agent_version": setup.agent_version or "unknown",
+            },
+            setup.prompt_version if in_mlflow else None,
+        )
+        try:
+            await workflow.execute_activity_method(
+                Tracing.record_trace,
+                record,
+                start_to_close_timeout=timedelta(seconds=20),
+                schedule_to_close_timeout=timedelta(seconds=60),
+                retry_policy=RetryPolicy(
+                    maximum_attempts=5, initial_interval=timedelta(seconds=1)
+                ),
+            )
+        except ActivityError as err:
+            if is_cancelled_exception(err):
+                raise
+            workflow.logger.warning(
+                "The trace of turn %d has no tags, or isn't in MLflow", reply.turn
+            )
+
+    async def _reply(
+        self, input: AgentTurnInput, context: TurnContext, setup: TurnSetup
+    ) -> TurnReply:
         """An answer, or else a reply that says why there is none. Whatever goes wrong,
         the user hears of it."""
-        turn = (input.request_id, input.turn, input.attempt)
-        setup = TurnSetup()
         clock: asyncio.Timeout | None = None
         try:
-            setup = await workflow.execute_activity_method(
-                Preparation.prepare_turn,
-                context.prompt_version,
-                start_to_close_timeout=timedelta(seconds=30),
-                schedule_to_close_timeout=timedelta(seconds=90),
-                retry_policy=RetryPolicy(maximum_attempts=3),
-            )
             if setup.stub:
                 answer = await self._canned(input, context)
             else:
@@ -101,33 +176,40 @@ class AgentTurnWorkflow:
         except Exception as err:
             if clock is not None and clock.expired():
                 # What comes out then is the LLM call's activity, cancelled
-                kind = failures.TIME_LIMIT
-            elif is_cancelled_exception(err):
+                return self._failed(input, setup, failures.TIME_LIMIT, err)
+            if is_cancelled_exception(err):
                 raise
-            else:
-                kind = self._failure_kind(err)
-            # No more than the kinds: the error itself may quote the chat.
-            workflow.logger.warning(
-                "Turn %d ended without an answer: %s",
-                input.turn,
-                kind or type(err).__name__,
-            )
-            message = failures.user_message(
-                kind,
-                request_id=input.request_id,
-                calls=setup.limits.llm_calls,
-                tokens=setup.limits.tokens,
-                seconds=setup.limits.seconds,
-            )
-            return TurnReply(*turn, TURN_FAILED, message)
+            return self._failed(input, setup, self._failure_kind(err), err)
         return TurnReply(
-            *turn,
+            input.request_id,
+            input.turn,
+            input.attempt,
             TURN_READY,
             answer.content,
             tools=answer.tools,
             items=answer.items,
             prompt_version=answer.prompt_version,
-            trace_id=answer.trace_id,
+        )
+
+    @staticmethod
+    def _failed(
+        input: AgentTurnInput, setup: TurnSetup, kind: str | None, err: Exception
+    ) -> TurnReply:
+        # No more than the kind: the error itself may quote the chat.
+        workflow.logger.warning(
+            "Turn %d ended without an answer: %s",
+            input.turn,
+            kind or type(err).__name__,
+        )
+        message = failures.user_message(
+            kind,
+            request_id=input.request_id,
+            calls=setup.limits.llm_calls,
+            tokens=setup.limits.tokens,
+            seconds=setup.limits.seconds,
+        )
+        return TurnReply(
+            input.request_id, input.turn, input.attempt, TURN_FAILED, message
         )
 
     @staticmethod

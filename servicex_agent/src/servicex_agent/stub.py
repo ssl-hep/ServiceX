@@ -33,7 +33,6 @@ class Answer:
     tools: list[dict[str, Any]] = field(default_factory=list)
     items: Optional[list[Any]] = None
     prompt_version: Optional[str] = None
-    trace_id: Optional[str] = None
 
 
 def canned_answer(context: TurnContext) -> Answer:

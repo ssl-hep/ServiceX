@@ -90,3 +90,39 @@ def test_settings_that_make_no_sense(env, says):
     with pytest.raises(SettingsError, match=says) as err:
         Settings.from_env(env)
     assert "s3cret" not in str(err.value)
+
+
+def test_mlflow():
+    env = {**LLM, "MLFLOW_TRACKING_URI": "https://mlflow.example.com"}
+    settings = Settings.from_env(
+        {
+            **env,
+            "MLFLOW_EXPERIMENT_ID": "7",
+            "MLFLOW_TRACKING_USERNAME": "me",
+            "MLFLOW_TRACKING_PASSWORD": "s3cret",
+            "MLFLOW_TRACKING_TOKEN": "s3cret-too",
+        }
+    )
+    assert settings.mlflow and settings.mlflow_experiment_id == "7"
+    assert settings.mlflow_headers == {"Authorization": "Basic bWU6czNjcmV0"}
+    assert "Basic" not in repr(settings) and "s3cret" not in repr(settings)
+    token = Settings.from_env({**env, "MLFLOW_TRACKING_TOKEN": "t"})
+    assert token.mlflow_headers == {"Authorization": "Bearer t"}
+    assert not Settings.from_env(LLM).mlflow
+
+
+@pytest.mark.parametrize(
+    "env, says",
+    [
+        ({"MLFLOW_TRACKING_URI": "https://me:s3cret@x"}, "must not contain a login"),
+        ({"MLFLOW_TRACKING_URI": "sqlite:///x"}, "must be a http"),
+        (
+            {"MLFLOW_TRACKING_URI": "http://x", "AGENT_PROMPT_NAME": "a" * 41},
+            "AGENT_PROMPT_NAME",
+        ),
+    ],
+)
+def test_mlflow_settings_that_make_no_sense(env, says):
+    with pytest.raises(SettingsError, match=says) as err:
+        Settings.from_env({**LLM, **env})
+    assert "s3cret" not in str(err.value)

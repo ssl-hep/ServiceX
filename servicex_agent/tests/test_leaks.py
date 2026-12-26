@@ -2,30 +2,24 @@
 search for them in its log, in Temporal's history and in what the LLM got, and a list of
 the hosts it talked to."""
 
-import asyncio
-import contextlib
-import dataclasses
 import os
-import signal
 import subprocess
 import sys
-import uuid
 
 import httpx2
 import pytest
 from harness import (
-    ORCHESTRATOR_QUEUE,
-    REQUEST_ID,
     FakeOrchestrator,
+    agent_process,
     orchestrator_worker,
+    start_turn,
+    with_llm,
 )
 from scripted_llm import KEY, Raw, ScriptedLlm, Status, Text
 
 from servicex_agent.contract import (
-    TASK_QUEUE,
     TURN_FAILED,
     TURN_READY,
-    AgentTurnInput,
     HistoryMessage,
     TurnContext,
 )
@@ -51,74 +45,6 @@ CONTEXT = TurnContext(
     history=[HistoryMessage(0, "assistant", f"{CHAT} answer")],
 )
 
-# Writes down every host that the process looks up or connects to
-WORKER = """
-import sys
-out = open(sys.argv[1], "a", buffering=1)
-def hook(event, args):
-    if event == "socket.getaddrinfo":
-        host = args[0]
-        print(host.decode() if isinstance(host, bytes) else host, file=out)
-    elif event == "socket.connect" and isinstance(args[1], tuple):
-        print(args[1][0], file=out)
-sys.addaudithook(hook)
-from servicex_agent.worker import main
-main()
-"""
-
-
-@contextlib.asynccontextmanager
-async def agent_process(env, tmp_path, **settings):
-    """Yields the paths of its log and of the hosts it contacted."""
-    log, hosts = tmp_path / "log", tmp_path / "hosts"
-    hosts.touch()
-    with log.open("w") as out:
-        process = subprocess.Popen(
-            [sys.executable, "-c", WORKER, str(hosts)],
-            env={
-                **os.environ,
-                "PYTHONPATH": "src",
-                "TEMPORAL_ADDRESS": env.client.service_client.config.target_host,
-                "TEMPORAL_NAMESPACE": env.client.namespace,
-                "LOG_LEVEL": "DEBUG",
-                # What a debugging admin could have left behind
-                "OPENAI_LOG": "debug",
-                "OPENAI_AGENTS_DONT_LOG_MODEL_DATA": "0",
-                # With this, the Agents SDK would upload its traces to OpenAI
-                "OPENAI_API_KEY": KEY,
-                **settings,
-            },
-            stdout=out,
-            stderr=subprocess.STDOUT,
-        )
-    try:
-        yield log, hosts
-    finally:
-        process.send_signal(signal.SIGTERM)
-        code = await asyncio.to_thread(process.wait, 30)
-    assert code == 0, log.read_text()
-
-
-async def turn(env, orchestrator):
-    id = f"diagnosis-{uuid.uuid4()}"
-    result = await env.client.execute_workflow(
-        "AgentTurnWorkflow",
-        dataclasses.asdict(AgentTurnInput(REQUEST_ID, 1, 1, ORCHESTRATOR_QUEUE)),
-        id=id,
-        task_queue=TASK_QUEUE,
-    )
-    history = await env.client.get_workflow_handle(id).fetch_history()
-    return result["status"], history.to_json()
-
-
-def with_llm(llm, **settings):
-    return {
-        "LLM_BASE_URL": llm.url,
-        "LLM_MODEL": "scripted",
-        "LLM_API_KEY": f"{KEY}\n",
-        **settings,
-    }
-
 
 async def test_nothing_leaks(env, tmp_path):
     steps = [
@@ -134,7 +60,7 @@ async def test_nothing_leaks(env, tmp_path):
             orchestrator_worker(env, orchestrator),
             agent_process(env, tmp_path, **with_llm(llm)) as (log, hosts),
         ):
-            turns = [await turn(env, orchestrator) for _ in steps]
+            turns = [await start_turn(env) for _ in steps]
     assert [status for status, _ in turns] == [TURN_READY] + 4 * [TURN_FAILED]
     assert orchestrator.replies[0].content == f"{ANSWER} here."
     assert llm.keys == [f"Bearer {KEY}"] * len(steps)
@@ -171,7 +97,7 @@ async def test_full_sends_the_rest(env, tmp_path):
                 _,
             ),
         ):
-            assert (await turn(env, orchestrator))[0] == TURN_READY
+            assert (await start_turn(env))[0] == TURN_READY
     for planted in HELD_BACK:
         assert planted in str(llm.requests) and planted not in log.read_text()
 
@@ -183,7 +109,7 @@ async def test_the_stub_contacts_nobody(env, tmp_path):
         orchestrator_worker(env, orchestrator),
         agent_process(env, tmp_path, **stub) as (log, hosts),
     ):
-        assert (await turn(env, orchestrator))[0] == TURN_READY
+        assert (await start_turn(env))[0] == TURN_READY
     assert hosts.read_text() == ""
     assert "Answers are canned" in log.read_text()
     assert CHAT not in log.read_text()

@@ -19,13 +19,15 @@ from servicex_agent.contract import TASK_QUEUE
 from servicex_agent.llm import build_plugin
 from servicex_agent.prompt import Preparation
 from servicex_agent.stub import StubAgent
-from servicex_agent.tracing import start_tracing
+from servicex_agent.tracing import Tracing, start_tracing
 from servicex_agent.workflow import AgentTurnWorkflow
 
 logger = logging.getLogger(__name__)
 
 MAX_CONNECT_BACKOFF_SECONDS = 30.0
+# Together a little less than the pod's grace period of 30 seconds
 GRACEFUL_SHUTDOWN = timedelta(seconds=20)
+FLUSH_MS = 5000
 
 
 async def connect(settings: Settings) -> Client:
@@ -69,13 +71,26 @@ def build_worker(client: Client, settings: Settings) -> Worker:
         client,
         task_queue=TASK_QUEUE,
         workflows=[AgentTurnWorkflow],
-        activities=[Preparation(settings).prepare_turn, StubAgent(settings).answer],
+        activities=[
+            Preparation(settings).prepare_turn,
+            StubAgent(settings).answer,
+            Tracing().record_trace,
+        ],
         activity_executor=ThreadPoolExecutor(8),
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
     )
 
 
 async def run(settings: Settings) -> None:
+    tracer_provider = start_tracing(settings)
+    try:
+        await serve(settings)
+    finally:
+        if tracer_provider is not None:
+            await asyncio.to_thread(tracer_provider.force_flush, FLUSH_MS)
+
+
+async def serve(settings: Settings) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -103,6 +118,9 @@ async def run(settings: Settings) -> None:
                 settings.llm_base_url,
                 settings.llm_send,
             )
+            logger.info(
+                "Prompt and traces: %s", settings.mlflow_tracking_uri or "no MLflow"
+            )
         await stopping
         logger.info("Shutdown requested, finishing the open turns")
 
@@ -113,7 +131,6 @@ def main() -> None:
     except SettingsError as err:
         sys.exit(f"servicex-agent can't start: {err}")
     configure_logging(settings.log_level)
-    start_tracing()
     workflow.logger.workflow_info_on_message = False
     activity.logger.activity_info_on_message = False
     asyncio.run(run(settings))

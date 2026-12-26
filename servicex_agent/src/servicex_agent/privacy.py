@@ -11,6 +11,11 @@ os.environ.update(
         # The Agents SDK logs what goes to and comes from the LLM if these are off.
         "OPENAI_AGENTS_DONT_LOG_MODEL_DATA": "1",
         "OPENAI_AGENTS_DONT_LOG_TOOL_DATA": "1",
+        # MLflow's client reports how it is used to mlflow-telemetry.io.
+        "MLFLOW_DISABLE_TELEMETRY": "true",
+        # It also retries for minutes, and a turn waits for its prompt.
+        "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "1",
+        "MLFLOW_HTTP_REQUEST_TIMEOUT": "5",
     }
 )
 # `openai` logs whole requests at DEBUG, and takes this as an order to do so.
@@ -44,3 +49,6 @@ def configure_logging(level: str) -> None:
     )
     for name in CHATTY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    # Says why spans didn't get through in the server's words. record_trace fails then,
+    # and that gets a line of our own.
+    logging.getLogger("opentelemetry.exporter").setLevel(logging.CRITICAL)

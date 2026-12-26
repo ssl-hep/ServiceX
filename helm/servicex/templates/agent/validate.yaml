@@ -19,6 +19,16 @@ settings again when it starts.
 {{- fail "agent.llm.send must be minimal or full" }}
 {{- end }}
 {{- end }}
+{{- with .Values.agent.mlflow }}
+{{- if .trackingUri }}
+{{- if not (regexMatch "^https?://[^/@]+(/[^@]*)?$" .trackingUri) }}
+{{- fail "agent.mlflow.trackingUri must be a http or https URL without a login. Put the login in agent.mlflow.existingSecret" }}
+{{- end }}
+{{- if not (and .experimentId (kindIs "string" .experimentId)) }}
+{{- fail "agent.mlflow.trackingUri needs agent.mlflow.experimentId, the experiment that gets the traces, as text in quotes" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and .Values.app.auth (not .Values.secrets) }}
 {{- fail "agent.enabled with app.auth needs your own `secrets`, with flaskSecretKey and jwtSecretKey in it: the keys the app has without them are public, so anyone could sign a session as another user and read their chats" }}
 {{- end }}

@@ -236,4 +236,5 @@ def build_plugin(settings: Settings) -> OpenAIAgentsPlugin:
             start_to_close_timeout=CALL_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=1),
         ),
+        use_otel_instrumentation=settings.mlflow,
     )

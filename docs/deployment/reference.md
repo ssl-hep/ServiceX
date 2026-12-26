@@ -153,6 +153,11 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `agent.llm.model` | Name of the model | nil |
 | `agent.llm.existingSecret` | Name of a Secret, created by you, with the endpoint's key under `LLM_API_KEY`. Leave it unset for an endpoint without a key | nil |
 | `agent.llm.send` | What the language model gets besides the chat. `minimal`: the lookup's error, the dataset's name, the code generator's image, the submit time and `didFinder.rucio.rseExpression`. `full`: also the request's title and selection and the log of the lookup | minimal |
+| `agent.mlflow.trackingUri` | An MLflow server for the agent's prompt and a trace of each turn. Unset, the agent uses the prompt in its image and traces nothing. A trace holds what the language model gets and answers, and MLflow keeps it after the request is deleted | nil |
+| `agent.mlflow.experimentId` | The MLflow experiment that gets the traces. Required with `trackingUri`, and in quotes | nil |
+| `agent.mlflow.promptName` | The prompt's name in MLflow is this with `-no-tools` after it. If there is no such prompt, the agent uses the one in its image | servicex-diagnosis |
+| `agent.mlflow.promptAlias` | The alias of the version to use. A chat that has started keeps its version | production |
+| `agent.mlflow.existingSecret` | Name of a Secret, created by you, with `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD`, or `MLFLOW_TRACKING_TOKEN` | nil |
 | `agent.limits.llmCallsPerTurn` | Calls to the language model that one answer may use. Failed attempts count | 12 |
 | `agent.limits.tokensPerTurn` | Tokens that these calls may use together, at least 40000 | 100000 |
 | `agent.limits.secondsPerTurn` | Seconds that one answer may take, from 30 to 720 | 300 |
