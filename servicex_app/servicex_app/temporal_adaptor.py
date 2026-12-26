@@ -44,6 +44,8 @@ AGENT_TASK_QUEUE = "servicex-agent"
 # All a turn gets, including the wait for an agent to pick it up. Diagnosis.TURN_DEADLINE
 # has to be longer.
 AGENT_TURN_TIMEOUT = timedelta(minutes=15)
+# How long a user waits for Temporal to take a turn
+AGENT_START_SECONDS = 10.0
 
 
 def transform_workflow_id(request_id: str) -> str:
@@ -114,7 +116,10 @@ class TemporalAdaptor:
         earlier attempt at the turn is still open, it is ended first: the user has given
         up on it.
         """
-        return self._run(self._start_agent_turn(request_id, turn, attempt))
+        start = self._start_agent_turn(request_id, turn, attempt)
+        # Unlike _run's own timeout, this one cancels the call. Left alone, it could get
+        # through later and end the run of a newer attempt.
+        return self._run(asyncio.wait_for(start, AGENT_START_SECONDS))
 
     async def _start_agent_turn(self, request_id: str, turn: int, attempt: int) -> str:
         client = await self._get_client()

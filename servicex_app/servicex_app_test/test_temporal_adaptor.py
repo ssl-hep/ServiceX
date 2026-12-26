@@ -25,6 +25,8 @@
 #   CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 #   OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 #   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import asyncio
+import threading
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -167,6 +169,26 @@ def test_start_agent_turn(mock_connect):
         execution_timeout=timedelta(minutes=15),
         id_conflict_policy=WorkflowIDConflictPolicy.TERMINATE_EXISTING,
     )
+
+
+def test_start_agent_turn_gives_up_for_good(mocker, mock_connect):
+    """A start that gets through late would end the run of a newer attempt."""
+    mocker.patch("servicex_app.temporal_adaptor.AGENT_START_SECONDS", 0.05)
+    cancelled = threading.Event()
+
+    async def hang(*args, **kwargs):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    mock_connect.return_value.start_workflow.side_effect = hang
+    with pytest.raises(TimeoutError):
+        TemporalAdaptor("temporal:7233", "servicex", "queue").start_agent_turn(
+            "1234", 0, 1
+        )
+    assert cancelled.wait(5)
 
 
 def test_a_turn_ends_before_the_app_gives_up_on_it():
