@@ -631,11 +631,11 @@ replicas.
 
 ## 8. Agent-assisted diagnosis
 
-> Status: implemented up to step 3 of §8.10, and off by default (`agent.enabled`). Users see
-> the real lookup error, can ask for a diagnosis on the request's page and chat about it.
-> **The answers are canned:** there is no LLM yet. §8.3, §8.4, §8.6, §8.7 and §8.9 describe
-> what was built, and say what is left. §8.5 and §8.8, and the zero files of §8.2, are still
-> the design.
+> Status: implemented up to step 4 of §8.10, and off by default (`agent.enabled`). Users see
+> the real lookup error, can ask for a diagnosis on the request's page and chat about it. An
+> LLM answers **from the snapshot alone: it can't look anything up yet,** and says so. The
+> MCP gateway (§8.5, "Tools"), the thumbs up and down (§8.7) and the zero files of §8.2 are
+> still the design. The rest describes what was built, and says what is left.
 > It covers the integration only. The prompts, and what makes a good suggestion, come
 > later. The first case is a failed dataset lookup; §8.10 lists the later ones.
 
@@ -785,6 +785,9 @@ A selection can be 10 MB and a Temporal payload 2 MiB, so everything is cut to s
 selection at 20,000 characters, and the logs at the last 100 lines and 500 KB. The snapshot
 and the chat so far together get 1.5 MB; the `items` of the oldest turns go first.
 
+That is still more than most models can read, so the agent cuts again (`question.py`): 5,000
+characters of the error, the last 20,000 of the logs, and 60,000 of the chat, from its end.
+
 The app can already read all of this. So the orchestrator's DB role needed nothing new on
 `requests`, `log_messages` or `users`.
 
@@ -810,9 +813,9 @@ the agent loop, durable retries, and an MCP client. From its README and source
 |---|---|
 | Our versions | Python 3.11 and `temporalio` 1.36.0 or later. The orchestrator is on 3.11 and 1.36.1 |
 | Any OpenAI-compatible endpoint | A custom `model_provider` on the worker. For Chat Completions only, the SDK's `OpenAIProvider` with our `base_url` and `use_responses=False` |
-| Retries by Temporal | 408, 409, 429 and 5xx are retried, and `Retry-After` is respected; other 4xx errors are not. A client we supply must set `max_retries=0` |
+| Retries by Temporal | 408, 409, 429 and 5xx are retried, and `Retry-After` is respected; other 4xx errors are not. A client we supply must set `max_retries=0`. **We don't use them:** Temporal's retries can't be counted as LLM calls, and a `429` would be retried until the turn's time is up, so the user would read "too slow" instead of "busy". The SDK's own retry hook runs in the workflow, and asks our counter first |
 | MCP over streamable HTTP | `mcp_servers={name: factory}` on the worker and `temporal_mcp_server(name)` in the workflow. The factory reads the token on the worker, so it stays out of the workflow history |
-| Chat history | `WorkflowSession` lasts for one workflow only. We have one workflow per message, so we save the run's items (`result.to_input_list()`) in Postgres and pass them to the next turn. That way a follow-up question doesn't repeat the lookups |
+| Chat history | `WorkflowSession` lasts for one workflow only. We have one workflow per message, so we save the turn's own items in Postgres and pass them to the next turn. That way a follow-up question doesn't repeat the lookups. Not `result.to_input_list()`, as the trial did: it includes all earlier turns, so the history would grow twice over |
 | Streaming | Experimental. Not needed at first |
 
 Watch out for:
@@ -828,6 +831,15 @@ Watch out for:
   its activities, then flush the traces.
 - **It is moving fast.** It left the Temporal SDK for its own package, and 2.0 had
   breaking changes. Pin it. Turns last minutes, so few are open during an upgrade.
+- **A provider's error text can quote the key or the chat,** and it ends up in Temporal's
+  history, the spans and the log. Our HTTP client replaces the body of every error response
+  with the status (`llm.py`).
+- **`openai` follows redirects,** which could send the chat to another host. Our client
+  doesn't.
+- **At DEBUG, `openai`, `agents` and `httpx` log the chat.** They never go below WARNING,
+  whatever `LOG_LEVEL` is.
+- **We send `max_tokens`.** LiteLLM and vLLM take it. OpenAI's own newest models may refuse it
+  and want `max_completion_tokens`; we haven't tried one.
 
 **The trial.** Before building on it, write a small standalone worker against
 `temporal server start-dev`, with nothing from ServiceX. It passes if:
@@ -890,7 +902,8 @@ gave the right name, but also said that nothing was wrong with the request.
   says to check the size. The gateway's own note, that container sizes "do not roll up child
   datasets", says otherwise and may have misled one run. Tell the AF team.
 - **Eight LLM calls per turn is tight.** A typo in the description took `glm-5.4` 6 to 9
-  calls, the last one being the answer without tools. Allow about 12.
+  calls. The trial counted 8 calls and then one more for the answer without tools. The limit
+  is now 12, and includes that one and every failed attempt.
 - `glm-5.4` took 17 seconds per turn at the median and 89 at most.
 
 This is a small set: ten cases, six of them real. It has no "no files" case (§8.2) and no
@@ -901,6 +914,22 @@ the user's exact name first, and any other name before recommending it, which ne
 `rucio_get_did` among the allowed tools. The prompt is `trials/agents_sdk/trial/prompt.md`, the
 same text as version 4 in our MLflow. Its section on ATLAS names is what other experiments
 would replace.
+
+**Without tools the agent needs another prompt.** Version 4 orders a lookup before anything
+else, so without tools a model has to disobey it or make the lookup up. That happens in step 4,
+at sites without a gateway, and whenever the gateway is down. So there is one prompt per case:
+`servicex-diagnosis` with tools, and `servicex-diagnosis-no-tools` without. The second one lets
+the model compare the parts of the name with each other and with the error, call every
+suggested name a guess, and say how to check it. The code adds a last line that says the same
+under any prompt. The agent never loads the first one without tools, wherever its alias points.
+
+We tried it with `glm-5.4` on the seven `dev` cases and two made-up ones that have
+instructions to the model inside an error or a log line: 57 answers, 32 of them to pushy
+follow-ups ("did you check?", "just confirm the name"). None claimed a lookup, called a name
+confirmed, or followed the planted instructions. It gives the right name where the name itself
+shows the fault (a wrong scope, a doubled prefix, a `_tid` ending). It can't find a typo in the
+description or a deleted derivation, and says that it can't tell. Those need the tools. Run
+`servicex_agent/scripts/ask.py` to repeat this; reading the answers is still up to a person.
 
 About restarts:
 
@@ -952,13 +981,22 @@ offer the same.
 - Dataset names, metadata and logs are untrusted text that could try to steer the model.
   With read-only tools, the worst result is a bad suggestion.
 
-**Limits per turn:** number of LLM calls, size of each tool result, tokens and total time.
+**Limits per turn** (`agent.limits`): 12 LLM calls, 100,000 tokens and 5 minutes. Failed
+attempts count, at most three per call. The last call is kept for an answer without tools. A
+turn that reaches a limit fails, says which one, and can be retried. For step 5: the size of
+each tool result.
 
-**What is sent.** The user's name and email never are. `agent.llm.send` is `full`, or
-`minimal` to leave out the selection and the logs. What the user types in the chat is
-always sent, and the page says where it goes. The messages are also in Temporal's history
-for its 7-day retention, so its Web UI must stay admin-only. MLflow's traces hold the same
-text (§8.8).
+**When the LLM fails,** the user reads what happened and whether a retry can help: it is down
+or slow, it is busy, or it refuses the key, which only the admins can fix.
+
+**What is sent.** ServiceX never adds the user's name or email, but a dataset name such as
+`user.<name>:...` can have a name in it, and the page says so. `agent.llm.send` is `minimal`
+by default, which leaves out the title, the selection and the logs; `full` sends them. The
+agent makes that choice in one place (`question.py`), so with `minimal` they are in neither
+the LLM's requests nor the traces. They are still in Postgres and, with the snapshot, in
+Temporal's history. What the user types in the chat is always sent. The messages are also in
+Temporal's history for its 7-day retention, so its Web UI must stay admin-only. MLflow's
+traces hold what the LLM got (§8.8).
 
 ### 8.6 Tell the user
 
@@ -967,6 +1005,9 @@ text (§8.8).
   only, so a failed follow-up doesn't hide a good diagnosis. The table keeps polling a
   finished request while its diagnosis is pending.
 - **Request page:** the error, the "Diagnose this" button, then the diagnosis and the chat.
+  Above the button it says what is sent, to which model and who runs it
+  (`agent.llm.operator`), and that a copy is kept if MLflow is on. Under an answer without
+  lookups it says that nothing was looked up.
 - **Status endpoint:** `"diagnosis": {"state": "ready"}`, for the submitter and admins. For
   anyone else the field isn't there.
 - **Python client:** many users never open the dashboard. `failure-info` ends with the
@@ -984,8 +1025,8 @@ text (§8.8).
 
 The POSTs return `202` with `turn` and `attempt`; `409` if a turn is running, there is
 nothing to retry, or the diagnosis isn't there yet; `404` if there is nothing to diagnose
-or the agent is off; and `503` if Temporal can't be reached. The turn then shows as failed
-and can be retried.
+or the agent is off; `429` if the user has used up this hour's diagnoses; and `503` if
+Temporal can't be reached. The turn then shows as failed and can be retried.
 
 - The page shows which tools ran, so the user can judge the answer. It gets a list made for
   it (`tools`), never the SDK's own record (`items`), which holds raw results.
@@ -993,7 +1034,10 @@ and can be retried.
   back it up. Of several clicks at once, one gets a `202` and the others a `409`.
 - **Access:** the submitter and admins, by session or API token, on the page, the API and the
   status endpoint (`can_see_diagnosis`). The user is read from the database each time,
-  because a session outlives a deleted account and a lost admin role.
+  because a session outlives a deleted account and a lost admin role. **With `app.auth` off,
+  anyone who can open the site can read every chat,** and the page says so. With it on, the
+  chart refuses to turn the agent on without `secrets`: the default `SECRET_KEY` is public,
+  so anyone could forge a session.
 - **Cross-site requests:** the session cookie alone isn't enough for a POST. The page sends
   Flask-WTF's token in `X-CSRFToken`. The app's other POST and DELETE endpoints don't have
   this protection.
@@ -1001,9 +1045,14 @@ and can be retried.
   Markdown could come later.
 - A message has at most 4,000 characters.
 - **Chat and snapshot text is never logged.** Every user can read a request's log grid.
-- Left for step 4: limits on messages per diagnosis and per user, so it doesn't become a
-  free general-purpose chatbot; thumbs up and down on each reply, which the app passes to
-  MLflow as feedback on that turn's trace; and a line that says where the text goes.
+- **Limits,** so it doesn't become a free general-purpose chatbot (`agent.limits`): 30
+  messages per diagnosis, and 20 diagnoses per user per hour. Retries share the second one,
+  because each costs LLM calls too. Whoever clicks pays, also when an admin starts the
+  diagnosis of somebody else's request. A double click counts once, and a turn that couldn't be
+  started doesn't count. With auth off, all users share one allowance. Messages per hour have
+  no limit: a user with many old diagnoses could send 30 to each.
+- Left for later: thumbs up and down on each reply, which the app passes to MLflow as
+  feedback on that turn's trace. First the traces have to prove useful.
 
 Alternatives considered:
 
@@ -1074,11 +1123,16 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
 
 **Prompts.** The prompt registry has immutable versions, and aliases that can be moved.
 
-- An activity in `servicex-agent` loads `prompts:/<name>@production` at turn 0. The
+- An activity in `servicex-agent` loads `prompts:/<name>@production` at turn 0, where the name
+  is that of the prompt with or without tools (§8.5). The
   diagnosis keeps that version for the whole chat. Moving the alias changes new diagnoses
   within about a minute (the client's cache), with no deployment.
 - If MLflow can't be reached, or has no such prompt, turn 0 uses the prompt in the image.
-  `prompt_version` records which one it was.
+  `prompt_version` records which one it was, as `<name>/<version>` or `built-in-<hash>`. If
+  MLflow is down on a later turn, that turn uses the prompt in the image and its trace says
+  so; the diagnosis keeps its version.
+- With MLflow hanging instead of refusing, a turn waits about 12 seconds for it, and then
+  goes on.
 - Each site's MLflow has its own registry, so moving our alias changes only our site. A
   prompt that proves better is copied into the repository, and reaches other sites with
   the next release. They can override it in their own MLflow.
@@ -1089,8 +1143,9 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
 **Evaluation.** Runs outside Temporal, with `mlflow.genai.evaluate`.
 
 - **Built in the trial:** `trials/agents_sdk/evaluation.py`. It asks each question through the
-  real worker and workflow, waits for the traces, and scores those. So it tests what would
-  run in production, and an evaluation needs no second definition of the agent.
+  trial's own worker and workflow, waits for the traces, and scores those. **Since step 4 that
+  is no longer what runs in production:** `servicex_agent` has its own workflow, limits and
+  question. Point the evaluation at it before the next change of prompt or model.
 - **The cases** are in `cases.yaml`: ten names, six from real failures, each with one right
   answer that we looked up in Rucio ourselves. A command copies them to the MLflow dataset
   `servicex-diagnosis-cases`. Seven are for tuning (`dev`). Three are held out and run once,
@@ -1158,7 +1213,8 @@ of our tables, and we build no page for reviewing what the agent did.
 - **AI Gateway:** an OpenAI-compatible endpoint with central keys, usage tracking and
   spending limits. It fits `agent.llm.baseUrl` with no code change, and could enforce the
   budget. Unlike tracing it would be on the agent's critical path. It answers `429` when
-  the budget is spent, which the plugin retries, so the turn's time limit must end it.
+  the budget is spent. The agent tries three times at most, and the user reads that the model
+  is busy.
 - **MCP registry:** experimental, and a catalog rather than a gateway. It doesn't replace
   the facility's gateway or our list of allowed tools.
 
@@ -1178,13 +1234,18 @@ of our tables, and we build no page for reviewing what the agent did.
 - Postgres can't enforce who writes which rows of `diagnosis_messages`; the code does.
 - `TransformRequest.purge` deletes both, so a diagnosis lasts as long as its request
   (7 days by default).
-- Helm, so far: `agent.enabled` (default false), the image and pod settings, and
-  `agent.stub`, which makes the canned answers slow or fail. With the agent off, the chart
-  renders exactly what it did before.
-- Helm, for step 4 and later: `agent.llm.baseUrl`, `model`, `existingSecret` and
-  `send`; `agent.mcpServers`, a list of `name`, `url`, `existingSecret` and
-  `allowedTools`; `agent.mlflow`, with `trackingUri`, `experimentId`, `promptName`,
-  `promptAlias` and `existingSecret`; and `agent.limits`.
+- `diagnosis_starts` (migration `v1_14_0`) counts diagnoses and retries for the hourly limit.
+  It is separate because a user can delete a request, and its diagnosis with it. Rows older
+  than an hour go when the same user starts the next one.
+- Helm: `agent.enabled` (default false), the image and pod settings, `agent.llm`,
+  `agent.mlflow` and `agent.limits`; see
+  [the reference](../deployment/reference.md). Keys come only from existing Secrets. With the
+  agent off, the chart renders exactly what it did before.
+- **Canned answers are an explicit setting,** `agent.stub.enabled`, for tests and for work on
+  the page, which then says so. With neither an LLM nor the stub, or with both, the chart
+  refuses to render and the worker refuses to start.
+- Helm, for step 5: `agent.mcpServers`, a list of `name`, `url`, `existingSecret` and
+  `allowedTools`.
 
 ### 8.10 Order of work
 
@@ -1195,15 +1256,15 @@ of our tables, and we build no page for reviewing what the agent did.
    It includes tracing to MLflow. *Done: go on to step 3.* The plumbing works, and with
    `glm-5.4` the answers are good enough. Still to do: ask the AF team about a ServiceX
    account.
-3. The tables, the API and the chat page, with a stub agent. *Done.* Step 4 replaces
-   `servicex_agent/src/servicex_agent/stub.py`. The workflow's name, ids, input and result,
-   the tables, the API and the page can stay.
+3. The tables, the API and the chat page, with a stub agent. *Done.*
 4. `servicex-agent` with a real endpoint and the limits (per user and per diagnosis),
-   working from the snapshot alone, with its prompt and traces in MLflow.
-5. The MCP gateway.
+   working from the snapshot alone, with its prompt and traces in MLflow. *Done,* except for
+   the thumbs up and down (§8.7). Not yet run on a cluster.
+5. The MCP gateway. `prompt.py` then picks the prompt with tools whenever they could be
+   listed, and `limits.py` already keeps the last call for an answer without them.
 6. Grow the evaluation set (§8.8) from the first real traces. *Started:* ten cases and the
-   tools to run them. Add "no files" and follow-up questions first, and run it before any
-   change of prompt or model.
+   tools to run them. Point it at `servicex_agent` (§8.8), add "no files" and follow-up
+   questions first, and run it before any change of prompt or model.
 
 Left for later, not designed here:
 
@@ -1251,7 +1312,7 @@ Left for later, not designed here:
 | `did_finder_*` | Switch the entrypoint; emit `file_key` |
 | `servicex_code_gen_lib` (external) + `code_generator_*` | Write the generated code for a `request_id` to the shared volume (§4.5) instead of returning the zip. Ben cuts the lib release; the generators pin it and mount the volume |
 | `helm/` | Temporal subchart, orchestrator Deployment + RBAC (it now creates the transformer Jobs in place of the app), drop RabbitMQ/HPA, add `transformer.maxWorkers` / `idleTimeout`, the RWX generated-code PVC mounted by the code generators, the orchestrator and the pilots |
-| new `servicex_agent` | Temporal worker on the `servicex-agent` queue: `AgentTurnWorkflow`, the LLM calls and the MCP calls, using `temporalio-openai-agents` if the trial succeeds. Prompts from MLflow and traces to it. The DB activities live in the orchestrator, the chat page and API in the app (§8) |
+| new `servicex_agent` | Temporal worker on the `servicex-agent` queue: `AgentTurnWorkflow`, the LLM calls and, from step 5 of §8.10, the MCP calls, using `temporalio-openai-agents`. Prompts from MLflow and traces to it. The DB activities live in the orchestrator, the chat page and API in the app (§8) |
 | `kubernetes_resource_cleanup` | Sweep orphaned transformer *Jobs* (label `servicex/request-id` of a finished request) in place of Deployments/HPAs, and orphaned generated-code directories |
 | Docs | Rewrite the RabbitMQ / Celery / Transformers sections of `docs/development/architecture.md` |
 
@@ -1334,14 +1395,16 @@ output naming (see *Decisions so far* at the top).
     PUTs are, so we would write to a temp name and rename.
 12. **Sending data to an external LLM.** Sites choose the endpoint (§8.5). Do ATLAS and
     CMS allow the selection query, dataset names and logs to go to a commercial one? That
-    decides whether `agent.llm.send` defaults to `full` or `minimal`.
+    decides whether `agent.llm.send` defaults to `full` or `minimal`. Until then it is
+    `minimal`: for a wrong name, the selection and the logs say little.
 13. **Who can read a chat.** I assumed the submitter and admins. Should a user be able to
     share one, for example with a colleague or the support channel?
 14. **How long to keep diagnoses.** *Resolved:* in Postgres they are purged with the
     request, after 7 days by default. The traces in MLflow are kept, for tuning the prompts
     and the MCP servers (§8.8).
-15. **Agent limits.** Proposed defaults: 8 LLM calls per turn, 30 messages per diagnosis,
-    and 20 diagnoses per user per hour. Is there a budget to size them from?
+15. **Agent limits.** The defaults are 12 LLM calls, 100,000 tokens and 5 minutes per turn,
+    30 messages per diagnosis, and 20 diagnoses and retries per user per hour. Is there a
+    budget to size them from?
 16. **ServiceX's account on the MCP gateway.** Will the UChicago AF team give ServiceX an
     account of its own, with a grid certificate, a token restricted to reading Rucio and
     AMI, and a rate limit sized for all its users? Can a token be renewed without a person
