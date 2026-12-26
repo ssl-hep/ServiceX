@@ -85,9 +85,10 @@ class TestFilesetError(ResourceTestBase):
             transformation_manager=mock_transformer_manager,
         )
 
+        message = "No files found matching root://example.org/data/*.root"
         response = client.put(
             "/servicex/internal/transformation/1234/error",
-            json={"elapsed-time": 0, "error-type": error, "message": "honk"},
+            json={"elapsed-time": 0, "error-type": error, "message": message},
         )
         assert response.status_code == 200
         mock_find_dataset_by_id.assert_called_once_with(1234)
@@ -98,6 +99,10 @@ class TestFilesetError(ResourceTestBase):
         mock_lookup_running.assert_called_once_with(1234)
         assert pending_request.status == TransformStatus.bad_dataset
         assert lookup_request.status == TransformStatus.bad_dataset
+        for transform in (pending_request, lookup_request):
+            transform.submit_time = datetime.now(tz=timezone.utc)
+            expected = message if error == "does_not_exist" else None
+            assert transform.to_json()["failure-info"] == expected
         assert mock_transformer_manager.shutdown_transformer_job.call_count == 2
 
     def test_put_fileset_error_invalid_did(self, mocker):
