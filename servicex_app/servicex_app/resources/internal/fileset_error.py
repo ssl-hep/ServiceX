@@ -85,6 +85,8 @@ class FilesetError(ServiceXResource):
             TransformRequest.lookup_pending_on_dataset(int(dataset_id)),
         ):
             t_request.status = TransformStatus.bad_dataset
+            if dataset.lookup_status == DatasetStatus.does_not_exist:
+                t_request.failure_description = summary["message"]
             t_request.finish_time = datetime.now(tz=timezone.utc)
             self.transformer_manager.shutdown_transformer_job(
                 t_request.request_id, namespace
