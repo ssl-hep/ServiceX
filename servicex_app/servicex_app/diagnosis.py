@@ -32,15 +32,24 @@ resources/transformation/diagnosis.py.
 """
 
 import json
+import math
+from datetime import datetime, timedelta
 from functools import wraps
 from typing import Callable, Optional
 
 from flask import current_app, make_response, request, session, url_for
 from flask_jwt_extended import get_jwt_identity
 from flask_wtf.csrf import validate_csrf
+from sqlalchemy import text
 from wtforms import ValidationError
 
-from servicex_app.models import LogMessage, TransformRequest, UserModel
+from servicex_app.models import (
+    DiagnosisStart,
+    LogMessage,
+    TransformRequest,
+    UserModel,
+    db,
+)
 
 MAX_MESSAGE_CHARS = 4_000
 
@@ -50,6 +59,10 @@ MAX_SELECTION_CHARS = 20_000
 MAX_LOG_LINES = 100
 MAX_LOG_LINE_CHARS = 2_000
 MAX_LOG_BYTES = 500_000
+
+STARTS_WINDOW = timedelta(hours=1)
+# Any number that nothing else uses for a Postgres advisory lock with two keys
+_STARTS_LOCK = 20_814
 
 
 def agent_enabled() -> bool:
@@ -118,6 +131,61 @@ def csrf_protected(fn: Callable) -> Callable:
         return fn(*args, **kwargs)
 
     return inner
+
+
+class TooManyStarts(Exception):
+    """The user has used up the diagnoses and retries of this hour."""
+
+    def __init__(self, limit: int, seconds: float):
+        self.seconds = max(math.ceil(seconds), 1)
+        minutes = math.ceil(self.seconds / 60)
+        wait = "a minute" if minutes == 1 else f"{minutes} minutes"
+        what = (
+            f"{limit} diagnoses and retries" if limit > 1 else "one diagnosis or retry"
+        )
+        if current_app.config.get("ENABLE_AUTH"):
+            reason = f"You can start {what} per hour, and you have used them up."
+        else:
+            reason = f"This ServiceX allows {what} per hour for all users together."
+        super().__init__(f"{reason} Please try again in {wait}.")
+
+
+def count_start() -> DiagnosisStart:
+    """Count a diagnosis or a retry against the hourly limit of whoever asks for it.
+
+    Part of the caller's transaction, after it has the diagnosis' row: always in that
+    order, so that two of them can't wait for each other. Raises TooManyStarts.
+    """
+    limit = current_app.config.get("AGENT_DIAGNOSES_PER_USER_PER_HOUR", 20)
+    user = requesting_user() if current_app.config.get("ENABLE_AUTH") else None
+    user_id = user.id if user else None
+    if db.engine.dialect.name == "postgresql":
+        # Whoever asks at the same time waits here, and then counts this one, too.
+        db.session.execute(
+            text("SELECT pg_advisory_xact_lock(:lock, :user)"),
+            {"lock": _STARTS_LOCK, "user": user_id or 0},
+        )
+    now = datetime.utcnow()
+    mine = DiagnosisStart.query.filter(DiagnosisStart.user_id == user_id)
+    mine.filter(DiagnosisStart.started_at <= now - STARTS_WINDOW).delete(
+        synchronize_session=False
+    )
+    starts = mine.order_by(DiagnosisStart.started_at).all()
+    if len(starts) >= limit:
+        free_at = starts[-limit].started_at + STARTS_WINDOW
+        raise TooManyStarts(limit, (free_at - now).total_seconds())
+    start = DiagnosisStart(user_id=user_id, started_at=now)
+    db.session.add(start)
+    return start
+
+
+def chat_limit(turn: int) -> Optional[str]:
+    """Why the chat takes no more messages. Each one is a turn after turn 0."""
+    limit = current_app.config.get("AGENT_MESSAGES_PER_DIAGNOSIS", 30)
+    if turn < limit:
+        return None
+    messages = "one message" if limit == 1 else f"{limit} messages"
+    return f"This chat has reached its limit of {messages}."
 
 
 def request_page_url(transform: TransformRequest) -> str:

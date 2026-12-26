@@ -6,6 +6,7 @@ from servicex_app.models import (
     DatasetStatus,
     Diagnosis,
     DiagnosisMessage,
+    DiagnosisStart,
     LogMessage,
     TransformRequest,
     TransformStatus,
@@ -33,6 +34,7 @@ class TestDiagnosisApi(DiagnosisTestBase):
             "turn": None,
             "can-retry": False,
             "can-reply": False,
+            "chat-limit": None,
             "messages": [],
         }
         assert Diagnosis.query.count() == 0
@@ -231,6 +233,102 @@ class TestDiagnosisApi(DiagnosisTestBase):
         assert "https://servicex.example.org/transformation-request/BR549" in info
 
 
+class TestLimits(DiagnosisTestBase):
+    """One at a time. test_diagnosis_postgres.py has the ones at the same time."""
+
+    config = {
+        **DiagnosisTestBase.config,
+        "AGENT_MESSAGES_PER_DIAGNOSIS": 2,
+        "AGENT_DIAGNOSES_PER_USER_PER_HOUR": 2,
+    }
+
+    def post(self, client, url, body=None):
+        return client.post(url, json=body or {}, headers=self.csrf_header(client))
+
+    def used(self, *minutes_ago, user_id=None):
+        for minutes in minutes_ago:
+            started_at = datetime.utcnow() - timedelta(minutes=minutes)
+            db.session.add(DiagnosisStart(user_id=user_id, started_at=started_at))
+        db.session.commit()
+
+    def test_messages_per_diagnosis(self, client, failed, temporal):
+        self.add_diagnosis(turn=1)
+        self.add_reply()
+        self.add_reply(turn=1)
+        result = client.get(URL).json
+        assert (result["can-reply"], result["chat-limit"]) == (True, None)
+        assert self.post(client, MESSAGES, {"message": "Hi"}).status_code == 202
+        self.add_reply(turn=2, status="failed")
+
+        limit = "This chat has reached its limit of 2 messages."
+        result = client.get(URL).json
+        assert (result["can-reply"], result["chat-limit"]) == (False, limit)
+        response = self.post(client, MESSAGES, {"message": "Hi"})
+        assert (response.status_code, response.json) == (409, {"message": limit})
+        assert temporal.start_agent_turn.call_count == 1
+        # The last answer can still be had
+        assert result["can-retry"]
+        assert self.post(client, MESSAGES, {"retry": True}).status_code == 202
+
+    def test_diagnoses_per_hour(self, client, failed, temporal):
+        self.used(50, 10)
+        response = self.post(client, URL)
+        assert response.status_code == 429
+        assert response.json["message"] == (
+            "This ServiceX allows 2 diagnoses and retries per hour for all users "
+            "together. Please try again in 10 minutes."
+        )
+        assert 590 <= int(response.headers["Retry-After"]) <= 600
+        assert Diagnosis.query.count() == 0
+        temporal.start_agent_turn.assert_not_called()
+        assert client.get(URL).json["state"] == "on_demand"
+
+    def test_an_hour_later(self, client, failed):
+        self.used(61, 60, 59)
+        assert self.post(client, URL).status_code == 202
+        assert DiagnosisStart.query.count() == 2  # and the old ones are gone
+
+    def test_a_lower_limit_than_before(self, client, failed):
+        self.used(50, 40, 30, 20)
+        message = self.post(client, URL).json["message"]
+        # Until only one is left
+        assert "try again in 30 minutes" in message
+
+    def test_retries_count_and_messages_do_not(self, client, failed):
+        assert self.post(client, URL).status_code == 202
+        self.add_reply(status="failed")
+        assert self.post(client, MESSAGES, {"retry": True}).status_code == 202
+        self.add_reply_of_retry("failed")
+        assert self.post(client, MESSAGES, {"retry": True}).status_code == 429
+        assert Diagnosis.query.one().attempt == 2
+        self.add_reply_of_retry("ready")
+        assert self.post(client, MESSAGES, {"message": "Hi"}).status_code == 202
+        assert DiagnosisStart.query.count() == 2
+
+    @staticmethod
+    def add_reply_of_retry(status):
+        reply = DiagnosisMessage.query.one()
+        reply.attempt, reply.status = 2, status
+        db.session.commit()
+
+    def test_what_did_not_start_does_not_count(self, client, failed, temporal):
+        temporal.start_agent_turn.side_effect = RuntimeError("unreachable")
+        assert self.post(client, URL).status_code == 503
+        assert self.post(client, MESSAGES, {"retry": True}).status_code == 503
+        assert self.post(client, URL).status_code == 409
+        assert DiagnosisStart.query.count() == 0
+
+    def test_a_deleted_request_still_counts(self, client, failed):
+        self.used(5)
+        assert self.post(client, URL).status_code == 202
+        dataset = failed.dataset
+        failed.purge(db.session)
+        db.session.delete(dataset)
+        db.session.commit()
+        self.add_request()
+        assert self.post(client, URL).status_code == 429
+
+
 class TestSnapshot(DiagnosisTestBase):
     config = {**DiagnosisTestBase.config, "AGENT_RSE_EXPRESSION": "type=disk"}
 
@@ -423,6 +521,21 @@ class TestAccess(DiagnosisTestBase):
         assert Diagnosis.query.one().viewed_at is None
         client.get(URL, headers=self.bearer_header(users["submitter"]))
         assert Diagnosis.query.one().viewed_at is not None
+
+    @pytest.mark.parametrize("who, code", [("admin", 429), ("submitter", 202)])
+    def test_the_one_who_clicks_uses_up_the_limit(self, client, users, who, code):
+        client.application.config["AGENT_DIAGNOSES_PER_USER_PER_HOUR"] = 1
+        self.add_request(submitted_by=users["submitter"].id)
+        db.session.add(DiagnosisStart(user_id=users["admin"].id))
+        db.session.commit()
+        headers = self.as_user(client, users[who], "session")
+        response = client.post(URL, json={}, headers=headers)
+        assert response.status_code == code
+        if code == 429:
+            assert response.json["message"] == (
+                "You can start one diagnosis or retry per hour, and you have used them "
+                "up. Please try again in 60 minutes."
+            )
 
     @pytest.mark.parametrize("url, body", [(URL, {}), (MESSAGES, {"message": "Hi"})])
     @pytest.mark.parametrize("token", [None, "", "wrong"])

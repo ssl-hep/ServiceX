@@ -29,6 +29,11 @@ settings again when it starts.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- range $name := list "messagesPerDiagnosis" "diagnosesPerUserPerHour" }}
+{{- if lt (index $.Values.agent.limits $name | int64) 1 }}
+{{- fail (printf "agent.limits.%s must be at least 1" $name) }}
+{{- end }}
+{{- end }}
 {{- if and .Values.app.auth (not .Values.secrets) }}
 {{- fail "agent.enabled with app.auth needs your own `secrets`, with flaskSecretKey and jwtSecretKey in it: the keys the app has without them are public, so anyone could sign a session as another user and read their chats" }}
 {{- end }}

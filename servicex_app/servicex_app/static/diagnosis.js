@@ -66,6 +66,8 @@
     show("pending", state === "pending");
     show("retry", diagnosis["can-retry"]);
     show("reply", diagnosis["can-reply"]);
+    part("limit").textContent = diagnosis["chat-limit"] || "";
+    show("limit", Boolean(diagnosis["chat-limit"]));
 
     clearTimeout(timer);
     if (state !== "pending") {

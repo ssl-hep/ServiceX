@@ -592,6 +592,11 @@ agent:
     tokensPerTurn: 100000
     # From 30 to 720
     secondsPerTurn: 300
+    # Messages that a user can send in the chat about one request
+    messagesPerDiagnosis: 30
+    # Diagnoses that one user can start per hour, together with retries of failed answers.
+    # With app.auth off, all users share these.
+    diagnosesPerUserPerHour: 20
   # Canned answers instead of a language model, to try out the page
   stub:
     enabled: false
