@@ -21,9 +21,10 @@ from temporalio import activity, workflow
 
 COMPONENT = "servicex_orchestrator"
 
-# transform-<request_id>, transform-<request_id>-batch-<n>, pool-<request_id>.
+# transform-<request_id>, transform-<request_id>-batch-<n>, pool-<request_id>,
+# diagnosis-<request_id>-turn-<n>.
 _REQUEST_WORKFLOW_ID = re.compile(
-    r"^(?:transform|pool)-(?P<request_id>.+?)(?:-batch-\d+)?$"
+    r"^(?:transform|pool|diagnosis)-(?P<request_id>.+?)(?:-(?:batch|turn)-\d+)?$"
 )
 
 # The lookup, which every request for the dataset shares, so it has no request id. Its
