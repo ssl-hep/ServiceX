@@ -57,7 +57,7 @@ async def env():
 
 async def run_turn(env, orchestrator, turn=0, attempt=1, **settings):
     """Start a turn the way the app does: by name, with a plain dict."""
-    settings = Settings(**{"stub_delay_seconds": 0, **settings})
+    settings = Settings(**{"stub": True, "stub_delay_seconds": 0, **settings})
     async with (
         Worker(
             env.client,

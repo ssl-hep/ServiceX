@@ -4,8 +4,8 @@ A [Temporal](https://temporal.io) worker that diagnoses failed ServiceX requests
 answers the user's questions about them. See section 8 of
 [the migration plan](../docs/development/temporal-migration-plan.md).
 
-**For now it is a stub.** Every answer is canned: there is no language model and there are
-no tools. `src/servicex_agent/stub.py` is the part that the real agent replaces.
+**For now it only has a stub.** With `AGENT_STUB=true` every answer is canned: there is no
+language model and there are no tools. Without it, the worker doesn't start.
 
 It polls the `servicex-agent` task queue and hosts one workflow:
 
@@ -36,6 +36,7 @@ that, and the chat is private.
 | `TEMPORAL_ADDRESS` | `localhost:7233` | The Temporal frontend |
 | `TEMPORAL_NAMESPACE` | `default` | The namespace. The chart uses `servicex` |
 | `LOG_LEVEL` | `INFO` | |
+| `AGENT_STUB` | `false` | Answer with canned text (`src/servicex_agent/stub.py`), for tests and for work on the page |
 | `AGENT_STUB_DELAY_SECONDS` | `2` | How long the stub takes to answer |
 | `AGENT_STUB_FAIL_ATTEMPTS` | `0` | How many attempts at each diagnosis fail before one works |
 

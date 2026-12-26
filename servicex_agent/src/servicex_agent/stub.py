@@ -1,7 +1,7 @@
 """A stand-in for the agent: canned answers, no LLM and no tools.
 
-It exists so that the page, the API and the workflow around it can be built and tried
-first. Step 4 of the plan (§8.10) replaces this module and keeps the rest.
+For tests, and for work on the page, the API and the workflow around it. Only used when
+AGENT_STUB says so.
 
 To see the page wait or fail, set AGENT_STUB_DELAY_SECONDS and AGENT_STUB_FAIL_ATTEMPTS,
 or write `!slow` or `!fail` in a message. A `!fail` works when it is retried.
@@ -37,7 +37,7 @@ class Answer:
 
 
 def canned_answer(context: TurnContext) -> Answer:
-    note = "This is a canned reply. No language model is connected yet."
+    note = "This is a canned reply. No language model is connected."
     did = context.snapshot.get("did") or "the dataset"
     if context.message is None:
         error = context.snapshot.get("error") or "no reason given"

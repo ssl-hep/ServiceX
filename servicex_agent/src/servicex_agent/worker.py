@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import signal
+import sys
 from datetime import timedelta
 
 from temporalio import activity, workflow
@@ -9,7 +10,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
 
-from servicex_agent.config import Settings
+from servicex_agent.config import Settings, SettingsError
 from servicex_agent.contract import TASK_QUEUE
 from servicex_agent.stub import StubAgent
 from servicex_agent.workflow import AgentTurnWorkflow
@@ -80,13 +81,18 @@ async def run(settings: Settings) -> None:
 
     async with build_worker(client, settings):
         logger.info("Polling %r at %s", TASK_QUEUE, settings.temporal_address)
-        logger.warning("Answers are canned: this is a stub without a language model")
+        logger.warning(
+            "Answers are canned: AGENT_STUB is on, no language model is used"
+        )
         await stopping
         logger.info("Shutdown requested, finishing the open turns")
 
 
 def main() -> None:
-    settings = Settings.from_env()
+    try:
+        settings = Settings.from_env()
+    except SettingsError as err:
+        sys.exit(f"servicex-agent can't start: {err}")
     # To stdout only. Records sent to the request's log grid can be read by every user,
     # and an error here may quote the chat.
     logging.basicConfig(

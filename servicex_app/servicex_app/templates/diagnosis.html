@@ -25,6 +25,11 @@
   <h4 class="mb-3">Why did this request fail?</h4>
   <pre class="error-text alert alert-danger">{{ req.failure_description or "The dataset was not found." }}</pre>
 
+  {% if config["AGENT_STUB"] %}
+  <p class="alert alert-info">This is a test installation: the assistant's answers are canned, and no
+    language model is used.</p>
+  {% endif %}
+
   <div id="diagnosis-start" style="display: none">
     <p>An AI assistant can look into this error and suggest a fix.</p>
     <button type="button" class="btn btn-primary" id="diagnosis-start-button">Diagnose this</button>
