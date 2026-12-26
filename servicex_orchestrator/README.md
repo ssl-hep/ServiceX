@@ -409,6 +409,9 @@ the DB activities replaced by an in-memory fake (`tests/fakes.py`).
 Signal-with-start and cancel-during-timer tests use a real dev server
 (`WorkflowEnvironment.start_local`), because the test server mishandles both.
 
+`tests/test_replay.py` replays recorded histories against the current code. It fails when
+a change would break the workflows that are running during an upgrade.
+
 ## Docker
 
 ```bash

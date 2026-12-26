@@ -9,7 +9,12 @@ from temporalio import activity
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Worker
+from temporalio.worker import (
+    ActivityInboundInterceptor,
+    ExecuteActivityInput,
+    Interceptor,
+    Worker,
+)
 
 from fakes import FakeDatabase
 from servicex_orchestrator.activities import (
@@ -119,7 +124,7 @@ async def local_env():
 
 
 @contextlib.asynccontextmanager
-async def _workers(env, stubs: StubActivities, did_schemes=("rucio",)):
+async def _workers(env, stubs: StubActivities, did_schemes=("rucio",), interceptors=()):
     """The orchestrator worker plus a stub DID finder per scheme; yields its queue.
 
     Each test gets its own server, so the fixed `did-finder-<scheme>` queues are
@@ -131,6 +136,7 @@ async def _workers(env, stubs: StubActivities, did_schemes=("rucio",)):
         task_queue=task_queue,
         workflows=WORKFLOWS,
         activities=[ping, *stubs.all()],
+        interceptors=interceptors,
     )
     did_finders = [
         Worker(
@@ -330,6 +336,65 @@ async def test_cancel_cleans_up(local_env):
     assert [s.request_id for s in stubs.calls["delete_pool"]] == [request.request_id]
 
 
+class HoldActivity(Interceptor):
+    """Holds the first run of one activity until the test lets it go."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def intercept_activity(self, next):
+        return _HoldActivityInbound(next, self)
+
+
+class _HoldActivityInbound(ActivityInboundInterceptor):
+    def __init__(self, next, hold: HoldActivity):
+        super().__init__(next)
+        self._hold = hold
+
+    async def execute_activity(self, input: ExecuteActivityInput):
+        hold = self._hold
+        if activity.info().activity_type == hold.name and not hold.entered.is_set():
+            hold.entered.set()
+            await hold.release.wait()
+        return await super().execute_activity(input)
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        "start_dataset_lookup",
+        "claim_file_batch",
+        "finalize_request",
+        "cleanup_request",
+    ],
+)
+async def test_cancel_while_an_activity_runs_cleans_up(local_env, held):
+    """The SDK reports this cancel as an ActivityError, not a CancelledError."""
+    stubs = RecordingStubs(stub_files=8)
+    hold = HoldActivity(held)
+    request = _request()
+    async with _workers(local_env, stubs, interceptors=[hold]) as task_queue:
+        handle = await local_env.client.start_workflow(
+            TransformRequestWorkflow.run,
+            request,
+            id=f"transform-{request.request_id}",
+            task_queue=task_queue,
+        )
+        try:
+            await asyncio.wait_for(hold.entered.wait(), 20)
+            await handle.cancel()
+            with pytest.raises(WorkflowFailureError) as err:
+                await asyncio.wait_for(handle.result(), 20)
+            assert isinstance(err.value.cause, CancelledError)
+            # Before the held call is let go: these come from the cancel.
+            assert stubs.calls["cleanup_request"] == [request.request_id]
+            assert stubs.calls["finalize_request"][-1].status == REQUEST_CANCELED
+        finally:
+            hold.release.set()
+
+
 async def test_dataset_not_found_ends_bad_dataset(env):
     stubs = RecordingStubs(
         lookup_error=ApplicationError(
@@ -427,6 +492,32 @@ async def test_pool_manager_tops_up_without_overshooting(local_env):
             await handle.result()
 
     assert stubs.calls["delete_pool"] == [spec]
+
+
+@pytest.mark.parametrize("held", ["count_live_pilots", "launch_pilots"])
+async def test_canceling_a_pool_while_it_reconciles_deletes_its_pilots(local_env, held):
+    """The request cancels its pool whenever it ends, so this isn't only for users'
+    cancels."""
+    stubs = RecordingStubs()
+    spec = PoolSpec("req-1", "img", "req-1", "python", "cmd", "object-store", "parquet")
+    hold = HoldActivity(held)
+    async with _workers(local_env, stubs, interceptors=[hold]) as task_queue:
+        handle = await local_env.client.start_workflow(
+            PoolManagerWorkflow.run,
+            PoolInput(spec=spec, max_workers=3, reconcile_seconds=0.2),
+            id=f"pool-{uuid.uuid4()}",
+            task_queue=task_queue,
+        )
+        try:
+            await handle.signal(PoolManagerWorkflow.backlog, args=[10, 1])
+            await asyncio.wait_for(hold.entered.wait(), 20)
+            await handle.cancel()
+            with pytest.raises(WorkflowFailureError) as err:
+                await asyncio.wait_for(handle.result(), 20)
+            assert isinstance(err.value.cause, CancelledError)
+            assert stubs.calls["delete_pool"] == [spec]
+        finally:
+            hold.release.set()
 
 
 async def test_state_and_tuning_round_trip():

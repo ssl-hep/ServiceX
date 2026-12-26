@@ -4,7 +4,12 @@ import hashlib
 from typing import Optional
 
 from temporalio import workflow
-from temporalio.exceptions import ActivityError, ChildWorkflowError, FailureError
+from temporalio.exceptions import (
+    ActivityError,
+    ChildWorkflowError,
+    FailureError,
+    is_cancelled_exception,
+)
 from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
@@ -144,7 +149,10 @@ class TransformRequestWorkflow:
             return TransformRequestResult(
                 input.request_id, status, s.files_completed, s.files_failed
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ActivityError) as err:
+            # A cancel that arrives while an activity runs is an ActivityError.
+            if not is_cancelled_exception(err):
+                raise
             workflow.logger.info("Request %s canceled", input.request_id)
             for task in self._batch_tasks:
                 task.cancel()
