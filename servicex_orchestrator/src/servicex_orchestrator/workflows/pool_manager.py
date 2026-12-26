@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
+from temporalio.exceptions import ActivityError, is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
     from servicex_orchestrator.models import (
@@ -74,7 +75,10 @@ class PoolManagerWorkflow:
                     pass
                 if workflow.info().is_continue_as_new_suggested():
                     break
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ActivityError) as err:
+            # A cancel that arrives while an activity runs is an ActivityError.
+            if not is_cancelled_exception(err):
+                raise
             workflow.logger.info("Pool for %s canceled, deleting pilots", request_id)
             await orchestrator_activity("delete_pool", input.spec)
             # Only once the pilots are gone, so the slots aren't counted twice
