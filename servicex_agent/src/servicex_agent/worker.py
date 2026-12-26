@@ -1,3 +1,6 @@
+# First: it sets what the libraries below read while they are imported
+from servicex_agent.privacy import configure_logging  # isort: skip
+
 import asyncio
 import logging
 import signal
@@ -12,7 +15,9 @@ from temporalio.worker import Worker
 
 from servicex_agent.config import Settings, SettingsError
 from servicex_agent.contract import TASK_QUEUE
+from servicex_agent.llm import build_plugin
 from servicex_agent.stub import StubAgent
+from servicex_agent.tracing import start_tracing
 from servicex_agent.workflow import AgentTurnWorkflow
 
 logger = logging.getLogger(__name__)
@@ -27,11 +32,14 @@ async def connect(settings: Settings) -> Client:
     On a fresh install both come up after this pod does (see the orchestrator's
     `worker.connect`).
     """
+    plugin = build_plugin(settings)
     backoff = 1.0
     while True:
         try:
             client = await Client.connect(
-                settings.temporal_address, namespace=settings.temporal_namespace
+                settings.temporal_address,
+                namespace=settings.temporal_namespace,
+                plugins=[plugin],
             )
             await client.workflow_service.describe_namespace(
                 DescribeNamespaceRequest(namespace=settings.temporal_namespace)
@@ -93,12 +101,8 @@ def main() -> None:
         settings = Settings.from_env()
     except SettingsError as err:
         sys.exit(f"servicex-agent can't start: {err}")
-    # To stdout only. Records sent to the request's log grid can be read by every user,
-    # and an error here may quote the chat.
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging(settings.log_level)
+    start_tracing()
     workflow.logger.workflow_info_on_message = False
     activity.logger.activity_info_on_message = False
     asyncio.run(run(settings))

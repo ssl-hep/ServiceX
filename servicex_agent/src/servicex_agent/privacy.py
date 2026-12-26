@@ -1,0 +1,46 @@
+"""Keeps the chat, the snapshot and the keys out of the log, and out of other people's
+services. Import this before `agents`, `openai` or `mlflow`: they read some of their
+switches while they are imported.
+"""
+
+import logging
+import os
+
+os.environ.update(
+    {
+        # The Agents SDK logs what goes to and comes from the LLM if these are off.
+        "OPENAI_AGENTS_DONT_LOG_MODEL_DATA": "1",
+        "OPENAI_AGENTS_DONT_LOG_TOOL_DATA": "1",
+    }
+)
+# `openai` logs whole requests at DEBUG, and takes this as an order to do so.
+os.environ.pop("OPENAI_LOG", None)
+
+# At DEBUG or INFO these log requests with their body, headers or address, or the results
+# of activities. They stay at WARNING whatever LOG_LEVEL says.
+CHATTY_LOGGERS = (
+    "agents",
+    "asyncio",
+    "httpcore",
+    "httpcore2",
+    "httpx",
+    "httpx2",
+    "mcp",
+    "mlflow",
+    "openai",
+    "openinference",
+    "opentelemetry",
+    "requests",
+    "temporalio",
+    "urllib3",
+)
+
+
+def configure_logging(level: str) -> None:
+    """Log to stdout only. Records sent to the request's log grid can be read by every
+    user."""
+    logging.basicConfig(
+        level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    for name in CHATTY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
