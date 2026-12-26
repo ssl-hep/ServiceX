@@ -834,24 +834,53 @@ MLflow. The gateway accepts this MCP client with a portal token, and the token i
 history (2). Tool calls work through the endpoint (1): asked about a realistic ATLAS name,
 the model used the tools every time. Asked about a placeholder (`user.someone:sample`), it
 used none in three runs out of three. In our MLflow each turn is one trace with the request
-id as its session, and turns survive both kinds of restart. Not shown there yet: a linked
-prompt version, because the prompt doesn't exist yet, and complete traces after a restart,
-because the check could not compare real runs. It now can.
+id as its session, linked to its prompt version, and turns survive both kinds of restart. Not
+shown there yet: complete traces after a restart, because the check could not compare real
+runs. It now can.
 
-The answers are not yet good enough to act on. The question said that a dataset name was not
-found. In fact Rucio has that name, as the container of a dataset with a `_tid` suffix.
-The right answer is "this name exists, so something else went wrong". Over three runs the
-model recommended the `_tid` dataset, or the original name, or both at once while also saying
-that the original doesn't exist. With `rucio_get_did` allowed it checked the name it
-suggested, but never the name it was asked about. This is work for the prompt, the tool list
-and evaluation, not a reason to drop the SDK.
+**The answers: good enough to go on, with `glm-5.4`.** We scored them with the evaluation
+in §8.8. The bar: no run denies a name that Rucio has or recommends one it didn't find there,
+and at least 80% of runs give the expected answer. Each case ran three times:
 
-Decided: ServiceX does not check suggested names itself. The prompt tells the model to look
-up a name in Rucio before recommending it, which needs `rucio_get_did` among the allowed
-tools. It should also look up the user's exact name first. The evaluation set needs names
-that really failed, and this one as a case where the name exists after all.
-A first draft of the prompt is in `trials/agents_sdk/trial/prompt.md`. It has a section on
-ATLAS names, which other experiments would replace. No real LLM has run it yet.
+| Prompt | Model | Cases | Right | Recommended a name it didn't find | Denied a real name |
+|---|---|---|---|---|---|
+| 1, the first draft | `qwen3-coder-next` | dev | 11 of 21 | 11 | 2 |
+| 2 | `qwen3-coder-next` | dev | 13 of 21 | 7 | 0 |
+| 3 | `qwen3-coder-next` | dev | 14 of 21 | 5 | 0 |
+| 3 | `nemotron-3.5-super-vl` | dev | 19 of 21 | 0 | 0 |
+| 3 | `beam-1.0` | dev | 20 of 21 | 1 | 0 |
+| 3 | `glm-5.4` | dev | 20 of 21 | 0 | 0 |
+| 4 | `beam-1.0` | dev | 19 of 21 | 0 | 0 |
+| **4** | **`glm-5.4`** | **dev** | **21 of 21** | **0** | **0** |
+| **4** | **`glm-5.4`** | **held out** | **9 of 9** | **0** | **0** |
+
+The scores with prompt 3 flatter every model: two or three of the right answers in each row
+gave the right name, but also said that nothing was wrong with the request.
+
+- **The model matters most.** `qwen3-coder-next` made up lookups: with the first prompt it
+  called no tool in 10 of 21 runs, and 7 of those answers still claimed a check. Later prompts
+  stopped that, but it kept skipping steps that were spelled out. The other three models
+  followed the same prompt. A site that picks its own model should run the evaluation first.
+- **The prompt has to say what ServiceX does to a name.** All four models dropped a second
+  `rucio://` without a word, until the prompt said that ServiceX had already removed one.
+- **An existing container can be empty.** Rucio keeps a container after its datasets are
+  deleted. In one real failure, correcting the scope leads to such a container. The prompt now
+  says to check the size. The gateway's own note, that container sizes "do not roll up child
+  datasets", says otherwise and may have misled one run. Tell the AF team.
+- **Eight LLM calls per turn is tight.** A typo in the description took `glm-5.4` 6 to 9
+  calls, the last one being the answer without tools. Allow about 12.
+- `glm-5.4` took 17 seconds per turn at the median and 89 at most.
+
+This is a small set: ten cases, six of them real. It has no "no files" case (§8.2) and no
+follow-up questions. The nine held-out runs are three cases.
+
+Decided: ServiceX does not check suggested names itself. The prompt tells the model to look up
+the user's exact name first, and any other name before recommending it, which needs
+`rucio_get_did` among the allowed tools. The prompt is `trials/agents_sdk/trial/prompt.md`, the
+same text as version 4 in our MLflow. Its section on ATLAS names is what other experiments
+would replace.
+
+About restarts:
 
 - A graceful restart lost and repeated nothing: 8 turns, 6 of them open at the time.
 - After a `SIGKILL` every turn still finished. Its traces can lose spans from the last
@@ -1021,10 +1050,26 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
 
 **Evaluation.** Runs outside Temporal, with `mlflow.genai.evaluate`.
 
-- The agent's definition (prompt, model, tools) is a plain Python module, which both the
-  workflow and the evaluation script import.
-- Test cases come from real traces: a failure, what the agent said and what the fix was.
-  Rucio changes, so a case also needs its recorded tool results to be repeatable.
+- **Built in the trial:** `trials/agents_sdk/evaluation.py`. It asks each question through the
+  real worker and workflow, waits for the traces, and scores those. So it tests what would
+  run in production, and an evaluation needs no second definition of the agent.
+- **The cases** are in `cases.yaml`: ten names, six from real failures, each with one right
+  answer that we looked up in Rucio ourselves. A command copies them to the MLflow dataset
+  `servicex-diagnosis-cases`. Seven are for tuning (`dev`). Three are held out and run once,
+  with the final version.
+- **Rucio changes,** so a command looks every name up again before a run. Recorded tool
+  results would make runs repeatable; we haven't built that.
+- **Scores are plain code, with no LLM judge:** was the exact name looked up first, was every
+  recommended name found, does it deny a name that exists, is it the expected answer. They
+  read free text, so they make mistakes. Three real answers in a row were marked wrong
+  because the scorer didn't take `opendata` for a scope. Read the answers, not only the
+  scores.
+- **Each run records** the prompt version, model, tools, limits and code version. A turn that
+  fell back to the prompt in the image stops the evaluation, since it would score the wrong
+  prompt.
+- The account has to be allowed to create the dataset, the prompt versions and the runs. Ours
+  is. It can't search datasets across experiments, so search within ours.
+- Later cases come from real traces: a failure, what the agent said and what the fix was.
 
 **Tuning the MCP servers.** The traces are for this as much as for the prompts.
 
@@ -1100,13 +1145,16 @@ of our tables, and we build no page for reviewing what the agent did.
    - First `lookup_error` and the dashboard fix. *Done.*
    - Then `empty`, once a Python client that knows it is released.
 2. The Agents SDK trial (§8.5). It depends on nothing in step 1, so it can run alongside.
-   It includes tracing to MLflow. Ask the AF team about a ServiceX account at the same
-   time.
+   It includes tracing to MLflow. *Done: go on to step 3.* The plumbing works, and with
+   `glm-5.4` the answers are good enough. Still to do: ask the AF team about a ServiceX
+   account.
 3. The tables, the API and the chat page, with a stub agent.
 4. `servicex-agent` with a real endpoint and the limits, working from the snapshot alone,
    with its prompt and traces in MLflow.
 5. The MCP gateway.
-6. An evaluation set, built from the first real traces.
+6. Grow the evaluation set (§8.8) from the first real traces. *Started:* ten cases and the
+   tools to run them. Add "no files" and follow-up questions first, and run it before any
+   change of prompt or model.
 
 Left for later, not designed here:
 
