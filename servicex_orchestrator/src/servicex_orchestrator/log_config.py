@@ -22,10 +22,11 @@ from temporalio import activity, workflow
 
 COMPONENT = "servicex_orchestrator"
 
-# transform-<request_id>, transform-<request_id>-batch-<n>, pool-<request_id>.
+# transform-<request_id>, transform-<request_id>-batch-<n>, pool-<request_id>,
+# diagnosis-<request_id>-turn-<n>.
 # dataset-<dataset_id> is shared by every request for the dataset, so it has none.
 _REQUEST_WORKFLOW_ID = re.compile(
-    r"^(?:transform|pool)-(?P<request_id>.+?)(?:-batch-\d+)?$"
+    r"^(?:transform|pool|diagnosis)-(?P<request_id>.+?)(?:-(?:batch|turn)-\d+)?$"
 )
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` (or

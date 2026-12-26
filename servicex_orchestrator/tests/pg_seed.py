@@ -109,6 +109,28 @@ class Seeder:
         self.requests.append(request_id)
         return request_id
 
+    async def diagnosis(self, request_id: str, turn: int = 0, attempt: int = 1) -> int:
+        """A diagnosis with its turn started. It is deleted along with its request."""
+        async with self.admin.begin() as conn:
+            return await conn.scalar(
+                text(
+                    "INSERT INTO diagnoses (request_id, issue, context, turn, attempt, "
+                    "turn_started_at, created_at) VALUES (:r, 'does_not_exist', "
+                    '\'{"error": "no such dataset"}\', :t, :a, now(), now()) RETURNING id'
+                ),
+                {"r": request_id, "t": turn, "a": attempt},
+            )
+
+    async def message(self, diagnosis_id: int, turn: int, content: str) -> None:
+        """A message from the user, as the app saves it."""
+        await self.execute(
+            "INSERT INTO diagnosis_messages (diagnosis_id, turn, attempt, role, "
+            "content, created_at) VALUES (:d, :t, 1, 'user', :c, now())",
+            d=diagnosis_id,
+            t=turn,
+            c=content,
+        )
+
     async def execute(self, sql: str, **params) -> None:
         """Run a statement and commit it."""
         async with self.admin.begin() as conn:

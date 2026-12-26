@@ -5,7 +5,7 @@ field changes the wire format of running workflows, so treat field names as an A
 """
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 # Dataset lookup outcomes reported to subscribers by lookup_finished(status)
 LOOKUP_COMPLETE = "complete"
@@ -39,6 +39,13 @@ REQUEST_COMPLETE = "complete"
 REQUEST_FATAL = "fatal"
 REQUEST_BAD_DATASET = "bad_dataset"
 REQUEST_CANCELED = "canceled"
+
+# How a turn of the diagnosis agent ended, as saved with its reply
+TURN_READY = "ready"
+TURN_FAILED = "failed"
+# ApplicationError type for a turn that isn't the diagnosis' current one any more: it was
+# retried or followed up, or the request was purged. Nothing is left to do.
+TURN_GONE = "TurnGone"
 
 FILE_SUCCESS = "success"
 FILE_FAILURE = "failure"
@@ -377,3 +384,60 @@ class TransformRequestInput:
     tuning: TransformRequestTuning = field(default_factory=TransformRequestTuning)
     # Set only when the workflow continues as new
     state: Optional[TransformRequestState] = None
+
+
+# ----- the diagnosis agent (plan §8) --------------------------------------------------
+# servicex_agent has its own copy of these (servicex_agent/contract.py), which a test
+# there compares with this one. The agent may run with another data converter, so keep to
+# plain JSON types.
+
+
+@dataclass
+class AgentTurnInput:
+    """Which turn to run. Also the input of AgentTurnWorkflow, which the app starts."""
+
+    request_id: str
+    turn: int
+    attempt: int
+
+
+@dataclass
+class HistoryMessage:
+    """An earlier message of the chat."""
+
+    turn: int
+    role: str  # "user" or "assistant"
+    content: str
+    # The agent's own record of its turn. None for the user's messages, and for a turn
+    # that was left out to keep the history small.
+    items: Optional[list[Any]] = None
+
+
+@dataclass
+class TurnContext:
+    """What the agent is told about a turn."""
+
+    issue: str
+    snapshot: dict[str, Any]
+    # What the user asks. None on turn 0, the diagnosis itself.
+    message: Optional[str] = None
+    # Set after turn 0, so a chat keeps the prompt it started with
+    prompt_version: Optional[str] = None
+    history: list[HistoryMessage] = field(default_factory=list)
+
+
+@dataclass
+class TurnReply:
+    """How a turn ended, for record_reply."""
+
+    request_id: str
+    turn: int
+    attempt: int
+    status: str  # TURN_READY or TURN_FAILED
+    content: str
+    # The lookups behind the answer, as the user may see them:
+    # [{"name": "rucio_list_dids", "input": "mc23:foo*", "ok": true}]
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    items: Optional[list[Any]] = None
+    prompt_version: Optional[str] = None
+    trace_id: Optional[str] = None

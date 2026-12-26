@@ -37,6 +37,7 @@ REQUEST_ID = "e13936e7-8a21-433e-8ff3-03c034335528"
         (f"transform-{REQUEST_ID}", REQUEST_ID),
         (f"transform-{REQUEST_ID}-batch-12", REQUEST_ID),
         (f"pool-{REQUEST_ID}", REQUEST_ID),
+        (f"diagnosis-{REQUEST_ID}-turn-3", REQUEST_ID),
         ("dataset-03abbf65", None),
         ("ping-1", None),
         (None, None),

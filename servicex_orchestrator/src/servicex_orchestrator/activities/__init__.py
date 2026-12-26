@@ -3,6 +3,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from servicex_orchestrator.activities.datasets import DatasetActivities
+from servicex_orchestrator.activities.diagnosis import DiagnosisActivities
 from servicex_orchestrator.activities.files import FileActivities
 from servicex_orchestrator.activities.health import ping
 from servicex_orchestrator.activities.pool import PoolActivities
@@ -70,6 +71,7 @@ def build_db_activities(engine: AsyncEngine) -> list:
         *DatasetActivities(engine).all(),
         *RequestActivities(engine).all(),
         *FileActivities(engine).all(),
+        *DiagnosisActivities(engine).all(),
     ]
 
 
@@ -102,6 +104,7 @@ def build_activities(
 
 __all__ = [
     "DatasetActivities",
+    "DiagnosisActivities",
     "FileActivities",
     "PoolActivities",
     "RequestActivities",

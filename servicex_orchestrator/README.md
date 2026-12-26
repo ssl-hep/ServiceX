@@ -53,6 +53,10 @@ there is no text, or when the dataset is no longer `does_not_exist` or `bad_name
 another request has restarted the lookup. An `internal_failure` ends the request `fatal`,
 always with the generic message, since its text may hold internal details.
 
+The diagnosis agent runs in its own deployment and has no database access, so its turns
+call `read_turn_context` and `record_reply` (`activities/diagnosis.py`) on this queue. The
+app starts those turns; none of the workflows above knows about them.
+
 **The rest are stubs for now** (`activities/stubs.py`). Each one logs what it would
 do (`STUB launch_pilots: would create Jobs [...]`) and returns fake data: the stub DID
 lookup "finds" `STUB_DATASET_FILES` files (it writes no `files` rows, so its dataset
@@ -371,6 +375,12 @@ It needs docker and all three poetry envs, so CI doesn't run it.
   `transform_result` row before and after its upsert. It locks the `requests` row
   first (`SELECT ... FOR UPDATE`), so every result for the request takes its turn and
   reads a row no one else is changing. A retry finds its own row and moves nothing.
+- **Another exception: the diagnosis agent's activities** (`activities/diagnosis.py`)
+  check first that their turn and attempt are still the current ones. The app decides
+  that, not the workflow, and a late reply must not replace a newer one.
+- **Never log what a statement writes to `diagnosis_messages`, or a diagnosis' context.**
+  Records with a request id are in the request's log grid, which every user can read. For
+  the same reason the engine hides statement parameters in its errors.
 - **Decisions stay in the workflow.** An activity does not read state, decide, and
   write. The workflow holds the counters and the status, decides, and passes the
   result to the activity to record. The database is the record, not the source of the
