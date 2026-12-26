@@ -220,14 +220,13 @@ class TransformRequest(db.Model):
         db.session.add(self)
         db.session.commit()
 
-    def to_json(self):
+    def to_json(self, *, summary: bool = False):
         iso_fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
         result_obj = {
             "request_id": self.request_id,
             "title": self.title,
             "did": self.did,
             "did_id": self.did_id,
-            "selection": self.selection,
             "tree-name": self.tree_name,
             "image": self.image,
             "workers": self.workers,
@@ -235,7 +234,6 @@ class TransformRequest(db.Model):
             "result-format": self.result_format,
             "generated-code-cm": self.generated_code_cm,
             "status": self.status.string_name,
-            "failure-info": self.failure_description,
             "app-version": self.app_version,
             "code-gen-image": self.code_gen_image,
             "files": self.files,
@@ -245,6 +243,9 @@ class TransformRequest(db.Model):
             "submit-time": str(self.submit_time.strftime(iso_fmt)),
             "finish-time": str(self.finish_time),
         }
+        if not summary:
+            result_obj["selection"] = self.selection
+            result_obj["failure-info"] = self.failure_description
         if self.finish_time is not None:
             result_obj["finish-time"] = str(self.finish_time.strftime(iso_fmt))
         return result_obj
@@ -263,8 +264,10 @@ class TransformRequest(db.Model):
         )
 
     @classmethod
-    def return_json(cls, requests: Iterable["TransformRequest"]):
-        return {"requests": [r.to_json() for r in requests]}
+    def return_json(
+        cls, requests: Iterable["TransformRequest"], *, summary: bool = False
+    ):
+        return {"requests": [r.to_json(summary=summary) for r in requests]}
 
     @classmethod
     def lookup(cls, key: Union[str, int]) -> Optional["TransformRequest"]:
