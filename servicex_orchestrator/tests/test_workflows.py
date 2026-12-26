@@ -518,6 +518,9 @@ async def test_canceling_a_pool_while_it_reconciles_deletes_its_pilots(local_env
             assert stubs.calls["delete_pool"] == [spec]
         finally:
             hold.release.set()
+    # Let go, a held launch still starts its stub pilot, after the pool was deleted.
+    # Left running, it can hang the end of the test.
+    await stubs.pool.backend.close()
 
 
 async def test_state_and_tuning_round_trip():
