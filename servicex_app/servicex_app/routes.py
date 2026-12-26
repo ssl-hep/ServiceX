@@ -57,6 +57,10 @@ def add_routes(
     from servicex_app.resources.transformation.cancel_all import CancelAllTransforms
     from servicex_app.resources.transformation.get_all import AllTransformationRequests
     from servicex_app.resources.transformation.get_one import TransformationRequest
+    from servicex_app.resources.transformation.diagnosis import (
+        DiagnosisMessages,
+        TransformationDiagnosis,
+    )
     from servicex_app.resources.transformation.deployment import DeploymentStatus
     from servicex_app.resources.transformation.results import (
         TransformationResultsInsecure,
@@ -182,6 +186,11 @@ def add_routes(
 
     CancelTransform.make_api(temporal_adaptor)
     api.add_resource(CancelTransform, prefix + "/cancel")
+
+    TransformationDiagnosis.make_api(temporal_adaptor)
+    api.add_resource(TransformationDiagnosis, prefix + "/diagnosis")
+    DiagnosisMessages.make_api(temporal_adaptor)
+    api.add_resource(DiagnosisMessages, prefix + "/diagnosis/messages")
 
     # Internal service endpoints
     # The Temporal DID finder workers stream their files here

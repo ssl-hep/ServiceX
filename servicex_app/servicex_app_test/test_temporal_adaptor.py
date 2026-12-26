@@ -25,6 +25,7 @@
 #   CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 #   OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 #   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,7 +33,8 @@ import pytest
 from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.service import RPCError, RPCStatusCode
 
-from servicex_app.temporal_adaptor import TemporalAdaptor
+from servicex_app.models import Diagnosis
+from servicex_app.temporal_adaptor import AGENT_TURN_TIMEOUT, TemporalAdaptor
 
 
 @pytest.fixture
@@ -145,3 +147,27 @@ def test_cancel_other_rpc_error_propagates(mock_connect):
 
     with pytest.raises(RPCError, match="nope"):
         adaptor.cancel_transform_request("1234")
+
+
+def test_start_agent_turn(mock_connect):
+    adaptor = TemporalAdaptor("temporal:7233", "servicex", "my-orchestrator")
+
+    assert adaptor.start_agent_turn("1234", turn=2, attempt=3) == "run-1"
+
+    mock_connect.return_value.start_workflow.assert_awaited_once_with(
+        "AgentTurnWorkflow",
+        {
+            "request_id": "1234",
+            "turn": 2,
+            "attempt": 3,
+            "orchestrator_queue": "my-orchestrator",
+        },
+        id="diagnosis-1234-turn-2",
+        task_queue="servicex-agent",
+        execution_timeout=timedelta(minutes=15),
+        id_conflict_policy=WorkflowIDConflictPolicy.TERMINATE_EXISTING,
+    )
+
+
+def test_a_turn_ends_before_the_app_gives_up_on_it():
+    assert AGENT_TURN_TIMEOUT < Diagnosis.TURN_DEADLINE
