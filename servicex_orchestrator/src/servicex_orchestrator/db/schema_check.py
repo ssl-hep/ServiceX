@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Column,
@@ -26,8 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from servicex_orchestrator.db.tables import (
     REQUIRED_SCHEMA_REVISION,
     metadata as orchestrator_metadata,
+    inserts_into,
     writes_column,
-    writes_table,
 )
 
 
@@ -88,6 +89,8 @@ def _type_problem(column: Column, db_type: str) -> Optional[str]:
         expected = (
             "timestamp with time zone" if t.timezone else "timestamp without time zone"
         )
+    elif isinstance(t, JSON):
+        expected = "json"
     else:  # pragma: no cover - a type the check doesn't know yet
         return f"has type {t!r}, which the schema check can't compare"
     return None if db_type == expected else f"is {db_type}, expected {expected}"
@@ -130,7 +133,7 @@ def compare(
                 problems.append(f"{where}: no SELECT privilege")
             if writes_column(column) and not db.can_update:
                 problems.append(f"{where}: no UPDATE privilege")
-        if writes_table(table):
+        if inserts_into(table):
             if not any(c.can_insert for c in db_columns if c.table == table.name):
                 problems.append(f"{table.name}: no INSERT privilege")
     return problems

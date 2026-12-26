@@ -22,6 +22,8 @@ from pg_seed import HAS_DB
 from servicex_orchestrator.db.schema_check import check_schema, schema_revision
 from servicex_orchestrator.db.tables import (
     datasets,
+    diagnoses,
+    diagnosis_messages,
     files,
     requests,
     transform_result,
@@ -37,10 +39,22 @@ async def seeded(seed):
     """A dataset with two files and a request on it, made the way the app makes them."""
     dataset_id = await seed.dataset()
     file_ids = await seed.files(dataset_id, ["contract:f0", "contract:f1"])
+    request_id = await seed.request(dataset_id, status="submitted")
+    async with seed.admin.begin() as conn:
+        # Deleted along with its request
+        diagnosis_id = await conn.scalar(
+            text(
+                "INSERT INTO diagnoses (request_id, issue, context, turn, attempt, "
+                "created_at) VALUES (:r, 'does_not_exist', '{}', 0, 1, now()) "
+                "RETURNING id"
+            ),
+            {"r": request_id},
+        )
     return {
-        "request_id": await seed.request(dataset_id, status="submitted"),
+        "request_id": request_id,
         "dataset_id": dataset_id,
         "file_ids": file_ids,
+        "diagnosis_id": diagnosis_id,
     }
 
 
@@ -162,6 +176,68 @@ async def test_writes_and_upserts_transform_results(orchestrator, seeded):
     assert after.scalars().all() == ["success"]
 
 
+async def test_reads_a_diagnosis_and_saves_its_reply(orchestrator, seeded):
+    turn = dict(diagnosis_id=seeded["diagnosis_id"], turn=0, role="assistant")
+    reply = pg_insert(diagnosis_messages).values(
+        **turn,
+        attempt=2,
+        content="Try mc23.",
+        status="ready",
+        tools=[{"name": "t", "input": "x", "ok": True}],
+        items=None,
+        trace_id=None,
+        created_at=datetime.now(),
+    )
+    replace = {
+        c: reply.excluded[c]
+        for c in ("attempt", "content", "status", "tools", "items", "trace_id")
+    }
+    results = await _rolled_back(
+        orchestrator,
+        [
+            select(diagnoses).where(diagnoses.c.request_id == seeded["request_id"]),
+            insert(diagnosis_messages).values(
+                **turn,
+                attempt=1,
+                content="",
+                status="failed",
+                created_at=datetime.now(),
+            ),
+            reply.on_conflict_do_update(
+                index_elements=["diagnosis_id", "turn", "role"], set_=replace
+            ),
+            update(diagnoses)
+            .where(diagnoses.c.id == seeded["diagnosis_id"])
+            .values(prompt_version="4"),
+            select(diagnosis_messages).where(
+                diagnosis_messages.c.diagnosis_id == seeded["diagnosis_id"]
+            ),
+        ],
+    )
+    assert results[0].one().context == {}
+    [message] = results[-1].all()
+    assert (message.attempt, message.status, message.content) == (
+        2,
+        "ready",
+        "Try mc23.",
+    )
+    assert message.tools == [{"name": "t", "input": "x", "ok": True}]
+
+
+async def test_a_diagnosis_goes_with_its_request(admin, seeded):
+    """The purge deletes it first; this is for a click that comes in between."""
+    results = await _rolled_back(
+        admin,
+        [
+            text("DELETE FROM requests WHERE request_id = :r").bindparams(
+                r=seeded["request_id"]
+            ),
+            select(diagnoses).where(diagnoses.c.id == seeded["diagnosis_id"]),
+        ],
+    )
+    assert results[1].all() == []
+
+
 # ----- what it may not do -------------------------------------------------------
 
 REFUSED = {
@@ -180,6 +256,16 @@ REFUSED = {
     "update datasets.name": "UPDATE datasets SET name = 'x' WHERE id = :d",
     "update datasets.stale": "UPDATE datasets SET stale = true WHERE id = :d",
     "read requests.selection": "SELECT selection FROM requests WHERE request_id = :r",
+    "read requests.title": "SELECT title FROM requests WHERE request_id = :r",
+    # Which turn runs is the app's to say
+    "update diagnoses.turn": "UPDATE diagnoses SET turn = 1 WHERE request_id = :r",
+    "update diagnoses.context": (
+        "UPDATE diagnoses SET context = '{}' WHERE request_id = :r"
+    ),
+    "insert diagnoses": "INSERT INTO diagnoses (request_id) VALUES ('x')",
+    "delete diagnoses": "DELETE FROM diagnoses WHERE request_id = :r",
+    "update diagnosis_messages.role": "UPDATE diagnosis_messages SET role = 'user'",
+    "delete diagnosis_messages": "DELETE FROM diagnosis_messages",
     # files are written by the app (for the DID finders)
     "update files": "UPDATE files SET file_key = 'x' WHERE dataset_id = :d",
     "insert files": "INSERT INTO files (dataset_id, paths) VALUES (:d, 'x')",

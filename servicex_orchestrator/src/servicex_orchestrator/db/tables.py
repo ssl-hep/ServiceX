@@ -8,12 +8,14 @@ database built by the app's migrations, and the worker checks them again at star
 
 Every column has exactly one writer. Columns the orchestrator writes are marked
 `info=WRITES`; a table marked `info=WRITES` is the orchestrator's entirely (it
-inserts and updates every column). Everything else is read-only here, and the
+inserts and updates every column). It also inserts rows into a table marked
+`info=INSERTS`, which it shares with the app row by row. Everything else is read-only here, and the
 orchestrator's Postgres role is refused writes to it. See the README, "Database
 access".
 """
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Column,
@@ -28,9 +30,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ENUM
 
 # The oldest app migration this orchestrator works with.
-REQUIRED_SCHEMA_REVISION = "v1_12_0"
+REQUIRED_SCHEMA_REVISION = "v1_13_0"
 
 WRITES = {"writer": "orchestrator"}
+INSERTS = {"inserts": True}
 
 metadata = MetaData()
 
@@ -119,6 +122,45 @@ transform_result = Table(
     Column("s3_object_name", String(512), nullable=True),
     info=WRITES,
 )
+
+
+# The diagnosis of a failed request (plan §8). The app creates it, and moves `turn` and
+# `attempt` when it starts a turn.
+diagnoses = Table(
+    "diagnoses",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("request_id", String(48), nullable=False),
+    Column("issue", String(32), nullable=False),
+    Column("context", JSON, nullable=False),
+    Column("prompt_version", String(64), nullable=True, info=WRITES),
+    Column("turn", Integer, nullable=False),
+    Column("attempt", Integer, nullable=False),
+)
+
+# The chat about it. The orchestrator writes the `assistant` rows; the `user` rows are
+# the app's, which only this comment and the activities enforce.
+diagnosis_messages = Table(
+    "diagnosis_messages",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("diagnosis_id", Integer, nullable=False),
+    Column("turn", Integer, nullable=False),
+    Column("attempt", Integer, nullable=False, info=WRITES),
+    Column("role", String(16), nullable=False),
+    Column("content", Text, nullable=False, info=WRITES),
+    Column("status", String(16), nullable=True, info=WRITES),
+    Column("tools", JSON(none_as_null=True), nullable=True, info=WRITES),
+    Column("items", JSON(none_as_null=True), nullable=True, info=WRITES),
+    Column("trace_id", String(64), nullable=True, info=WRITES),
+    # No server default: inserts must set it.
+    Column("created_at", DateTime, nullable=False, info=WRITES),
+    info=INSERTS,
+)
+
+
+def inserts_into(table: Table) -> bool:
+    return writes_table(table) or bool(table.info.get("inserts"))
 
 
 def writes_table(table: Table) -> bool:
