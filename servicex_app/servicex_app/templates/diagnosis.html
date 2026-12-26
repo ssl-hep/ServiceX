@@ -17,6 +17,7 @@
   #diagnosis .message.user { background: #dcebfb; margin-left: auto; }
   #diagnosis .message.failed { background: #fff3cd; }
   #diagnosis .tools { color: #6c757d; font-size: 85%; margin-top: 8px; }
+  #diagnosis .unchecked { color: #6c757d; font-size: 85%; margin-top: 8px; }
   #diagnosis .tools ul { margin: 4px 0 0; padding-left: 20px; }
 </style>
 <div class="content-section" id="diagnosis"
@@ -32,6 +33,34 @@
 
   <div id="diagnosis-start" style="display: none">
     <p>An AI assistant can look into this error and suggest a fix.</p>
+    {% if config["AGENT_LLM_MODEL"] %}
+    <div class="small text-muted mb-3">
+      <p class="mb-1">If you ask it, ServiceX sends the following to the language model
+        <strong>{{ config["AGENT_LLM_MODEL"] }}</strong>, run by
+        <strong>{{ config["AGENT_LLM_OPERATOR"] }}</strong>:</p>
+      <ul class="mb-1">
+        <li>the error above, the dataset's name, the code generator's image, when you submitted
+          the request, and which Rucio replicas this ServiceX uses</li>
+        {% if config["AGENT_LLM_SEND"] == "full" %}
+        <li>the request's title and selection, and the log of the lookup</li>
+        {% endif %}
+        <li>what you write in the chat</li>
+      </ul>
+      <p class="mb-1">
+        {% if config["AGENT_LLM_SEND"] != "full" %}
+        It doesn't get the request's title and selection or the log of the lookup.
+        {% endif %}
+        ServiceX adds no name or email address, but a dataset name such as
+        <code>user.&lt;name&gt;:&hellip;</code> can have a name in it.</p>
+      {% if config["AGENT_TRACES"] %}
+      <p class="mb-1">A copy of what is sent and answered is kept for the ServiceX admins, also after the
+        request is deleted.</p>
+      {% endif %}
+      {% if not config["ENABLE_AUTH"] %}
+      <p class="mb-1">This ServiceX has no sign-in, so anyone who can open this site can read the chat.</p>
+      {% endif %}
+    </div>
+    {% endif %}
     <button type="button" class="btn btn-primary" id="diagnosis-start-button">Diagnose this</button>
   </div>
 
@@ -56,7 +85,16 @@
         placeholder="Ask about this diagnosis"></textarea>
     </div>
     <button type="submit" class="btn btn-primary btn-sm">Send</button>
-    <small class="text-muted ml-2">Only the submitter and the ServiceX admins can see this chat.</small>
+    <small class="text-muted ml-2">
+      {%- if config["ENABLE_AUTH"] -%}
+      Only the submitter and the ServiceX admins can see this chat.
+      {%- else -%}
+      Anyone who can open this site can see this chat.
+      {%- endif %}
+      {% if config["AGENT_LLM_MODEL"] -%}
+      Your message goes to {{ config["AGENT_LLM_MODEL"] }}, run by {{ config["AGENT_LLM_OPERATOR"] }}.
+      {%- endif -%}
+    </small>
   </form>
   <noscript>The diagnosis needs JavaScript.</noscript>
 </div>

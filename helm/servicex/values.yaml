@@ -569,6 +569,9 @@ agent:
     # title, the selection and the log of the lookup. Always the chat. ServiceX adds no
     # name or email of the user, but a dataset's name can have one in it.
     send: minimal
+    # Who runs it, as users know them. The page says "sent to <model>, run by <operator>"
+    # before anything is sent. Unset, it is the host in baseUrl.
+    operator: null
   # Where the agent gets its prompt and sends a trace of each turn. Off without a
   # trackingUri: then it uses the prompt in its image, and nothing is traced.
   mlflow:
