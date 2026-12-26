@@ -91,6 +91,8 @@ data:
     # Its answers are canned, and the page says so
     AGENT_STUB = True
     {{- end }}
+    AGENT_MESSAGES_PER_DIAGNOSIS = {{ .Values.agent.limits.messagesPerDiagnosis | int64 }}
+    AGENT_DIAGNOSES_PER_USER_PER_HOUR = {{ .Values.agent.limits.diagnosesPerUserPerHour | int64 }}
     # What the Rucio finder filters replicas with, for the agent to know
     AGENT_RSE_EXPRESSION = {{ .Values.didFinder.rucio.rseExpression | toJson }}
     {{- end }}

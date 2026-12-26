@@ -36,14 +36,23 @@ from sqlalchemy.exc import IntegrityError
 from servicex_app.decorators import auth_required
 from servicex_app.diagnosis import (
     MAX_MESSAGE_CHARS,
+    TooManyStarts,
     agent_enabled,
     can_see_diagnosis,
+    chat_limit,
+    count_start,
     csrf_protected,
     lookup_logs,
     requesting_user,
     snapshot,
 )
-from servicex_app.models import Diagnosis, DiagnosisMessage, TransformRequest, db
+from servicex_app.models import (
+    Diagnosis,
+    DiagnosisMessage,
+    DiagnosisStart,
+    TransformRequest,
+    db,
+)
 from servicex_app.resources.servicex_resource import ServiceXResource
 from servicex_app.temporal_adaptor import TemporalAdaptor
 
@@ -71,10 +80,16 @@ class _DiagnosisResource(ServiceXResource):
             return None, ({"message": f"No diagnosis for request {request_id}"}, 404)
         return transform, None
 
-    def _start_turn(self, transform: TransformRequest, diagnosis: Diagnosis):
+    def _start_turn(
+        self,
+        transform: TransformRequest,
+        diagnosis: Diagnosis,
+        counted: Optional[DiagnosisStart] = None,
+    ):
         """Start the current turn, which is already saved. The row's lock is gone by now,
         so a slow Temporal holds up nobody else."""
         request_id = transform.request_id
+        counted_id = counted.id if counted else None
         turn, attempt = diagnosis.turn, diagnosis.attempt
         try:
             self.temporal_adaptor.start_agent_turn(request_id, turn, attempt)
@@ -87,6 +102,8 @@ class _DiagnosisResource(ServiceXResource):
             Diagnosis.query.filter_by(
                 request_id=request_id, turn=turn, attempt=attempt
             ).update({"turn_started_at": None})
+            # It cost nothing, so it doesn't count
+            DiagnosisStart.query.filter_by(id=counted_id).delete()
             db.session.commit()
             return {"message": "The assistant can't be reached. Try again later."}, 503
         return {"turn": turn, "attempt": attempt}, 202
@@ -110,6 +127,8 @@ class TransformationDiagnosis(_DiagnosisResource):
             "turn": None,
             "can-retry": False,
             "can-reply": False,
+            # Why the chat takes no more messages, once it doesn't
+            "chat-limit": None,
             "messages": [],
         }
         if diagnosis is None:
@@ -122,6 +141,7 @@ class TransformationDiagnosis(_DiagnosisResource):
             "turn": diagnosis.turn,
             "can-retry": state == Diagnosis.FAILED,
             "can-reply": _can_reply(diagnosis, state),
+            "chat-limit": chat_limit(diagnosis.turn),
             "messages": [
                 _message_json(message)
                 for message in diagnosis.messages
@@ -153,12 +173,17 @@ class TransformationDiagnosis(_DiagnosisResource):
         )
         db.session.add(diagnosis)
         try:
-            db.session.commit()
+            db.session.flush()
         except IntegrityError:
-            # A double click
+            # A double click, which counts once
             db.session.rollback()
             return {"message": "The diagnosis was already started"}, 409
-        return self._start_turn(transform, diagnosis)
+        try:
+            counted = count_start()
+        except TooManyStarts as err:
+            return _too_many(err)
+        db.session.commit()
+        return self._start_turn(transform, diagnosis, counted)
 
     @staticmethod
     def _mark_viewed(transform: TransformRequest, diagnosis: Diagnosis) -> None:
@@ -205,7 +230,12 @@ class DiagnosisMessages(_DiagnosisResource):
             db.session.rollback()
             return {"message": conflict}, 409
 
+        counted = None
         if retry:
+            try:
+                counted = count_start()
+            except TooManyStarts as err:
+                return _too_many(err)
             diagnosis.attempt += 1
         else:
             diagnosis.turn += 1
@@ -227,7 +257,12 @@ class DiagnosisMessages(_DiagnosisResource):
                 "logs": lookup_logs(transform.did_id),
             }
         db.session.commit()
-        return self._start_turn(transform, diagnosis)
+        return self._start_turn(transform, diagnosis, counted)
+
+
+def _too_many(err: TooManyStarts):
+    db.session.rollback()
+    return {"message": str(err)}, 429, {"Retry-After": str(err.seconds)}
 
 
 def _message_text(body) -> Optional[str]:
@@ -242,7 +277,11 @@ def _message_text(body) -> Optional[str]:
 
 def _can_reply(diagnosis: Diagnosis, state: str) -> bool:
     """After the diagnosis itself is there. A failed turn can also be passed over."""
-    return diagnosis.first_state == Diagnosis.READY and state != Diagnosis.PENDING
+    return (
+        diagnosis.first_state == Diagnosis.READY
+        and state != Diagnosis.PENDING
+        and chat_limit(diagnosis.turn) is None
+    )
 
 
 def _conflict(diagnosis: Optional[Diagnosis], retry: bool) -> Optional[str]:
@@ -254,7 +293,9 @@ def _conflict(diagnosis: Optional[Diagnosis], retry: bool) -> Optional[str]:
         return "The assistant is still working on the last message"
     if retry:
         return None if state == Diagnosis.FAILED else "There is nothing to retry"
-    return None if _can_reply(diagnosis, state) else "There is no diagnosis yet"
+    if _can_reply(diagnosis, state):
+        return None
+    return chat_limit(diagnosis.turn) or "There is no diagnosis yet"
 
 
 def _message_json(message: DiagnosisMessage) -> dict:

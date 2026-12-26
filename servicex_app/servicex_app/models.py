@@ -813,6 +813,29 @@ class DiagnosisMessage(db.Model):
     )
 
 
+class DiagnosisStart(db.Model):
+    """
+    One diagnosis, or one retry of a turn, that a user started, for the limit per hour.
+
+    Counting the rows in `diagnoses` wouldn't do: users can delete their requests, and an
+    admin can start the diagnosis of somebody else's. Only the last hour matters. A user's
+    older rows go when they start the next one.
+    """
+
+    __tablename__ = "diagnosis_starts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    # NULL with auth off, when nobody can be told apart
+    user_id = db.Column(
+        db.Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.Index("ix_diagnosis_starts_user_started", "user_id", "started_at"),
+    )
+
+
 class LogMessage(db.Model):
     """
     Application log records shipped to Postgres by the Vector aggregator. The app

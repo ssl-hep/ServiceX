@@ -161,6 +161,8 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `agent.limits.llmCallsPerTurn` | Calls to the language model that one answer may use. Failed attempts count | 12 |
 | `agent.limits.tokensPerTurn` | Tokens that these calls may use together, at least 40000 | 100000 |
 | `agent.limits.secondsPerTurn` | Seconds that one answer may take, from 30 to 720 | 300 |
+| `agent.limits.messagesPerDiagnosis` | Messages that can be sent in the chat about one request | 30 |
+| `agent.limits.diagnosesPerUserPerHour` | Diagnoses that one user can start per hour, together with retries of failed answers. With `app.auth` off, all users share them | 20 |
 | `agent.stub.enabled` | Give canned answers instead, without a language model, to try out the page | false |
 | `agent.stub.delaySeconds` | How long a canned answer takes | 2 |
 | `agent.stub.failAttempts` | How many attempts at each diagnosis fail before one works, to try out the page | 0 |
