@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import Column, Integer, MetaData, String, Table, Text
+from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, Text
 from sqlalchemy.dialects.postgresql import ENUM
 
 from servicex_orchestrator import models
@@ -94,6 +94,13 @@ def _metadata():
         Column("status", STATUS, nullable=True, info=tables.WRITES),
     )
     Table("log", md, Column("id", Integer, primary_key=True), info=tables.WRITES)
+    Table(
+        "chat",
+        md,
+        Column("id", Integer, primary_key=True),
+        Column("items", JSON, nullable=True, info=tables.WRITES),
+        info=tables.INSERTS,
+    )
     return md
 
 
@@ -109,6 +116,8 @@ def _good():
         _col("things", "status", "status", update=True),
         _col("things", "extra", "text"),  # app-only columns are ignored
         _col("log", "id", "integer", not_null=True, update=True, insert=True),
+        _col("chat", "id", "integer", not_null=True, insert=True),
+        _col("chat", "items", "json", update=True, insert=True),
     ]
 
 
@@ -146,6 +155,8 @@ def test_compare_accepts_longer_and_unbounded_varchar():
         (dict(table="things", name="name", can_select=False), "no SELECT"),
         (dict(table="things", name="note", can_update=False), "no UPDATE"),
         (dict(table="log", name="id", can_insert=False), "log: no INSERT"),
+        (dict(table="chat", name="items", type="jsonb"), "expected json"),
+        (dict(table="chat", name="items", can_update=False), "no UPDATE"),
     ],
 )
 def test_compare_reports(change, expected):

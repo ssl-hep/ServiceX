@@ -23,6 +23,14 @@ def test_grant_statements_reset_then_grant():
     assert f"GRANT SELECT ON TABLE files TO {r}" in grants
     assert f"GRANT SELECT, INSERT, UPDATE ON TABLE transform_result TO {r}" in grants
     assert f"GRANT USAGE, SELECT ON SEQUENCE transform_result_id_seq TO {r}" in grants
+    assert (
+        f'GRANT SELECT, UPDATE ("prompt_version") ON TABLE diagnoses TO {r}' in grants
+    )
+    assert (
+        'GRANT SELECT, INSERT, UPDATE ("attempt", "content", "status", "tools", '
+        f'"items", "trace_id", "created_at") ON TABLE diagnosis_messages TO {r}'
+    ) in grants
+    assert f"GRANT USAGE, SELECT ON SEQUENCE diagnosis_messages_id_seq TO {r}" in grants
     requests = [g for g in grants if "ON TABLE requests" in g]
     assert len(requests) == 1
     assert (
@@ -31,6 +39,8 @@ def test_grant_statements_reset_then_grant():
         '"workflow_id", "workflow_run_id")'
     ) in requests[0]
     assert '"title"' not in requests[0]
+    assert '"selection"' not in requests[0]
+    assert not any("log_messages" in g or "users" in g for g in grants)
     assert not any("DELETE" in g or "TRUNCATE" in g for g in grants)
 
 

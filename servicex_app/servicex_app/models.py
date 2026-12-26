@@ -37,7 +37,7 @@ from sqlalchemy import DateTime, func
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.orm.exc import NoResultFound
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from servicex_app.mailgun_adaptor import MailgunAdaptor
 
@@ -410,16 +410,18 @@ class TransformRequest(db.Model):
         """
         Tear down everything this transform owns, returning the log record count.
 
-        Deletes the results, the shipped log records, the object store bucket and
-        the request itself. Like LogMessage._delete_by this runs in the caller's
-        transaction and never commits, so both the delete endpoint and the
-        expiry sweep get the whole teardown as one atomic unit. truncate_results
-        is not reusable here for exactly that reason - it commits.
+        Deletes the results, the diagnosis and its chat, the shipped log records,
+        the object store bucket and the request itself. Like
+        LogMessage._delete_by this runs in the caller's transaction and never
+        commits, so both the delete endpoint and the expiry sweep get the whole
+        teardown as one atomic unit. truncate_results is not reusable here for
+        exactly that reason - it commits.
         """
         session.query(TransformationResult).filter_by(
             request_id=self.request_id
         ).delete()
 
+        Diagnosis.delete_by_request_id(self.request_id, session)
         purged_logs = LogMessage.delete_by_request_id(self.request_id, session=session)
 
         if object_store:
@@ -427,6 +429,43 @@ class TransformRequest(db.Model):
 
         session.delete(self)
         return purged_logs
+
+    @property
+    def diagnosis(self) -> Optional["Diagnosis"]:
+        return Diagnosis.query.filter_by(request_id=self.request_id).first()
+
+    @property
+    def is_diagnosable(self) -> bool:
+        """Whether a diagnosis can be started for this request (plan §8.3).
+
+        The request itself only says that its dataset was bad. The dataset says why, as
+        long as no later lookup changed that; if one found the dataset, submitting the
+        request again is the fix.
+        """
+        return (
+            self.status == TransformStatus.bad_dataset
+            and self.dataset is not None
+            and self.dataset.lookup_status == DatasetStatus.does_not_exist
+        )
+
+    @property
+    def diagnosis_state(self) -> Optional[str]:
+        """Where the diagnosis stands: `on_demand` before anyone asked for it, then the
+        state of the current turn. None if there is nothing to show."""
+        return self._diagnosis_state(lambda diagnosis: diagnosis.state)
+
+    @property
+    def diagnosis_badge(self) -> Optional[str]:
+        """Like diagnosis_state, but for the diagnosis alone and not the chat after it."""
+        return self._diagnosis_state(lambda diagnosis: diagnosis.first_state)
+
+    def _diagnosis_state(self, state_of) -> Optional[str]:
+        if self.status != TransformStatus.bad_dataset:
+            return None
+        diagnosis = self.diagnosis
+        if diagnosis is not None:
+            return state_of(diagnosis)
+        return Diagnosis.ON_DEMAND if self.is_diagnosable else None
 
     @property
     def all_files(self) -> List["DatasetFile"]:
@@ -646,6 +685,132 @@ class DatasetFile(db.Model):
     @classmethod
     def get_by_id(cls, dataset_file_id):
         return cls.query.filter_by(id=dataset_file_id).one()
+
+
+class Diagnosis(db.Model):
+    """
+    What an agent made of a failed request, at the user's request
+    (temporal-migration-plan §8).
+
+    The app creates the row when the user asks for the diagnosis, and moves `turn`,
+    `attempt` and `turn_started_at` as it starts turns. Turn 0 is the diagnosis; each
+    message from the user is one more. The replies are rows in `diagnosis_messages`,
+    written by the orchestrator for the agent.
+    """
+
+    __tablename__ = "diagnoses"
+
+    ON_DEMAND = "on_demand"
+    PENDING = "pending"
+    READY = "ready"
+    FAILED = "failed"
+
+    # A turn's workflow is cut off after 15 minutes. If it never ran at all, nothing
+    # records that, so a turn that is older than this has failed.
+    TURN_DEADLINE = timedelta(minutes=16)
+
+    id = db.Column(db.Integer, primary_key=True)
+    request_id = db.Column(
+        db.String(48),
+        ForeignKey("requests.request_id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    # What went wrong: the dataset's lookup status, `does_not_exist` for now
+    issue = db.Column(db.String(32), nullable=False)
+    # What the agent is told about the failure. It holds the user's selection, so it is
+    # never shown to other users and never logged.
+    context = db.Column(db.JSON, nullable=False)
+    # Written by the orchestrator
+    prompt_version = db.Column(db.String(64), nullable=True)
+    turn = db.Column(db.Integer, nullable=False, default=0)
+    # Counts the tries of the current turn. A reply to an earlier try is ignored.
+    attempt = db.Column(db.Integer, nullable=False, default=1)
+    # NULL if the turn couldn't be started
+    turn_started_at = db.Column(db.DateTime, nullable=True)
+    # When the submitter first saw an answer
+    viewed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    messages = relationship(
+        "DiagnosisMessage",
+        # A turn's question before its answer
+        order_by="[DiagnosisMessage.turn, DiagnosisMessage.role.desc()]",
+        passive_deletes=True,
+    )
+
+    @property
+    def state(self) -> str:
+        """Where the current turn stands."""
+        for message in self.messages:
+            if (
+                message.role == DiagnosisMessage.ASSISTANT
+                and message.turn == self.turn
+                and message.attempt == self.attempt
+            ):
+                return message.status
+        if (
+            self.turn_started_at is None
+            or datetime.utcnow() - self.turn_started_at > self.TURN_DEADLINE
+        ):
+            return self.FAILED
+        return self.PENDING
+
+    @property
+    def first_state(self) -> str:
+        """Where turn 0 stands. A chat only starts once turn 0 is ready."""
+        return self.READY if self.turn > 0 else self.state
+
+    @classmethod
+    def delete_by_request_id(cls, request_id, session) -> None:
+        """Delete a request's diagnosis and chat, in the caller's transaction."""
+        ids = select(cls.id).where(cls.request_id == request_id)
+        session.query(DiagnosisMessage).filter(
+            DiagnosisMessage.diagnosis_id.in_(ids)
+        ).delete(synchronize_session=False)
+        session.query(cls).filter_by(request_id=request_id).delete(
+            synchronize_session=False
+        )
+
+
+class DiagnosisMessage(db.Model):
+    """
+    One message of the chat about a diagnosis.
+
+    The app writes the `user` rows and the orchestrator the `assistant` ones. Turn 0 has
+    no `user` row: the user only asked for the diagnosis.
+    """
+
+    __tablename__ = "diagnosis_messages"
+
+    USER = "user"
+    ASSISTANT = "assistant"
+
+    id = db.Column(db.Integer, primary_key=True)
+    diagnosis_id = db.Column(
+        db.Integer, ForeignKey("diagnoses.id", ondelete="CASCADE"), nullable=False
+    )
+    turn = db.Column(db.Integer, nullable=False)
+    # Which try of the turn this answers; for a user's message, the first one
+    attempt = db.Column(db.Integer, nullable=False, default=1)
+    role = db.Column(db.String(16), nullable=False)
+    content = db.Column(db.Text, nullable=False)
+    # `ready` or `failed`; NULL for the user's messages
+    status = db.Column(db.String(16), nullable=True)
+    # The lookups behind the answer, for the page: [{"name", "input", "ok"}]
+    tools = db.Column(db.JSON(none_as_null=True), nullable=True)
+    # The agent's own record of the turn, to continue from. It holds whole tool results,
+    # so the API doesn't return it.
+    items = db.Column(db.JSON(none_as_null=True), nullable=True)
+    # The turn's trace in MLflow
+    trace_id = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "diagnosis_id", "turn", "role", name="uix_diagnosis_messages_turn_role"
+        ),
+    )
 
 
 class LogMessage(db.Model):

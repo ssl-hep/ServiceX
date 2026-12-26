@@ -269,6 +269,11 @@ orchestrator needs `postgres.enabled=true`; the chart refuses to render it on SQ
 | `files` | all inserts, as an upsert on `(dataset_id, file_key)` (DID finders PUT them to the app) | nothing | all |
 | `requests` | creates rows, every user-facing field (`status` and `files` at submit) | `status`, `files` (once the dataset's file count is known), `finish_time`, `files_completed`, `files_failed`, `total_events`, `total_bytes`, `failure_description`, `workflow_id`, `workflow_run_id` | those, plus `id`, `request_id`, `did_id` |
 | `transform_result` | nothing | all inserts and updates | all |
+| `diagnoses` | creates rows, `context`, `turn`, `attempt`, `turn_started_at`, `viewed_at` | `prompt_version` | all |
+| `diagnosis_messages` | rows with role `user` | rows with role `assistant` | all |
+
+`diagnosis_messages` is the exception: it is split by row, because a chat is easier to
+read from one table. Postgres can't enforce that with column grants, so it is only a rule.
 
 Nothing else (users, log records, ...) is visible to the orchestrator.
 
@@ -283,7 +288,10 @@ creates the role if needed, sets its password, revokes everything it holds, and 
 
 - `SELECT` on `datasets`, `files`, `alembic_version`, and the `requests` columns above;
 - column-level `UPDATE` on the orchestrator-owned columns of `datasets` and `requests`;
-- `SELECT`, `INSERT`, `UPDATE` on `transform_result`, and its id sequence.
+- `SELECT`, `INSERT`, `UPDATE` on `transform_result`, and its id sequence;
+- `SELECT` on `diagnoses`, with `UPDATE` on `prompt_version`;
+- `SELECT` and `INSERT` on `diagnosis_messages`, `UPDATE` on the columns that a retried
+  reply replaces, and its id sequence.
 
 There is no `DELETE` and no DDL. `CREATE` on schema `public` is revoked from
 `PUBLIC`, since Postgres 14 grants it to every role.
@@ -303,7 +311,7 @@ when set, else `secrets`, else `<release>-orchestrator-db` from
 the columns the orchestrator uses. The types and nullability are those of the
 *migrated* database, which is not always what the app's models say (for example,
 `datasets.lookup_status` is a `varchar(16)`, and `requests.status` is nullable).
-Columns it writes are marked `info=WRITES`. It never imports the app's models.
+Columns it writes are marked `info=WRITES`, and a table it shares by row `info=INSERTS`. It never imports the app's models.
 
 To give the orchestrator a new column:
 

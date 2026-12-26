@@ -11,6 +11,7 @@ from pytest import fixture
 import servicex_app
 from servicex_app.models import (
     Dataset,
+    Diagnosis,
     LogMessage,
     TransformationResult,
     TransformRequest,
@@ -185,6 +186,7 @@ class TestTransformRequestPurge:
         session = mocker.MagicMock()
         object_store = mocker.MagicMock()
         mocker.patch.object(LogMessage, "delete_by_request_id", return_value=7)
+        mocker.patch.object(Diagnosis, "delete_by_request_id")
 
         assert transform.purge(session, object_store) == 7
 
@@ -193,6 +195,7 @@ class TestTransformRequestPurge:
         LogMessage.delete_by_request_id.assert_called_once_with(
             "BR549", session=session
         )
+        Diagnosis.delete_by_request_id.assert_called_once_with("BR549", session)
         object_store.delete_bucket_and_contents.assert_called_once_with("BR549")
         session.delete.assert_called_once_with(transform)
         assert not session.commit.called
@@ -201,6 +204,7 @@ class TestTransformRequestPurge:
         """Object store is optional; the rest of the teardown still runs."""
         session = mocker.MagicMock()
         mocker.patch.object(LogMessage, "delete_by_request_id", return_value=0)
+        mocker.patch.object(Diagnosis, "delete_by_request_id")
 
         assert transform.purge(session) == 0
         session.delete.assert_called_once_with(transform)

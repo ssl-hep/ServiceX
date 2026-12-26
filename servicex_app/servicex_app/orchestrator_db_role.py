@@ -28,9 +28,9 @@
 """The Postgres role the Temporal orchestrator connects as, and what it may do.
 
 The app owns the schema; the orchestrator reads and writes some of it directly. Every
-column has exactly one writer, and this module is where the orchestrator's share is
-written down. `flask orchestrator-db-role` (run by boot.sh right after
-`flask db upgrade`) applies it on every boot:
+column has exactly one writer (`diagnosis_messages` is split by row instead), and this
+module is where the orchestrator's share is written down. `flask orchestrator-db-role`
+(run by boot.sh right after `flask db upgrade`) applies it on every boot:
 
 - creates the role if it is missing and sets its password;
 - revokes everything the role holds in schema public, then grants exactly what is
@@ -115,12 +115,31 @@ ORCHESTRATOR_TABLES: dict[str, TableGrant] = {
         ),
     ),
     "transform_result": TableGrant(select=ALL, update=ALL, insert=True),
+    # What a turn of the diagnosis agent needs (the agent has no DB access of its own).
+    # The app creates the diagnosis and says which turn is running.
+    "diagnoses": TableGrant(select=ALL, update=("prompt_version",)),
+    # The agent's replies. The users' messages are in the same table and are the app's;
+    # column grants can't tell the two apart, so that split is only a rule.
+    "diagnosis_messages": TableGrant(
+        select=ALL,
+        update=(
+            "attempt",
+            "content",
+            "status",
+            "tools",
+            "items",
+            "trace_id",
+            "created_at",
+        ),
+        insert=True,
+    ),
     # The orchestrator logs the schema revision it finds at startup.
     "alembic_version": TableGrant(select=ALL),
 }
 
 ORCHESTRATOR_SEQUENCES: dict[str, tuple[str, ...]] = {
     "transform_result_id_seq": ("USAGE", "SELECT"),
+    "diagnosis_messages_id_seq": ("USAGE", "SELECT"),
 }
 
 _ROLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
