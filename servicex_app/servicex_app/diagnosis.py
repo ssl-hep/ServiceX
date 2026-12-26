@@ -1,0 +1,174 @@
+# Copyright (c) 2026, IRIS-HEP
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# * Redistributions of source code must retain the above copyright notice, this
+#   list of conditions and the following disclaimer.
+#
+# * Redistributions in binary form must reproduce the above copyright notice,
+#   this list of conditions and the following disclaimer in the documentation
+#   and/or other materials provided with the distribution.
+#
+# * Neither the name of the copyright holder nor the names of its
+#   contributors may be used to endorse or promote products derived from
+#   this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+# DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""The diagnosis of a failed request: who may see it, and what the agent is told.
+
+See section 8 of docs/development/temporal-migration-plan.md. The API is in
+resources/transformation/diagnosis.py.
+"""
+
+import json
+from functools import wraps
+from typing import Callable, Optional
+
+from flask import current_app, make_response, request, session, url_for
+from flask_jwt_extended import get_jwt_identity
+from flask_wtf.csrf import validate_csrf
+from wtforms import ValidationError
+
+from servicex_app.models import LogMessage, TransformRequest, UserModel
+
+# What the agent is told about the failure has to fit in a Temporal payload (2 MiB) along
+# with the chat so far.
+MAX_SELECTION_CHARS = 20_000
+MAX_LOG_LINES = 100
+MAX_LOG_LINE_CHARS = 2_000
+MAX_LOG_BYTES = 500_000
+
+
+def agent_enabled() -> bool:
+    return bool(current_app.config.get("AGENT_ENABLED"))
+
+
+def requesting_user() -> Optional[UserModel]:
+    """The user behind this request, signed in to the site or with an API token.
+
+    Read from the database: a session outlives a deleted account and a lost admin role.
+    Only for routes that already require one of the two, with auth enabled.
+    """
+    if session.get("is_authenticated"):
+        user_id = session.get("user_id")
+        return UserModel.find_by_id(user_id) if user_id else None
+    return UserModel.find_by_email(get_jwt_identity())
+
+
+def can_see_diagnosis(transform: TransformRequest) -> bool:
+    """Whether the diagnosis and its chat may be shown to whoever asks.
+
+    Every signed-in user can open any request's page. The chat is only for the user who
+    submitted the request, and for admins. False when the agent is off.
+    """
+    if not agent_enabled():
+        return False
+    if not current_app.config.get("ENABLE_AUTH"):
+        return True
+    user = requesting_user()
+    if user is None or user.pending:
+        return False
+    return bool(user.admin) or transform.submitted_by == user.id
+
+
+def csrf_protected(fn: Callable) -> Callable:
+    """Refuse a request that another site may have made the user's browser send.
+
+    The page sends the token from its `csrf-token` meta tag in the X-CSRFToken header.
+    API clients don't need one: no browser adds their bearer token by itself. Goes under
+    @auth_required, which lets a request without a session through only with such a token.
+    """
+
+    @wraps(fn)
+    def inner(*args, **kwargs):
+        if current_app.config.get("ENABLE_AUTH") and not session.get(
+            "is_authenticated"
+        ):
+            return fn(*args, **kwargs)
+        try:
+            validate_csrf(
+                request.headers.get("X-CSRFToken"),
+                # As long as the session it belongs to: the page may stay open for hours
+                time_limit=int(current_app.permanent_session_lifetime.total_seconds()),
+            )
+        except ValidationError as err:
+            return make_response(
+                {"message": f"{err} Reload the page and try again."}, 403
+            )
+        return fn(*args, **kwargs)
+
+    return inner
+
+
+def request_page_url(transform: TransformRequest) -> str:
+    """The request's page, for someone who isn't on the site."""
+    # The app doesn't know that TLS ends in front of it. Same rule as auth_callback.
+    scheme = "http" if "localhost" in request.base_url else "https"
+    return url_for(
+        "transformation_request",
+        id_=transform.request_id,
+        _external=True,
+        _scheme=scheme,
+    )
+
+
+def lookup_logs(dataset_id: int) -> list[dict]:
+    """The DID finder's last log lines about the dataset, oldest first."""
+    records = (
+        LogMessage.query.filter(
+            LogMessage.dataset_id == dataset_id,
+            LogMessage.level_no >= LogMessage.LEVELS["INFO"],
+        )
+        .order_by(LogMessage.timestamp.desc())
+        .limit(MAX_LOG_LINES)
+    )
+    lines: list[dict] = []
+    size = 0
+    for record in records:
+        line = {
+            "timestamp": record.timestamp.isoformat() if record.timestamp else None,
+            "level": record.level,
+            "component": record.component,
+            "message": (record.message or "")[:MAX_LOG_LINE_CHARS],
+        }
+        size += len(json.dumps(line))
+        if size > MAX_LOG_BYTES:
+            break
+        lines.append(line)
+    return lines[::-1]
+
+
+def snapshot(transform: TransformRequest) -> dict:
+    """What the agent is told about the failure, as it is now.
+
+    Saved with the diagnosis, so that later turns don't depend on the logs. It leaves out
+    who submitted the request.
+    """
+    selection = transform.selection or ""
+    rucio = transform.dataset.did_finder == "rucio"
+    return {
+        # Not the dataset's lookup_error: another request can clear that
+        "error": transform.failure_description,
+        "did": transform.did,
+        "title": transform.title,
+        "selection": selection[:MAX_SELECTION_CHARS],
+        "selection_truncated": len(selection) > MAX_SELECTION_CHARS,
+        "code_generator_image": transform.code_gen_image,
+        "submit_time": transform.submit_time.isoformat(),
+        # Which replicas a lookup may use. The agent may well see others.
+        "rse_expression": (
+            current_app.config.get("AGENT_RSE_EXPRESSION") if rucio else None
+        ),
+        "logs": lookup_logs(transform.did_id),
+    }

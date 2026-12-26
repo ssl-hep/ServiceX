@@ -29,6 +29,7 @@ from flask_restful import reqparse
 from flask import jsonify, current_app
 
 from servicex_app.decorators import auth_required
+from servicex_app.diagnosis import can_see_diagnosis
 from servicex_app.models import TransformationResult, TransformRequest
 from servicex_app.resources.servicex_resource import ServiceXResource
 
@@ -75,4 +76,8 @@ class TransformationStatus(ServiceXResource):
             "Transformation status",
             extra={"request_id": request_id, "metric": result_dict},
         )
+        if can_see_diagnosis(transform):
+            state = transform.diagnosis_badge
+            if state is not None:
+                result_dict["diagnosis"] = {"state": state}
         return jsonify(result_dict)

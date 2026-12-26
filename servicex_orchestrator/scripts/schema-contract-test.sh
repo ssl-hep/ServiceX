@@ -7,7 +7,8 @@
 #     upgrades to head, downgrades to v1_9_0 and upgrades again (round trip), and
 #     checks the file_key backfill.
 #  3. Creates the orchestrator role twice (the second run proves it is idempotent).
-#  4. Runs the orchestrator's `contract` and `db` tests against it.
+#  4. Runs the app's own test that needs a Postgres.
+#  5. Runs the orchestrator's `contract` and `db` tests against it.
 #
 # Needs poetry envs for servicex_app and servicex_orchestrator (with the test group).
 # Usage: servicex_orchestrator/scripts/schema-contract-test.sh [extra pytest args]
@@ -29,6 +30,10 @@ echo "--- orchestrator role (twice)"
 for _ in 1 2; do
   create_orchestrator_role
 done
+
+echo "--- the app's Postgres test"
+CONTRACT_ADMIN_URL="$ADMIN_URL" app python -m pytest -q -W ignore \
+  servicex_app_test/test_diagnosis_postgres.py
 
 echo "--- contract and DB activity tests"
 cd "$ROOT/servicex_orchestrator"

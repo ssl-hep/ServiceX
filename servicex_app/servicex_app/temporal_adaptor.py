@@ -27,6 +27,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import asyncio
 import threading
+from datetime import timedelta
 from typing import Any, Coroutine, Optional
 
 from temporalio.client import Client
@@ -37,9 +38,20 @@ from servicex_app.models import TransformRequest
 
 TRANSFORM_REQUEST_WORKFLOW = "TransformRequestWorkflow"
 
+AGENT_TURN_WORKFLOW = "AgentTurnWorkflow"
+# Polled by servicex-agent (servicex_agent.contract.TASK_QUEUE)
+AGENT_TASK_QUEUE = "servicex-agent"
+# All a turn gets, including the wait for an agent to pick it up. Diagnosis.TURN_DEADLINE
+# has to be longer.
+AGENT_TURN_TIMEOUT = timedelta(minutes=15)
+
 
 def transform_workflow_id(request_id: str) -> str:
     return f"transform-{request_id}"
+
+
+def agent_turn_workflow_id(request_id: str, turn: int) -> str:
+    return f"diagnosis-{request_id}-turn-{turn}"
 
 
 class TemporalAdaptor:
@@ -93,6 +105,33 @@ class TemporalAdaptor:
         this returns before that is done. Other errors propagate.
         """
         return self._run(self._cancel(request_id))
+
+    def start_agent_turn(self, request_id: str, turn: int, attempt: int) -> str:
+        """Start AgentTurnWorkflow for a turn of the request's diagnosis; return its run
+        id.
+
+        The keys of the input must match `servicex_agent.contract.AgentTurnInput`. If an
+        earlier attempt at the turn is still open, it is ended first: the user has given
+        up on it.
+        """
+        return self._run(self._start_agent_turn(request_id, turn, attempt))
+
+    async def _start_agent_turn(self, request_id: str, turn: int, attempt: int) -> str:
+        client = await self._get_client()
+        handle = await client.start_workflow(
+            AGENT_TURN_WORKFLOW,
+            {
+                "request_id": request_id,
+                "turn": turn,
+                "attempt": attempt,
+                "orchestrator_queue": self.task_queue,
+            },
+            id=agent_turn_workflow_id(request_id, turn),
+            task_queue=AGENT_TASK_QUEUE,
+            execution_timeout=AGENT_TURN_TIMEOUT,
+            id_conflict_policy=WorkflowIDConflictPolicy.TERMINATE_EXISTING,
+        )
+        return handle.result_run_id
 
     @staticmethod
     def transform_request_input(

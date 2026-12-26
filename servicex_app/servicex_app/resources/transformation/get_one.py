@@ -29,6 +29,7 @@ from flask import current_app
 from flask_restful import reqparse
 
 from servicex_app.decorators import auth_required
+from servicex_app.diagnosis import can_see_diagnosis, request_page_url
 from servicex_app.models import TransformRequest
 from servicex_app.resources.servicex_resource import ServiceXResource
 
@@ -46,6 +47,11 @@ class TransformationRequest(ServiceXResource):
             return {"message": msg}, 404
 
         transform_json = transform.to_json()
+        if can_see_diagnosis(transform) and transform.diagnosis_state is not None:
+            transform_json["failure-info"] = (
+                f"{transform.failure_description or 'The request failed.'}\n"
+                f"Find out why at {request_page_url(transform)}"
+            )
         if (
             current_app.config["OBJECT_STORE_ENABLED"]
             and transform_json["result-destination"]
