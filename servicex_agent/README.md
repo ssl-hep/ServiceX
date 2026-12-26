@@ -99,3 +99,14 @@ poetry run flake8
 The tests run on Temporal's time-skipping server, with the orchestrator's activities
 replaced by an in-memory fake (`tests/harness.py`), and against a scripted language model
 (`tests/scripted_llm.py`) and MLflow (`tests/fake_mlflow.py`).
+
+`scripts/ask.py` asks the real workflow and a real language model about a dataset name or a
+file of cases, without the rest of ServiceX. Use it to try a model or a change to the
+prompt. Read the answers: with no tools, none may claim a lookup or call a name confirmed.
+`scripts/cases_with_instructions.yaml` has two made-up failures with instructions to the
+model inside the data; run those with `AGENT_LLM_SEND=full`.
+
+```bash
+LLM_BASE_URL=... LLM_MODEL=... LLM_API_KEY=... poetry run python scripts/ask.py \
+  mc23_13TeV:mc23_13p6TeV.601229.sample.deriv.DAOD_PHYS.p1 --ask "Did you check that?"
+```
