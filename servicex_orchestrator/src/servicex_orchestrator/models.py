@@ -399,6 +399,8 @@ class AgentTurnInput:
     request_id: str
     turn: int
     attempt: int
+    # Tells the agent where to find read_turn_context and record_reply
+    orchestrator_queue: str = "servicex-orchestrator"
 
 
 @dataclass
