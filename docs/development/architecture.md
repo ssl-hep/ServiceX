@@ -222,8 +222,15 @@ reads what it needs, and saves its reply, through two activities on the orchestr
 page polls the app for it. A request's own workflow has no part in this, so a diagnosis can't
 change how the request ends.
 
-For now the answers are canned: no language model is connected yet. Only the user who
-submitted the request and admins can see a diagnosis. See section 8 of
+The answers come from a language model of the site's choice (`agent.llm`), which works from
+what the app knew about the failure when the user clicked. It has no tools yet, so it can't look
+a name up. With `agent.mlflow`, its prompt comes from MLflow and each turn is a trace there.
+Neither is needed for a turn to end: without MLflow it uses the prompt in its image, and
+without the model it fails with a message and can be retried. The agent limits what one turn may
+use, and the app limits the messages per diagnosis and the diagnoses per user per hour.
+
+Only the user who submitted the request and admins can see a diagnosis, or everyone, if
+`app.auth` is off. See section 8 of
 `docs/development/temporal-migration-plan.md` and the agent's README.
 
 ### Minio
