@@ -1,4 +1,8 @@
-"""AgentTurnWorkflow with the stub agent, against an in-memory orchestrator."""
+"""AgentTurnWorkflow with the stub agent, against an in-memory orchestrator.
+
+The app and the orchestrator use `env.client`, with Temporal's default data converter. The
+agent has a client of its own, from `worker.connect`, with the plugin's Pydantic one.
+"""
 
 import asyncio
 import dataclasses
@@ -23,7 +27,7 @@ from servicex_agent.contract import (
     TurnReply,
 )
 from servicex_agent.stub import SLOW_SECONDS, AnswerInput, StubAgent
-from servicex_agent.worker import build_worker
+from servicex_agent.worker import build_worker, connect
 from servicex_agent.workflow import ANSWER_TIMEOUT, FAILED_REPLY, AgentTurnWorkflow
 
 ORCHESTRATOR_QUEUE = "test-orchestrator"
@@ -55,16 +59,28 @@ async def env():
         yield env
 
 
+def settings_for(env, **settings):
+    return Settings(
+        **{
+            "temporal_address": env.client.service_client.config.target_host,
+            "temporal_namespace": env.client.namespace,
+            "stub": True,
+            "stub_delay_seconds": 0,
+            **settings,
+        }
+    )
+
+
 async def run_turn(env, orchestrator, turn=0, attempt=1, **settings):
     """Start a turn the way the app does: by name, with a plain dict."""
-    settings = Settings(**{"stub": True, "stub_delay_seconds": 0, **settings})
+    settings = settings_for(env, **settings)
     async with (
         Worker(
             env.client,
             task_queue=ORCHESTRATOR_QUEUE,
             activities=[orchestrator.read_turn_context, orchestrator.record_reply],
         ),
-        build_worker(env.client, settings),
+        build_worker(await connect(settings), settings),
     ):
         return await env.client.execute_workflow(
             "AgentTurnWorkflow",
@@ -137,7 +153,7 @@ async def test_an_answer_that_never_comes_fails(env, monkeypatch):
         ),
         # No worker serves the agent's activity. Unsandboxed, to see the shorter timeout.
         Worker(
-            env.client,
+            await connect(settings_for(env)),
             task_queue=TASK_QUEUE,
             workflows=[AgentTurnWorkflow],
             workflow_runner=UnsandboxedWorkflowRunner(),

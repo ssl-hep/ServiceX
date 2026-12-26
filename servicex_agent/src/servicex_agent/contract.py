@@ -5,8 +5,8 @@ workflow gets everything else, and saves its reply, through two activities on th
 orchestrator's queue. The orchestrator has its own copy of these dataclasses
 (`servicex_orchestrator/models.py`); tests/test_contract.py compares the two.
 
-Only plain JSON types belong here: the agent's worker will use a Pydantic data converter
-once it runs on the OpenAI Agents SDK (plan §8.5), and the others use Temporal's default.
+Only plain JSON types belong here: the agent's worker uses the Pydantic data converter of
+the OpenAI Agents plugin (plan §8.5), and the others use Temporal's default.
 """
 
 from dataclasses import dataclass, field
