@@ -212,6 +212,20 @@ cancel the workflow. The orchestrator writes request and dataset status straight
 ServiceX Postgres. See `docs/development/temporal-migration-plan.md` and the orchestrator
 README.
 
+### Diagnosis Agent
+
+With `agent.enabled`, a user whose request failed because its dataset doesn't exist can ask
+for a diagnosis on the request's page, and then chat about it. Each question is one
+`AgentTurnWorkflow` on `servicex-agent` (`servicex_agent/`), a separate Temporal worker
+without access to the database, Kubernetes or the grid proxy. The app starts the workflow. It
+reads what it needs, and saves its reply, through two activities on the orchestrator, and the
+page polls the app for it. A request's own workflow has no part in this, so a diagnosis can't
+change how the request ends.
+
+For now the answers are canned: no language model is connected yet. Only the user who
+submitted the request and admins can see a diagnosis. See section 8 of
+`docs/development/temporal-migration-plan.md` and the agent's README.
+
 ### Minio
 
  Minio stores file objects associated with a given transformation request.
