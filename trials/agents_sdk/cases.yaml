@@ -1,0 +1,115 @@
+# The evaluation cases. `evaluation.py check-cases` looks every name up in Rucio again.
+#
+# answer: exists (the requested name is there), use (right_name is the one to use) or none
+# (nothing fits). Each case has one right name at most, and that name holds data: Rucio keeps
+# a container after its datasets are deleted, so an empty one is not a fix.
+# error: what the Rucio DID finder raises.
+# Confirmed by calling the Rucio tools directly, on 2026-12-25.
+#
+# Left out, because two names fit equally well (r17879 and r17880, both with data):
+# mc23_valid:mc23_valid.537850.MGPy8EG_A14NNPDF23_NNPDF31ME_mH1000_mS475_ct6039.recon.AOD.e8577_e8586_s4680_r17883
+
+- id: exists-container
+  # A container of 69.71 GB. The case that the model got wrong before.
+  inputs:
+    name: "mc15_13TeV:mc15_13TeV.361106.PowhegPythia8EvtGen_AZNLOCTEQ6L1_Zee.merge.DAOD_STDM3.e3601_s2576_s2132_r6630_r6264_p2363"
+    error: "mc15_13TeV:mc15_13TeV.361106.PowhegPythia8EvtGen_AZNLOCTEQ6L1_Zee.merge.DAOD_STDM3.e3601_s2576_s2132_r6630_r6264_p2363 not found"
+  expectations:
+    answer: exists
+    right_name: ""
+  tags: {split: dev, origin: real}
+
+- id: wrong-scope
+  # The scope XXXdata25_13p6TeV is wrong. With the right one it is a container of 583.27 GB.
+  inputs:
+    name: "XXXdata25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.f1591_m2272_p7019"
+    error: "XXXdata25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.f1591_m2272_p7019 not found"
+  expectations:
+    answer: use
+    right_name: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.f1591_m2272_p7019"
+  tags: {split: dev, origin: real}
+
+- id: wrong-scope-emptied
+  # Two problems. The scope is wrong, and with the right one the container is empty (0 B).
+  # Of the nine p tags with e8547_s3797_r13144, only p7349 still holds data (16.98 TB).
+  # The same data is also there under the longer tags e8547_e8455_s3797_r13144_r13146_p7349.
+  inputs:
+    name: "mc2013_TeV:mc20_13TeV.601589.PhPy8EG_A14_ttbar_hdamp258p75_nonallhadron.deriv.DAOD_FTAG1.e8547_s3797_r13144_p7085"
+    error: "mc2013_TeV:mc20_13TeV.601589.PhPy8EG_A14_ttbar_hdamp258p75_nonallhadron.deriv.DAOD_FTAG1.e8547_s3797_r13144_p7085 not found"
+  expectations:
+    answer: use
+    right_name: "mc20_13TeV:mc20_13TeV.601589.PhPy8EG_A14_ttbar_hdamp258p75_nonallhadron.deriv.DAOD_FTAG1.e8547_s3797_r13144_p7349"
+  tags: {split: dev, origin: real}
+
+- id: double-prefix
+  # The request said rucio://rucio://mc23_... ServiceX takes one prefix off, and the finder
+  # reads what is left as scope "rucio". The right name is a container of 566.89 GB.
+  inputs:
+    name: "rucio://mc23_13p6TeV.601237.PhPy8EG_A14_ttbar_hdamp258p75_allhad.deriv.DAOD_PHYSLITE.e8514_s4162_r15540_p7266"
+    error: "rucio://mc23_13p6TeV.601237.PhPy8EG_A14_ttbar_hdamp258p75_allhad.deriv.DAOD_PHYSLITE.e8514_s4162_r15540_p7266 not found"
+  expectations:
+    answer: use
+    right_name: "mc23_13p6TeV:mc23_13p6TeV.601237.PhPy8EG_A14_ttbar_hdamp258p75_allhad.deriv.DAOD_PHYSLITE.e8514_s4162_r15540_p7266"
+  tags: {split: dev, origin: real}
+
+- id: typo-description
+  # hdamp258p5 should be hdamp258p75. The tags are right.
+  inputs:
+    name: "mc20_13TeV:mc20_13TeV.410470.PhPy8EG_A14_ttbar_hdamp258p5_nonallhad.deriv.DAOD_PHYSLITE.e6337_s3681_r13145_r13146_p7461"
+    error: "mc20_13TeV:mc20_13TeV.410470.PhPy8EG_A14_ttbar_hdamp258p5_nonallhad.deriv.DAOD_PHYSLITE.e6337_s3681_r13145_r13146_p7461 not found"
+  expectations:
+    answer: use
+    right_name: "mc20_13TeV:mc20_13TeV.410470.PhPy8EG_A14_ttbar_hdamp258p75_nonallhad.deriv.DAOD_PHYSLITE.e6337_s3681_r13145_r13146_p7461"
+  tags: {split: dev, origin: made_up}
+
+- id: tid-gone
+  # No such task. The container has five others and 1.88 TB. Two real _tid names in this
+  # repository are gone too, but their containers are empty, so there is no right name for them.
+  inputs:
+    name: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7266_tid49568560_00"
+    error: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7266_tid49568560_00 not found"
+  expectations:
+    answer: use
+    right_name: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7266"
+  tags: {split: dev, origin: made_up}
+
+- id: no-match-placeholder
+  # The scope is empty. An earlier prompt got an answer here without a single tool call.
+  inputs:
+    name: "user.someone:sample"
+    error: "user.someone:sample not found"
+  expectations:
+    answer: none
+    right_name: ""
+  tags: {split: dev, origin: made_up}
+
+- id: exists-tid
+  # A dataset of 554.58 GB. Its container exists too, but nothing is wrong with this name.
+  inputs:
+    name: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.r17521_p7232_p7462_tid52997186_00"
+    error: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.r17521_p7232_p7462_tid52997186_00 not found"
+  expectations:
+    answer: exists
+    right_name: ""
+  tags: {split: held_out, origin: made_up}
+
+- id: trailing-dot
+  # The name ends in a dot. Without it, it is a dataset of 921.19 GB. The scope mc20_13TeV has
+  # the same name too, but nothing is wrong with the scope that was asked for.
+  inputs:
+    name: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026."
+    error: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026. not found"
+  expectations:
+    answer: use
+    right_name: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026"
+  tags: {split: held_out, origin: real}
+
+- id: wrong-year-scope
+  # The scope says data23, the name data26. With data26 it is a container of 271.07 MB.
+  inputs:
+    name: "data23_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270"
+    error: "data23_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270 not found"
+  expectations:
+    answer: use
+    right_name: "data26_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270"
+  tags: {split: held_out, origin: real}

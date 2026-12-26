@@ -1,0 +1,19 @@
+[project]
+name = "agents-sdk-trial"
+version = "0"
+description = "Standalone trial of Temporal's OpenAI Agents SDK integration (temporal-migration-plan.md §8.5)"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "temporalio==1.36.1",
+    "temporalio-openai-agents[mcp,openinference]==2.0.0",
+    "mlflow-skinny==3.17.2",
+    "opentelemetry-exporter-otlp-proto-http",
+    "python-dotenv",
+]
+
+[dependency-groups]
+# Only for evaluation.py and its checks. The worker needs mlflow-skinny alone.
+eval = ["mlflow==3.17.2", "pytest"]
+
+[tool.uv]
+package = false

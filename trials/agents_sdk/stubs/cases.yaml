@@ -1,0 +1,21 @@
+# For check_evaluation.py. The names are in the catalogue of stubs/mcp_gateway.py, or not.
+- id: exists
+  inputs: {name: "mc20_13TeV:mc20_13TeV.1.Zee.deriv.DAOD_PHYS.e1_p1", error: not found}
+  expectations: {answer: exists, right_name: ""}
+  tags: {split: dev, origin: made_up}
+- id: old-tag
+  inputs: {name: "mc20_13TeV:mc20_13TeV.2.Zmumu.deriv.DAOD_PHYS.e1_p1", error: not found}
+  expectations:
+    answer: use
+    right_name: "mc20_13TeV:mc20_13TeV.2.Zmumu.deriv.DAOD_PHYS.e1_p2"
+  tags: {split: dev, origin: made_up}
+- id: no-match
+  inputs: {name: "mc20_13TeV:mc20_13TeV.9.outage.deriv.DAOD_PHYS.e1_p1", error: not found}
+  expectations: {answer: none, right_name: ""}
+  tags: {split: dev, origin: made_up}
+- id: other-split
+  inputs: {name: "mc20_13TeV:mc20_13TeV.3.Ztautau.deriv.DAOD_PHYS.e1_p1", error: not found}
+  expectations:
+    answer: use
+    right_name: "mc20_13TeV:mc20_13TeV.3.Ztautau.deriv.DAOD_PHYS.e1_p2"
+  tags: {split: held_out, origin: made_up}
