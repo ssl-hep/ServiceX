@@ -51,8 +51,33 @@ spec:
             value: {{ .Values.orchestrator.temporal.namespace | quote }}
           - name: LOG_LEVEL
             value: {{ .Values.agent.logLevel | quote }}
-          # Its logs stay in the pod: they may quote a private chat, and every user can
+          # Its logs stay in the pod. They have no text of a chat in them, but every user can
           # read the log grid on a request's page.
+          {{- with .Values.agent.llm }}
+          {{- if .baseUrl }}
+          - name: LLM_BASE_URL
+            value: {{ .baseUrl | quote }}
+          - name: LLM_MODEL
+            value: {{ .model | quote }}
+          - name: AGENT_LLM_SEND
+            value: {{ .send | quote }}
+          {{- if .existingSecret }}
+          - name: LLM_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: {{ .existingSecret }}
+                key: LLM_API_KEY
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- with .Values.agent.limits }}
+          - name: AGENT_LLM_CALLS_PER_TURN
+            value: {{ .llmCallsPerTurn | int64 | quote }}
+          - name: AGENT_TOKENS_PER_TURN
+            value: {{ .tokensPerTurn | int64 | quote }}
+          - name: AGENT_SECONDS_PER_TURN
+            value: {{ .secondsPerTurn | int64 | quote }}
+          {{- end }}
           {{- if .Values.agent.stub.enabled }}
           - name: AGENT_STUB
             value: "true"

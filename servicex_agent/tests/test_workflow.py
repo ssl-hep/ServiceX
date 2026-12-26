@@ -1,18 +1,21 @@
-"""AgentTurnWorkflow with the stub agent, against an in-memory orchestrator.
-
-The app and the orchestrator use `env.client`, with Temporal's default data converter. The
-agent has a client of its own, from `worker.connect`, with the plugin's Pydantic one.
-"""
+"""AgentTurnWorkflow with the stub agent, against an in-memory orchestrator. The one with a
+language model is in test_llm_turn.py."""
 
 import asyncio
-import dataclasses
 import uuid
 from datetime import timedelta
 
 import pytest
-from temporalio import activity
-from temporalio.exceptions import ApplicationError
-from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
+from harness import (
+    ORCHESTRATOR_QUEUE,
+    REQUEST_ID,
+    SNAPSHOT,
+    FakeOrchestrator,
+    orchestrator_worker,
+    run_turn,
+    settings_for,
+)
+from temporalio.testing import ActivityEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from servicex_agent.config import Settings
@@ -24,78 +27,23 @@ from servicex_agent.contract import (
     AgentTurnInput,
     HistoryMessage,
     TurnContext,
-    TurnReply,
 )
+from servicex_agent.failures import OTHER
 from servicex_agent.stub import SLOW_SECONDS, AnswerInput, StubAgent
-from servicex_agent.worker import build_worker, connect
-from servicex_agent.workflow import ANSWER_TIMEOUT, FAILED_REPLY, AgentTurnWorkflow
-
-ORCHESTRATOR_QUEUE = "test-orchestrator"
-SNAPSHOT = {"error": "mc23:foo not found", "did": "rucio://mc23:foo"}
+from servicex_agent.worker import connect
+from servicex_agent.workflow import ANSWER_TIMEOUT, AgentTurnWorkflow
 
 
-class FakeOrchestrator:
-    def __init__(self, context=None, gone=False, waits=True):
-        self.context = context or TurnContext("does_not_exist", SNAPSHOT)
-        self.gone = gone
-        self.waits = waits
-        self.replies: list[TurnReply] = []
-
-    @activity.defn
-    async def read_turn_context(self, input: AgentTurnInput) -> TurnContext:
-        if self.gone:
-            raise ApplicationError("gone", type=TURN_GONE, non_retryable=True)
-        return self.context
-
-    @activity.defn
-    async def record_reply(self, reply: TurnReply) -> bool:
-        self.replies.append(reply)
-        return self.waits
-
-
-@pytest.fixture
-async def env():
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        yield env
-
-
-def settings_for(env, **settings):
-    return Settings(
-        **{
-            "temporal_address": env.client.service_client.config.target_host,
-            "temporal_namespace": env.client.namespace,
-            "stub": True,
-            "stub_delay_seconds": 0,
-            **settings,
-        }
-    )
-
-
-async def run_turn(env, orchestrator, turn=0, attempt=1, **settings):
-    """Start a turn the way the app does: by name, with a plain dict."""
-    settings = settings_for(env, **settings)
-    async with (
-        Worker(
-            env.client,
-            task_queue=ORCHESTRATOR_QUEUE,
-            activities=[orchestrator.read_turn_context, orchestrator.record_reply],
-        ),
-        build_worker(await connect(settings), settings),
-    ):
-        return await env.client.execute_workflow(
-            "AgentTurnWorkflow",
-            dataclasses.asdict(AgentTurnInput("r", turn, attempt, ORCHESTRATOR_QUEUE)),
-            id=f"diagnosis-{uuid.uuid4()}-turn-{turn}",
-            task_queue=TASK_QUEUE,
-            execution_timeout=timedelta(minutes=15),
-        )
+async def run_stub(env, orchestrator, turn=0, attempt=1, **settings):
+    settings = settings_for(env, **{"stub": True, "stub_delay_seconds": 0, **settings})
+    return await run_turn(env, orchestrator, settings, turn, attempt)
 
 
 async def test_the_diagnosis_quotes_the_lookup_error(env):
     orchestrator = FakeOrchestrator()
-    assert await run_turn(env, orchestrator) == {"status": TURN_READY}
+    assert await run_stub(env, orchestrator) == {"status": TURN_READY}
     [reply] = orchestrator.replies
-    assert (reply.request_id, reply.turn, reply.attempt) == ("r", 0, 1)
+    assert (reply.request_id, reply.turn, reply.attempt) == (REQUEST_ID, 0, 1)
     assert reply.status == TURN_READY
     assert "mc23:foo not found" in reply.content
     assert reply.tools == [
@@ -112,7 +60,7 @@ async def test_a_follow_up_sees_the_question_and_the_chat(env):
         history=[HistoryMessage(0, "assistant", "Try mc23.", [])],
     )
     orchestrator = FakeOrchestrator(context)
-    await run_turn(env, orchestrator, turn=1)
+    await run_stub(env, orchestrator, turn=1)
     [reply] = orchestrator.replies
     assert "Are you sure?" in reply.content
     assert "1 earlier reply" in reply.content
@@ -120,23 +68,23 @@ async def test_a_follow_up_sees_the_question_and_the_chat(env):
 
 async def test_a_failed_answer_is_recorded(env):
     orchestrator = FakeOrchestrator()
-    result = await run_turn(env, orchestrator, stub_fail_attempts=1)
+    result = await run_stub(env, orchestrator, stub_fail_attempts=1)
     assert result == {"status": TURN_FAILED}
     [reply] = orchestrator.replies
-    assert (reply.status, reply.content) == (TURN_FAILED, FAILED_REPLY)
+    assert (reply.status, reply.content) == (TURN_FAILED, OTHER)
     assert (reply.tools, reply.items) == ([], None)
 
 
 async def test_the_retry_of_a_failed_answer_works(env):
     orchestrator = FakeOrchestrator()
-    result = await run_turn(env, orchestrator, attempt=2, stub_fail_attempts=1)
+    result = await run_stub(env, orchestrator, attempt=2, stub_fail_attempts=1)
     assert result == {"status": TURN_READY}
 
 
 @pytest.mark.parametrize("attempt, status", [(1, TURN_FAILED), (2, TURN_READY)])
 async def test_a_message_can_make_the_stub_fail_once(env, attempt, status):
     context = TurnContext("does_not_exist", SNAPSHOT, message="please !fail")
-    result = await run_turn(env, FakeOrchestrator(context), turn=1, attempt=attempt)
+    result = await run_stub(env, FakeOrchestrator(context), turn=1, attempt=attempt)
     assert result == {"status": status}
 
 
@@ -146,14 +94,10 @@ async def test_an_answer_that_never_comes_fails(env, monkeypatch):
     monkeypatch.setattr("servicex_agent.workflow.ANSWER_TIMEOUT", timedelta(seconds=1))
     orchestrator = FakeOrchestrator()
     async with (
-        Worker(
-            env.client,
-            task_queue=ORCHESTRATOR_QUEUE,
-            activities=[orchestrator.read_turn_context, orchestrator.record_reply],
-        ),
+        orchestrator_worker(env, orchestrator),
         # No worker serves the agent's activity. Unsandboxed, to see the shorter timeout.
         Worker(
-            await connect(settings_for(env)),
+            await connect(settings_for(env, stub=True)),
             task_queue=TASK_QUEUE,
             workflows=[AgentTurnWorkflow],
             workflow_runner=UnsandboxedWorkflowRunner(),
@@ -166,17 +110,17 @@ async def test_an_answer_that_never_comes_fails(env, monkeypatch):
             task_queue=TASK_QUEUE,
         )
     assert result.status == TURN_FAILED
-    assert orchestrator.replies[0].content == FAILED_REPLY
+    assert orchestrator.replies[0].content == OTHER
 
 
 async def test_a_turn_nobody_waits_for_does_nothing(env):
     orchestrator = FakeOrchestrator(gone=True)
-    assert await run_turn(env, orchestrator) == {"status": TURN_GONE}
+    assert await run_stub(env, orchestrator) == {"status": TURN_GONE}
     assert orchestrator.replies == []
 
 
 async def test_a_reply_nobody_waits_for_is_no_error(env):
-    assert await run_turn(env, FakeOrchestrator(waits=False)) == {"status": TURN_GONE}
+    assert await run_stub(env, FakeOrchestrator(waits=False)) == {"status": TURN_GONE}
 
 
 async def test_a_slow_message(monkeypatch):

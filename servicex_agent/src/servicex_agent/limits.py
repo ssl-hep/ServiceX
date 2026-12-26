@@ -1,0 +1,134 @@
+"""What one turn may use: LLM calls, tokens and time.
+
+All of it is counted in the workflow, so a worker that restarts goes on with the same
+numbers. Every attempt of a call counts, also the ones that fail.
+"""
+
+import json
+from typing import Any
+
+from agents import ModelResponse, RetryDecision, RetryPolicyContext, RunHooks
+from agents.exceptions import AgentsException
+from temporalio.exceptions import ApplicationError, TimeoutError as TemporalTimeout
+
+from servicex_agent.config import TurnLimits
+from servicex_agent.failures import (
+    CALL_LIMIT,
+    CHARGED,
+    TIMEOUT,
+    TOKEN_LIMIT,
+    TRANSIENT,
+    UNAVAILABLE,
+)
+
+# What an answer may have at most, with the model's own reasoning. Sent as `max_tokens`.
+MAX_OUTPUT_TOKENS = 8_000
+# Tries of one call
+MAX_ATTEMPTS = 3
+RETRY_DELAYS = (5.0, 20.0)
+# If the provider wants us to wait longer than this, the user is told to come back later.
+MAX_RETRY_DELAY = 30.0
+# Dataset names and JSON have more tokens for their length than prose. Rather too many
+# tokens than too few.
+CHARS_PER_TOKEN = 3
+
+
+class LimitReached(AgentsException):
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def failure_kind(error: BaseException | None) -> str | None:
+    """The kind of a failed LLM call, from anywhere in the chain of causes."""
+    while error is not None:
+        if isinstance(error, ApplicationError):
+            return error.type
+        if isinstance(error, TemporalTimeout):
+            # No heartbeat means that the worker died. Another one can take over.
+            lost = error.type is not None and error.type.name == "HEARTBEAT"
+            return UNAVAILABLE if lost else TIMEOUT
+        error = error.__cause__
+    return None
+
+
+def _retry_after(error: BaseException | None) -> float | None:
+    while error is not None:
+        if isinstance(error, ApplicationError):
+            delay = error.next_retry_delay
+            return None if delay is None else delay.total_seconds()
+        error = error.__cause__
+    return None
+
+
+def estimate_tokens(*parts: Any) -> int:
+    return (
+        sum(
+            len(
+                p
+                if isinstance(p, str)
+                else json.dumps(p, ensure_ascii=False, default=str)
+            )
+            for p in parts
+            if p
+        )
+        // CHARS_PER_TOKEN
+    )
+
+
+class TurnBudget(RunHooks):
+    """Counts what the turn uses, and stops it in time.
+
+    The Agents SDK calls the hooks around each LLM call, and `may_retry` when one fails.
+    Until `wrapping_up` is set, there is always enough left for one more call, so that a
+    turn that runs out can still say what it found.
+    """
+
+    def __init__(self, limits: TurnLimits):
+        self.limits = limits
+        self.calls = 0
+        self.tokens = 0
+        self.wrapping_up = False
+        self._estimate = 0
+
+    async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
+        self._estimate = estimate_tokens(system_prompt, input_items)
+        if not self._calls_left():
+            raise LimitReached(CALL_LIMIT)
+        if not self._tokens_left():
+            raise LimitReached(TOKEN_LIMIT)
+        self.calls += 1
+
+    async def on_llm_end(self, context, agent, response: ModelResponse) -> None:
+        # Not every provider says what a call used.
+        self.tokens += response.usage.total_tokens or (
+            self._estimate
+            + estimate_tokens([item.model_dump() for item in response.output])
+        )
+
+    def may_retry(self, context: RetryPolicyContext) -> RetryDecision:
+        """The retry policy for LLM calls. The plugin's own retries are off, since they
+        can't be counted."""
+        kind = failure_kind(context.error)
+        if kind in CHARGED:
+            self.tokens += self._estimate
+        if kind not in TRANSIENT or not self._calls_left() or not self._tokens_left():
+            return RetryDecision(retry=False)
+        delay = RETRY_DELAYS[min(context.attempt, len(RETRY_DELAYS)) - 1]
+        asked = _retry_after(context.error)
+        if asked is not None:
+            if asked > MAX_RETRY_DELAY:
+                return RetryDecision(retry=False)
+            delay = max(asked, 1.0)
+        self.calls += 1
+        # Always with a delay: the SDK's own one is random, which a workflow can't replay.
+        return RetryDecision(retry=True, delay=delay)
+
+    def _calls_left(self) -> bool:
+        return self.calls + (0 if self.wrapping_up else 1) < self.limits.llm_calls
+
+    def _tokens_left(self) -> bool:
+        needed = self._estimate + MAX_OUTPUT_TOKENS
+        if not self.wrapping_up:
+            needed *= 2
+        return self.tokens + needed <= self.limits.tokens

@@ -1,6 +1,6 @@
 import pytest
 
-from servicex_agent.config import Settings, SettingsError
+from servicex_agent.config import Settings, SettingsError, TurnLimits
 
 STUB = {"AGENT_STUB": "true"}
 
@@ -24,10 +24,69 @@ def test_from_env():
             "AGENT_STUB_FAIL_ATTEMPTS": "2",
         }
     )
-    assert settings == Settings("temporal:7233", "servicex", "DEBUG", True, 0.0, 2)
+    assert settings == Settings(
+        temporal_address="temporal:7233",
+        temporal_namespace="servicex",
+        log_level="DEBUG",
+        stub=True,
+        stub_delay_seconds=0.0,
+        stub_fail_attempts=2,
+    )
 
 
 @pytest.mark.parametrize("env", [{}, {"AGENT_STUB": "false"}, {"AGENT_STUB": ""}])
 def test_canned_answers_are_never_a_fallback(env):
     with pytest.raises(SettingsError, match="Nothing to answer with"):
         Settings.from_env(env)
+
+
+LLM = {"LLM_BASE_URL": "https://llm.example.com/v1", "LLM_MODEL": "glm"}
+
+
+def test_a_language_model():
+    settings = Settings.from_env(
+        {
+            **LLM,
+            "LLM_API_KEY": "sk-planted\n",
+            "AGENT_LLM_SEND": "full",
+            "AGENT_LLM_CALLS_PER_TURN": "5",
+            "AGENT_TOKENS_PER_TURN": "50000",
+            "AGENT_SECONDS_PER_TURN": "60",
+        }
+    )
+    assert settings == Settings(
+        llm_base_url="https://llm.example.com/v1",
+        llm_model="glm",
+        llm_api_key="sk-planted",
+        llm_send="full",
+        limits=TurnLimits(5, 50_000, 60),
+    )
+    assert "sk-planted" not in repr(settings)
+
+
+def test_the_defaults_send_as_little_as_possible():
+    settings = Settings.from_env(LLM)
+    assert settings.llm_send == "minimal"
+    assert settings.limits == TurnLimits(12, 100_000, 300)
+
+
+@pytest.mark.parametrize(
+    "env, says",
+    [
+        ({**LLM, **STUB}, "not both"),
+        ({"LLM_MODEL": "glm"}, "Nothing to answer with"),
+        ({"LLM_BASE_URL": "https://x/v1"}, "Nothing to answer with"),
+        ({**LLM, "LLM_BASE_URL": "llm.example.com"}, "LLM_BASE_URL must be"),
+        ({**LLM, "LLM_BASE_URL": "https://me:s3cret@x/v1"}, "must not contain a login"),
+        ({**LLM, "LLM_API_KEY": "s3cret two"}, "LLM_API_KEY contains"),
+        ({**LLM, "AGENT_LLM_SEND": "everything"}, "AGENT_LLM_SEND"),
+        ({**LLM, "AGENT_LLM_CALLS_PER_TURN": "1"}, "at least 2"),
+        ({**LLM, "AGENT_LLM_CALLS_PER_TURN": "many"}, "must be a number"),
+        ({**LLM, "AGENT_TOKENS_PER_TURN": "1000"}, "at least 40000"),
+        ({**LLM, "AGENT_SECONDS_PER_TURN": "900"}, "from 30 to 720"),
+    ],
+)
+def test_settings_that_make_no_sense(env, says):
+    with pytest.raises(SettingsError, match=says) as err:
+        Settings.from_env(env)
+    assert "s3cret" not in str(err.value)
