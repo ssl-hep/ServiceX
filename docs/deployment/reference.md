@@ -143,6 +143,15 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `objectStore.internal`                       | Deploy a captive minio instance with this chart?                                                                                                                                                                                   | true                                           |
 | `objectStore.publicURL`                      | What URL should the client use to download files? If set, this is given whether ingress is enabled or not                                                                                                                          | nil                                            |
 | `postgres.enabled`                           | Deploy a postgres database into cluster? Required: the orchestrator and Temporal use it                                                                                                                                                                 | false                                          |
+| `agent.enabled` | Offer users a diagnosis of a request whose dataset does not exist, and a chat about it, by the `servicex-agent` worker. For now its answers are canned | false |
+| `agent.image` | Image of the diagnosis agent | sslhep/servicex-agent |
+| `agent.tag` | Its tag | develop |
+| `agent.pullPolicy` | Its pull policy | Always |
+| `agent.replicas` | Number of agent workers | 1 |
+| `agent.logLevel` | Log level of the agent. It logs to stdout only | INFO |
+| `agent.stub.delaySeconds` | How long a canned answer takes | 2 |
+| `agent.stub.failAttempts` | How many attempts at each diagnosis fail before one works, to try out the page | 0 |
+| `agent.resources` | Pod resources for the agent | {} |
 | `temporal.enabled`                           | Deploy a Temporal server (temporalio/temporal subchart) with ServiceX. Set false to use your own via `orchestrator.temporal.address`                                                                                                                    | true                                           |
 | `orchestrator.temporal.address`              | Temporal frontend host:port. Unset, the bundled subchart's frontend is used                                                                                                                                                                             | nil                                            |
 | `orchestrator.temporal.namespace`            | Temporal namespace ServiceX runs in                                                                                                                                                                                                                     | servicex                                       |
