@@ -479,12 +479,17 @@ def create_app(
 
             import humanize
 
+            from flask_wtf.csrf import generate_csrf
+
+            from servicex_app.diagnosis import visible_badge
             from servicex_app.web import create_kibana_link
 
             return dict(
                 datetime=datetime,
                 humanize=humanize,
                 create_kibana_link=create_kibana_link,
+                diagnosis_badge=visible_badge,
+                make_csrf_token=generate_csrf,
             )
 
     return app

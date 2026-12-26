@@ -1,6 +1,7 @@
 from flask import render_template, abort, current_app, request
 
 from servicex_app.decorators import oauth_required
+from servicex_app.diagnosis import MAX_MESSAGE_CHARS, can_see_diagnosis
 from servicex_app.models import TransformRequest, LogMessage
 
 
@@ -33,4 +34,7 @@ def transformation_request(id_: str):
         logs=logs,
         log_levels=LogMessage.LEVELS,
         active_level=log_level,
+        # Every signed-in user can open this page, but not see the diagnosis
+        show_diagnosis=can_see_diagnosis(req) and req.diagnosis_state is not None,
+        max_message_chars=MAX_MESSAGE_CHARS,
     )

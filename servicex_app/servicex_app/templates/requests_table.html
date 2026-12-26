@@ -39,6 +39,10 @@
             <div id="status-{{ req.request_id }}">
               {{ req.status.string_name }}
             </div>
+            {% if config['AGENT_ENABLED'] %}
+            <a class="badge" id="diagnosis-{{ req.request_id }}" style="display: none"
+              href="/transformation-request/{{ req.id }}#diagnosis"></a>
+            {% endif %}
             {% if req.status.string_name == 'Running' %}
             <div class="progress" id="progress-{{ req.request_id }}">
               <div class="progress-bar progress-bar-striped progress-bar-animated" id="progress-bar-{{ req.request_id }}">
@@ -98,8 +102,44 @@
 
   // console.log(watched);
 
+  // Finished requests with a diagnosis that is still being worked on
+  let diagnosing = new Set();
+  const diagnosis_badges = {
+    on_demand: ["diagnosis available", "badge-secondary"],
+    pending: ["looking into it", "badge-info"],
+    ready: ["suggested fix", "badge-success"],
+    failed: ["diagnosis failed", "badge-warning"],
+  };
+
+  function show_diagnosis(req_id, diagnosis) {
+    const badge = diagnosis && diagnosis_badges[diagnosis["state"]];
+    if (badge) {
+      $(`#diagnosis-${req_id}`).text(badge[0]).attr("class", `badge ${badge[1]}`).show();
+    }
+    if (badge && diagnosis["state"] === "pending") {
+      diagnosing.add(req_id);
+    } else {
+      diagnosing.delete(req_id);
+    }
+  }
+  {% if config['AGENT_ENABLED'] %}
+  {% for req in pagination.items %}
+  {% with state = diagnosis_badge(req) %}
+  {% if state %}
+  show_diagnosis("{{ req.request_id }}", {state: "{{ state }}"});
+  {% endif %}
+  {% endwith %}
+  {% endfor %}
+  {% endif %}
+
   function update_progress() {
     $('#spinner').show();
+    diagnosing.forEach((req_id) => {
+      fetch(document.location.origin + `/servicex/transformation/${req_id}/status`)
+        .then((resp) => resp.json())
+        .then((data) => show_diagnosis(req_id, data["diagnosis"]))
+        .catch(() => {});  // The next round tries again
+    });
     Promise.all([...watched].map((req_id) => {
       return fetch(document.location.origin + `/servicex/transformation/${req_id}/status`)
         .then((resp) => resp.json())
@@ -124,6 +164,7 @@
           }
           if (status === "Complete" || status === "Fatal" || status === "Canceled" || status === "Bad Dataset") {
             watched.delete(req_id);
+            show_diagnosis(req_id, data["diagnosis"]);
             $(`#progress-${req_id}`).remove();
             $(`#cancel-${req_id}`).remove();
             $(`#replicas-${req_id}`).text("-");

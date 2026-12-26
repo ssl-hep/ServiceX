@@ -42,6 +42,8 @@ from wtforms import ValidationError
 
 from servicex_app.models import LogMessage, TransformRequest, UserModel
 
+MAX_MESSAGE_CHARS = 4_000
+
 # What the agent is told about the failure has to fit in a Temporal payload (2 MiB) along
 # with the chat so far.
 MAX_SELECTION_CHARS = 20_000
@@ -80,6 +82,13 @@ def can_see_diagnosis(transform: TransformRequest) -> bool:
     if user is None or user.pending:
         return False
     return bool(user.admin) or transform.submitted_by == user.id
+
+
+def visible_badge(transform: TransformRequest) -> Optional[str]:
+    """The state for the requests table and the status endpoint. None if there is nothing
+    to show, or if it isn't for whoever asks."""
+    state = transform.diagnosis_badge if agent_enabled() else None
+    return state if state and can_see_diagnosis(transform) else None
 
 
 def csrf_protected(fn: Callable) -> Callable:

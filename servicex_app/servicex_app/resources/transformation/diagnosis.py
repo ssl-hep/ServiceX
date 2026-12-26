@@ -35,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 
 from servicex_app.decorators import auth_required
 from servicex_app.diagnosis import (
+    MAX_MESSAGE_CHARS,
     agent_enabled,
     can_see_diagnosis,
     csrf_protected,
@@ -45,8 +46,6 @@ from servicex_app.diagnosis import (
 from servicex_app.models import Diagnosis, DiagnosisMessage, TransformRequest, db
 from servicex_app.resources.servicex_resource import ServiceXResource
 from servicex_app.temporal_adaptor import TemporalAdaptor
-
-MAX_MESSAGE_CHARS = 4_000
 
 ISO_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
