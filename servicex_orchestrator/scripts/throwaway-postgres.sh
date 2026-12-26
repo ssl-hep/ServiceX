@@ -1,4 +1,4 @@
-# Sourced by schema-contract-test.sh and lookup-e2e-test.sh: a throwaway Postgres 14
+# Sourced by schema-contract-test.sh and the *-e2e-test.sh: a throwaway Postgres 14
 # in docker (or CONTRACT_PG_HOSTPORT, as CI does with a service container), and
 # helpers to run the app against it.
 #
