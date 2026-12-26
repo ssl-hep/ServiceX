@@ -8,14 +8,8 @@ CONTRACT_ADMIN_URL, CONTRACT_ORCHESTRATOR_URL, E2E_APP_DIR (servicex_app) and
 DID_FINDER_LIB_DIR (a ServiceX_DID_Finder_lib checkout with its poetry env).
 """
 
-import contextlib
 import os
 import pathlib
-import platform
-import socket
-import subprocess
-import sys
-import time
 import uuid
 
 import pytest
@@ -23,6 +17,7 @@ import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
 from pg_seed import ADMIN_URL, ORCHESTRATOR_URL, Seeder, engine
+from processes import native, process, servicex_app, wait_for_log
 from servicex_orchestrator.activities.stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import (
@@ -50,63 +45,6 @@ FILE_SIZE = 1000
 FILE_EVENTS = 10
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _wait_for_port(port: int, process: subprocess.Popen, timeout: float = 60) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError(f"{process.args} exited with {process.returncode}")
-        with contextlib.suppress(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            return
-        time.sleep(0.5)
-    raise TimeoutError(f"nothing listening on {port}")
-
-
-def _native(args: list[str]) -> list[str]:
-    """On an Apple Silicon Mac, a Python running under Rosetta starts its children as
-    x86_64 too, which breaks another venv built for arm64. Run them natively."""
-    if sys.platform == "darwin" and platform.machine() == "x86_64":
-        translated = subprocess.run(
-            ["sysctl", "-n", "sysctl.proc_translated"], capture_output=True, text=True
-        ).stdout.strip()
-        if translated == "1":
-            return ["arch", "-arm64", *args]
-    return args
-
-
-def _wait_for_log(log: pathlib.Path, text: str, process, timeout: float = 60) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if log.exists() and text in log.read_text():
-            return
-        if process.poll() is not None:
-            raise RuntimeError(f"{process.args} exited:\n{log.read_text()}")
-        time.sleep(0.5)
-    raise TimeoutError(f"no {text!r} in {log}:\n{log.read_text()}")
-
-
-@contextlib.contextmanager
-def _process(args, cwd, env, log: pathlib.Path):
-    with open(log, "w") as out:
-        process = subprocess.Popen(
-            args, cwd=cwd, env={**os.environ, **env}, stdout=out, stderr=out
-        )
-        try:
-            yield process
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                process.kill()
-
-
 @pytest.fixture(scope="module")
 def state_dir(tmp_path_factory):
     return tmp_path_factory.mktemp("e2e")
@@ -115,18 +53,8 @@ def state_dir(tmp_path_factory):
 @pytest.fixture(scope="module")
 def app_endpoint(state_dir):
     """The real ServiceX app, in Temporal mode, on the e2e Postgres."""
-    port = _free_port()
-    env = {
-        "APP_CONFIG_FILE": f"{APP_DIR}/servicex_app_test/test.config",
-        "SQLALCHEMY_DATABASE_URI": ADMIN_URL,
-        "ALLOWED_IMAGE_PREFIXES": '["sslhep/"]',
-        "FLASK_APP": "servicex_app/app.py",
-        "ORCHESTRATOR": "temporal",
-    }
-    args = ["poetry", "run", "flask", "run", "--port", str(port), "--no-reload"]
-    with _process(args, APP_DIR, env, state_dir / "app.log") as app:
-        _wait_for_port(port, app)
-        yield f"http://127.0.0.1:{port}/servicex/internal/transformation/"
+    with servicex_app(APP_DIR, ADMIN_URL, state_dir) as url:
+        yield f"{url}/servicex/internal/transformation/"
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -143,10 +71,10 @@ def finder(temporal, app_endpoint, state_dir):
         "SERVICEX_INTERNAL_ENDPOINT": app_endpoint,
         "E2E_STATE_DIR": str(state_dir),
     }
-    args = _native(["poetry", "run", "python", str(FAKE_FINDER)])
+    args = native(["poetry", "run", "python", str(FAKE_FINDER)])
     log = state_dir / "finder.log"
-    with _process(args, LIB_DIR, env, log) as process:
-        _wait_for_log(log, "polling task queue", process)
+    with process(args, LIB_DIR, env, log) as running:
+        wait_for_log(log, "polling task queue", running)
         yield state_dir / "lookups.log"
 
 

@@ -359,6 +359,16 @@ that there are no duplicate `files` rows, that the dataset is right, and that ea
 request ends `complete` with its counts, totals and `transform_result` rows.
 It needs docker and all three poetry envs, so CI doesn't run it.
 
+### Diagnosis e2e test
+
+`scripts/diagnosis-e2e-test.sh` runs the diagnosis of a failed request end to end on a
+throwaway Postgres: the real app, orchestrator worker and `servicex-agent`, on a local
+Temporal dev server. A finder that doesn't find the dataset and a scripted language model
+stand in for the outside world. A user opens the request's page, starts the diagnosis, asks
+a follow-up, retries a turn that failed, and then reaches both of the app's limits. It also
+checks that the request itself doesn't change. It takes under a minute, needs docker and the
+poetry envs of all three, and CI runs it in the `diagnosis-e2e` job.
+
 ### Rules for DB activities
 
 - **One idempotent statement per activity.** Activities are retried, and a zombie
@@ -396,6 +406,7 @@ poetry install --with test
 poetry run pytest
 poetry run flake8
 scripts/schema-contract-test.sh   # needs docker and servicex_app's poetry env
+scripts/diagnosis-e2e-test.sh     # also needs servicex_agent's poetry env
 scripts/lookup-e2e-test.sh        # also needs the DID finder lib's poetry env
 scripts/condor-e2e-test.sh        # needs docker, and about 6 GB of disk
 ```
