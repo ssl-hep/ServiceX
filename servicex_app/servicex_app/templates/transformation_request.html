@@ -14,6 +14,9 @@
     max-height: 7.5em;
   }
 </style>
+{% if show_diagnosis %}
+{% include "diagnosis.html" %}
+{% endif %}
 <div class="content-section">
   <div class="row justify-content-between align-items-center">
     <h4 class="mb-3 col-auto">Transformation Request</h4>
@@ -106,6 +109,9 @@
 
 {% block scripts %}
 {{ log_message_modal_script() }}
+{% if show_diagnosis %}
+<script src="{{ url_for('static', filename='diagnosis.js') }}"></script>
+{% endif %}
 <script>
   $(document).ready(function () {
     $(".tz").text(moment.tz(moment.tz.guess()).format("z"));
