@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a dataset doesn't exist or its name is invalid, the request's failure description is now the
   DID finder's own message. The dataset page shows why the last lookup failed (new column
   `datasets.lookup_error`).
+- Groundwork for an assistant that explains failed requests (`agent.enabled`, off by default).
+  When a dataset doesn't exist, the submitter and admins can ask for a diagnosis on the request's
+  page and chat about it, and the requests table has a badge for it. **Its answers are canned for
+  now:** no language model is connected. It adds the `servicex-agent` image, the tables `diagnoses`
+  and `diagnosis_messages`, the endpoints `/servicex/transformation/<id>/diagnosis` and
+  `.../diagnosis/messages`, a `diagnosis` field in the status endpoint, and a link to the
+  request's page in `failure-info`.
 
 ### Changed
 - Every transform request runs as a Temporal workflow on the ServiceX orchestrator, and every
@@ -43,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports it as `generated-code-cm`.
 
 ### Fixed
+- A request that is canceled while one of its activities runs is cleaned up. It could end without
+  stopping its pilots or deleting its generated code.
 - A transformer pilot told to stop (a node drain or eviction) gives its file 270 s of the pod's
   300 s grace period to finish. It used to give up after 25 s.
 - The dashboard treats a `Bad Dataset` request as finished: it stops polling it and removes its

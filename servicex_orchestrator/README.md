@@ -332,7 +332,8 @@ To give the orchestrator a new column:
 2. runs the app's migrations up, down one revision and up again, checking the
    `file_key` backfill;
 3. creates the role twice;
-4. runs `pytest -m "contract or db"`: the contract tests and `tests/db`, which run
+4. runs the app's `test_diagnosis_postgres.py`: several clicks at once start one turn;
+5. runs `pytest -m "contract or db"`: the contract tests and `tests/db`, which run
    the dataset, request and file activities as the role, and requests with their
    lookup on the time-skipping server (complete with its counts and results,
    does-not-exist ending `bad_dataset`, a retried lookup leaving no duplicate

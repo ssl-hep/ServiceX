@@ -13,7 +13,7 @@ Temporal is the only orchestration path. The sections below are the original des
 | Max workers | Caps set in the cluster's Helm values: per request (`transformer.maxWorkers`) and, optionally, across all requests (`transformer.maxTotalWorkers`, handed out oldest request first by `WorkerBudgetWorkflow`). The user's `workers` argument is no longer used to size the pool |
 | Worker lifecycle | Workers run as Kubernetes Jobs: pilots that exit when idle, not a Deployment |
 | Output object names | Change them as needed. Names are derived from the input file's identity, not the replica |
-| LLM diagnosis of failures | Runs after the request has failed and never changes the outcome. First for dataset lookups (§8) |
+| LLM diagnosis of failures | Runs after the request has failed, when the user asks for it, and never changes the outcome. First for dataset lookups (§8) |
 
 ## 1. Goals
 
@@ -626,13 +626,16 @@ replicas.
   today.
 - Dataset errors make the request `bad_dataset`. Infrastructure failure past every retry
   makes it `fatal`, with the cause stored on the request.
-- After a request ends `bad_dataset`, an LLM agent can diagnose the cause and discuss it
-  with the user (§8). It never changes how the request ends.
+- After a request ends `bad_dataset`, the user can ask an LLM agent for the cause and
+  discuss it (§8). It never changes how the request ends.
 
 ## 8. Agent-assisted diagnosis
 
-> Status: only the first part of §8.2 is implemented: users see the real lookup error.
-> The rest of this section is the design.
+> Status: implemented up to step 3 of §8.10, and off by default (`agent.enabled`). Users see
+> the real lookup error, can ask for a diagnosis on the request's page and chat about it.
+> **The answers are canned:** there is no LLM yet. §8.3, §8.4, §8.6, §8.7 and §8.9 describe
+> what was built, and say what is left. §8.5 and §8.8, and the zero files of §8.2, are still
+> the design.
 > It covers the integration only. The prompts, and what makes a good suggestion, come
 > later. The first case is a failed dataset lookup; §8.10 lists the later ones.
 
@@ -646,7 +649,8 @@ failure, suggests a fix, and the user can discuss it in the dashboard.
   it or changes it. The user puts the fix in their submit script, so the analysis stays
   reproducible.
 - **Never on the critical path.** If the agent is off, slow or broken, the request ends
-  exactly as it does now.
+  exactly as it does now. `TransformRequestWorkflow` doesn't know that diagnoses exist.
+- **Only when the user asks.** Nothing is sent to an LLM before that (§8.3).
 - **Read-only.** The agent has no tool that changes anything.
 
 | Topic | Decision |
@@ -669,15 +673,16 @@ sequenceDiagram
   participant T as AgentTurnWorkflow (servicex-agent)
   participant L as LLM endpoint
   participant M as MCP gateway
-  R->>R: finalize_request(bad_dataset)
-  R->>R: open_diagnosis (snapshot the context)
-  R-)T: start turn 0 (abandoned child)
+  R->>R: finalize_request(bad_dataset), and the workflow ends
+  U->>A: "Diagnose this"
+  A->>A: save a snapshot of the context
+  A-)T: start turn 0
   loop until the LLM answers, or the budget is spent
     T->>L: messages + tool definitions
     L-->>T: tool calls, or the answer
     T->>M: run the tool calls
   end
-  T->>T: record_reply
+  T->>T: record_reply (on the orchestrator's queue)
   U->>A: poll: the diagnosis is ready
   U->>A: POST message
   A-)T: start turn n (same workflow type)
@@ -686,7 +691,7 @@ sequenceDiagram
 
 The first diagnosis is turn 0 of the conversation, and each user message is one more
 turn. One workflow type, `AgentTurnWorkflow` (id `diagnosis-<request_id>-turn-<n>`),
-serves both.
+serves both, and the app starts it for both.
 
 ### 8.2 Notice the error
 
@@ -726,45 +731,62 @@ This step is worth doing without an LLM.
 
 ### 8.3 Start the diagnosis
 
-After `finalize_request`, `TransformRequestWorkflow` runs `open_diagnosis`, which creates
-the diagnosis row. It then starts turn 0 as a child on the `servicex-agent` queue, with
-`ParentClosePolicy.ABANDON`, and carries on with its cleanup.
+**The user starts it,** with a "Diagnose this" button on the failed request's page. That
+calls `POST .../diagnosis`, which saves the diagnosis row and starts turn 0. The first
+design started turn 0 from `TransformRequestWorkflow`, as an abandoned child after
+`finalize_request`. We changed that when we built it:
 
-- Only for the lookup statuses in a `DIAGNOSABLE` set: `does_not_exist` and `empty`.
-  Never for a canceled request.
-- The app sets a new `diagnose` field in the workflow input from `agent.enabled`. It
-  defaults to false, so workflows that are already running replay unchanged.
-- `open_diagnosis` gets only a few attempts, and an error in either step is logged and
-  ignored.
-- The child has an execution timeout of about 15 minutes. If no agent is running, nothing
-  can record that, so the page shows a turn still pending after that time as failed.
-- **Many failures at once.** One script can submit dozens of samples with the same
-  mistake. Above a per-user hourly limit, the diagnosis is saved as `on_demand`: the page
-  shows a "Diagnose this" button, which starts turn 0.
+- **A diagnosis can't affect a request.** The request's workflow, its input and its cleanup
+  didn't change, so there is nothing to replay and nothing to go wrong.
+- **It costs nothing for failures that nobody reads.** One script can submit dozens of
+  samples with the same mistake.
+- **Nothing is sent to an LLM unless the user asks,** and the page can say where it goes
+  first.
+- **There is one place that starts turns,** the app, for turn 0, messages and retries.
+
+The price: the user has to notice the failure, and then waits for the answer: 17
+seconds at the median with `glm-5.4`, and 89 at most (§8.5). The badge (§8.6) and the link in `failure-info` are there for
+that. Starting by itself can be added later, with the same API, page and agent: the
+orchestrator would only have to make the POST's two steps.
+
+- **Only for `does_not_exist` for now.** `empty` waits for step 1 of §8.10. Never for a
+  canceled request.
+- **The request doesn't record why its dataset was bad.** `Bad Dataset` also covers
+  `bad_name`, and only the dataset's row tells them apart. So the button is there only while
+  that row still says `does_not_exist`. If a later lookup found the dataset, submitting the
+  request again is the fix. A diagnosis that was already started stays.
+- **A turn has 15 minutes,** its workflow's execution timeout. If no agent is running,
+  nothing can record that, so a turn without a reply shows as failed after 16.
+- **Retry** starts the same workflow id again with the next `attempt`, and ends a run that is
+  still open. A late reply of an older attempt is dropped.
 
 Alternatives considered for the trigger:
 
 | Option | Why not |
 |---|---|
-| Diagnose before `finalize_request` (the earlier plan) | The user waits longer to hear about a failure we already know of |
+| Diagnose before `finalize_request` | The user waits longer to hear about a failure we already know of |
+| Turn 0 as an abandoned child of `TransformRequestWorkflow` | The answer is there when the user looks. But see above: it adds to every request's workflow, and pays for answers nobody reads |
 | One diagnosis per dataset, from `DatasetLookupWorkflow` | Cheaper when several requests share a dataset. But the selection and chat belong to one user, and must not be shown to another |
-| Only when the user clicks | Costs nothing for failures nobody reads. But there is nothing to notify the user about. Kept as the fallback above |
 
 ### 8.4 Gather the context
 
-`open_diagnosis`, an orchestrator activity, writes a **snapshot** to the diagnosis row.
-Later turns use the snapshot, so they still work after the dataset's logs are purged.
+The app writes a **snapshot** to the diagnosis row at the click
+(`servicex_app/diagnosis.py`). Later turns use the snapshot, so they still work after the
+dataset's logs are purged.
 
 | Context | Source |
 |---|---|
-| Error type and text | `datasets.lookup_status`, `datasets.lookup_error` |
-| The request: DID, title, selection, code generator, submit time | `requests` |
-| The DID finder's log lines | `log_messages`, by `dataset_id`. Vector ships them asynchronously, so they may not have arrived yet; the error text above is what we rely on, and each turn reads the logs again |
-| Which replicas ServiceX can use | The Rucio finder's RSE expression, from the chart. The gateway may show replicas that a lookup would not use |
+| The error text | The request's `failure_description`. Not `datasets.lookup_error`: another request's lookup can clear that |
+| The request: DID, title, selection, code generator, submit time | `requests`. Not who submitted it |
+| The DID finder's log lines | `log_messages`, by `dataset_id`, `INFO` and up. Vector ships them asynchronously, so if there were none at the click, the next turn looks again |
+| Which replicas ServiceX can use | The Rucio finder's RSE expression, from the chart (`AGENT_RSE_EXPRESSION`). The gateway may show replicas that a lookup would not use |
 
-The orchestrator's DB role can't read `title`, `selection`, `submitted_by` or
-`log_messages` today. It needs `SELECT` on them (`orchestrator_db_role.py`, and "One
-writer per column" in its README). It still gets nothing from `users`.
+A selection can be 10 MB and a Temporal payload 2 MiB, so everything is cut to size: the
+selection at 20,000 characters, and the logs at the last 100 lines and 500 KB. The snapshot
+and the chat so far together get 1.5 MB; the `items` of the oldest turns go first.
+
+The app can already read all of this. So the orchestrator's DB role needed nothing new on
+`requests`, `log_messages` or `users`.
 
 ### 8.5 Run the agent
 
@@ -940,32 +962,48 @@ text (§8.8).
 
 ### 8.6 Tell the user
 
-- **Dashboard:** a badge next to the request's status: "looking into it", then "suggested
-  fix". The `status` endpoint gains a `diagnosis` field, and the page keeps polling a
-  failed request while its diagnosis is pending.
-- **Request page:** the error as it was raised, the suggestion below it, then the chat.
-- **Python client:** many users never open the dashboard. The API adds the request page's
-  URL to `failure-info`. It can do so right away, since the URL doesn't depend on the
-  diagnosis.
+- **Requests table:** a badge under the request's status that links to its page: "diagnosis
+  available", "looking into it", "suggested fix" or "diagnosis failed". It is about turn 0
+  only, so a failed follow-up doesn't hide a good diagnosis. The table keeps polling a
+  finished request while its diagnosis is pending.
+- **Request page:** the error, the "Diagnose this" button, then the diagnosis and the chat.
+- **Status endpoint:** `"diagnosis": {"state": "ready"}`, for the submitter and admins. For
+  anyone else the field isn't there.
+- **Python client:** many users never open the dashboard. `failure-info` ends with the
+  request page's URL. **The client (3.4.0) doesn't read `failure-info`,** so its users don't
+  see it until a release does.
 - Email or Slack could follow, if a badge turns out not to be enough.
 
 ### 8.7 The chat
 
-- `POST /servicex/transformation/<request_id>/diagnosis/messages` saves the user's
-  message, starts `AgentTurnWorkflow` for that turn and returns `202`. The page polls
-  `GET .../diagnosis` every second or two until the reply is there.
-- The page shows which tools ran ("searched Rucio for `data18_13TeV:*`"), so the user can
-  judge the answer.
-- **One turn at a time.** `UNIQUE(diagnosis_id, turn, role)` turns a double click into a
-  `409`. If a turn never gets its reply, a "Retry" button starts the same workflow id
-  again.
-- **Access:** the submitter and admins. This needs its own check, because today any
-  signed-in user can open any request's page.
-- LLM output is escaped, or rendered as sanitized Markdown. Never as raw HTML.
-- Each reply has thumbs up and down. The app passes the vote to MLflow as feedback on that
-  turn's trace.
-- Limits on message length, messages per diagnosis and messages per user per day, so it
-  doesn't become a free general-purpose chatbot.
+| Endpoint | |
+|---|---|
+| `POST /servicex/transformation/<request_id>/diagnosis` | Starts the diagnosis |
+| `POST .../diagnosis/messages` | `{"message": "..."}` starts the next turn; `{"retry": true}` starts a failed one again |
+| `GET .../diagnosis` | The state and the chat. The page polls it while a turn is pending |
+
+The POSTs return `202` with `turn` and `attempt`; `409` if a turn is running, there is
+nothing to retry, or the diagnosis isn't there yet; `404` if there is nothing to diagnose
+or the agent is off; and `503` if Temporal can't be reached. The turn then shows as failed
+and can be retried.
+
+- The page shows which tools ran, so the user can judge the answer. It gets a list made for
+  it (`tools`), never the SDK's own record (`items`), which holds raw results.
+- **One turn at a time.** The POST locks the diagnosis row, and the `UNIQUE` constraints
+  back it up. Of several clicks at once, one gets a `202` and the others a `409`.
+- **Access:** the submitter and admins, by session or API token, on the page, the API and the
+  status endpoint (`can_see_diagnosis`). The user is read from the database each time,
+  because a session outlives a deleted account and a lost admin role.
+- **Cross-site requests:** the session cookie alone isn't enough for a POST. The page sends
+  Flask-WTF's token in `X-CSRFToken`. The app's other POST and DELETE endpoints don't have
+  this protection.
+- Replies are shown as plain text, with their line breaks. Never as HTML. Sanitized
+  Markdown could come later.
+- A message has at most 4,000 characters.
+- **Chat and snapshot text is never logged.** Every user can read a request's log grid.
+- Left for step 4: limits on messages per diagnosis and per user, so it doesn't become a
+  free general-purpose chatbot; thumbs up and down on each reply, which the app passes to
+  MLflow as feedback on that turn's trace; and a line that says where the text goes.
 
 Alternatives considered:
 
@@ -1106,8 +1144,8 @@ of our tables, and we build no page for reviewing what the agent did.
 - Sign-in alone doesn't hide them: by default, MLflow lets every signed-in user read every
   experiment. Ours needs restricting to the people who tune the agent.
 - **Traces are kept after the request is purged.** Tuning needs them, so nothing deletes
-  them on a schedule. The chat page says so. So must the user documentation, since the
-  first turn runs before anyone opens that page.
+  them on a schedule. The page has to say so next to the "Diagnose this" button, before
+  anything is sent.
 - To remove one person's data, we find the traces by request id (the session) and call
   `delete_traces`. The request row is gone after 7 days, so they have to give us the id.
 - If the database grows too large, MLflow can move old traces to object storage. They stay
@@ -1128,13 +1166,22 @@ of our tables, and we build no page for reviewing what the agent did.
 
 | Table | Columns | Written by |
 |---|---|---|
-| `diagnoses` | `id`, `request_id` (unique), `issue`, `status` (`pending`, `ready`, `failed`, `on_demand`), `context` (JSON snapshot), `prompt_version`, `created_at` | Orchestrator |
-| | `viewed_at` | App |
-| `diagnosis_messages` | `diagnosis_id`, `turn`, `role`, `content`, `status`, `items` (JSON: the run's tool calls and results), `trace_id` (MLflow), `created_at` | App for `user` rows, orchestrator for `assistant` rows |
+| `diagnoses` | `id`, `request_id` (unique), `issue`, `context` (JSON snapshot), `turn`, `attempt`, `turn_started_at`, `viewed_at`, `created_at` | App |
+| | `prompt_version` | Orchestrator |
+| `diagnosis_messages` | `diagnosis_id`, `turn`, `attempt`, `role`, `content`, `status`, `tools` (JSON: what the page shows), `items` (JSON: the run's tool calls and results), `trace_id` (MLflow), `created_at` | App for `user` rows, orchestrator for `assistant` rows |
 
+- **The state isn't stored.** It follows from the messages and `turn_started_at`
+  (`Diagnosis.state` in `models.py`), so the two can't disagree. `on_demand` means that there
+  is no row yet.
+- `turn_started_at` gives each attempt its own 15 minutes.
+- `viewed_at` is when the submitter first saw an answer.
+- Postgres can't enforce who writes which rows of `diagnosis_messages`; the code does.
 - `TransformRequest.purge` deletes both, so a diagnosis lasts as long as its request
   (7 days by default).
-- Helm: `agent.enabled` (default false); `agent.llm.baseUrl`, `model`, `existingSecret` and
+- Helm, so far: `agent.enabled` (default false), the image and pod settings, and
+  `agent.stub`, which makes the canned answers slow or fail. With the agent off, the chart
+  renders exactly what it did before.
+- Helm, for step 4 and later: `agent.llm.baseUrl`, `model`, `existingSecret` and
   `send`; `agent.mcpServers`, a list of `name`, `url`, `existingSecret` and
   `allowedTools`; `agent.mlflow`, with `trackingUri`, `experimentId`, `promptName`,
   `promptAlias` and `existingSecret`; and `agent.limits`.
@@ -1148,9 +1195,11 @@ of our tables, and we build no page for reviewing what the agent did.
    It includes tracing to MLflow. *Done: go on to step 3.* The plumbing works, and with
    `glm-5.4` the answers are good enough. Still to do: ask the AF team about a ServiceX
    account.
-3. The tables, the API and the chat page, with a stub agent.
-4. `servicex-agent` with a real endpoint and the limits, working from the snapshot alone,
-   with its prompt and traces in MLflow.
+3. The tables, the API and the chat page, with a stub agent. *Done.* Step 4 replaces
+   `servicex_agent/src/servicex_agent/stub.py`. The workflow's name, ids, input and result,
+   the tables, the API and the page can stay.
+4. `servicex-agent` with a real endpoint and the limits (per user and per diagnosis),
+   working from the snapshot alone, with its prompt and traces in MLflow.
 5. The MCP gateway.
 6. Grow the evaluation set (§8.8) from the first real traces. *Started:* ten cases and the
    tools to run them. Add "no files" and follow-up questions first, and run it before any
@@ -1292,7 +1341,7 @@ output naming (see *Decisions so far* at the top).
     request, after 7 days by default. The traces in MLflow are kept, for tuning the prompts
     and the MCP servers (§8.8).
 15. **Agent limits.** Proposed defaults: 8 LLM calls per turn, 30 messages per diagnosis,
-    and 20 automatic diagnoses per user per hour. Is there a budget to size them from?
+    and 20 diagnoses per user per hour. Is there a budget to size them from?
 16. **ServiceX's account on the MCP gateway.** Will the UChicago AF team give ServiceX an
     account of its own, with a grid certificate, a token restricted to reading Rucio and
     AMI, and a rate limit sized for all its users? Can a token be renewed without a person
