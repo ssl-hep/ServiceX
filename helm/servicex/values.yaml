@@ -557,9 +557,11 @@ agent:
   pullPolicy: Always
   replicas: 1
   logLevel: INFO
-  # For now every answer is canned: there is no language model yet. These make the stub
-  # slow, or make it fail, to try out the page.
+  # Canned answers, without a language model, to try out the page. For now there is nothing
+  # else, so agent.enabled needs this.
   stub:
+    enabled: false
+    # These make it slow, or make it fail
     delaySeconds: 2
     # How many attempts at each diagnosis fail before one works
     failAttempts: 0

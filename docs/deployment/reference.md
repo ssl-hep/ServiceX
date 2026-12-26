@@ -149,6 +149,7 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `agent.pullPolicy` | Its pull policy | Always |
 | `agent.replicas` | Number of agent workers | 1 |
 | `agent.logLevel` | Log level of the agent. It logs to stdout only | INFO |
+| `agent.stub.enabled` | Give canned answers, without a language model, to try out the page | false |
 | `agent.stub.delaySeconds` | How long a canned answer takes | 2 |
 | `agent.stub.failAttempts` | How many attempts at each diagnosis fail before one works, to try out the page | 0 |
 | `agent.resources` | Pod resources for the agent | {} |

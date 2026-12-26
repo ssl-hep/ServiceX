@@ -1,0 +1,8 @@
+{{- /*
+Install-time checks for the agent's settings. Renders nothing.
+*/ -}}
+{{- if .Values.agent.enabled }}
+{{- if not .Values.agent.stub.enabled }}
+{{- fail "agent.enabled needs something to answer with: set agent.stub.enabled=true for canned answers" }}
+{{- end }}
+{{- end }}

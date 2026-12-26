@@ -18,6 +18,7 @@ class TestDiagnosisPage(DiagnosisTestBase):
     def test_card(self, client, failed):
         page = client.get(PAGE).text
         assert CARD in page and "diagnosis.js" in page
+        assert "canned" not in page
         assert 'data-url="/servicex/transformation/BR549/diagnosis"' in page
         assert "mc23:foo &lt;b&gt;not&lt;/b&gt; found" in page
         assert "<b>not</b>" not in page
@@ -60,6 +61,13 @@ class TestDiagnosisPage(DiagnosisTestBase):
     def test_no_badge_without_a_diagnosis(self, client):
         self.add_request(status=TransformStatus.complete)
         assert 'show_diagnosis("BR549"' not in client.get(TABLE).text
+
+
+class TestStub(DiagnosisTestBase):
+    config = {**DiagnosisTestBase.config, **LOGS, "AGENT_STUB": True}
+
+    def test_the_page_says_that_the_answers_are_canned(self, client, failed):
+        assert "answers are canned" in client.get(PAGE).text
 
 
 class TestAgentOff(DiagnosisTestBase):

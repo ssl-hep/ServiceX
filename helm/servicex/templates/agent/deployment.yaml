@@ -53,8 +53,12 @@ spec:
             value: {{ .Values.agent.logLevel | quote }}
           # Its logs stay in the pod: they may quote a private chat, and every user can
           # read the log grid on a request's page.
+          {{- if .Values.agent.stub.enabled }}
+          - name: AGENT_STUB
+            value: "true"
           - name: AGENT_STUB_DELAY_SECONDS
             value: {{ .Values.agent.stub.delaySeconds | quote }}
           - name: AGENT_STUB_FAIL_ATTEMPTS
             value: {{ .Values.agent.stub.failAttempts | quote }}
+          {{- end }}
 {{- end }}

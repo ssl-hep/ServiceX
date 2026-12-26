@@ -87,6 +87,10 @@ data:
     {{- if .Values.agent.enabled }}
     # Offer a diagnosis of failed requests, by servicex-agent
     AGENT_ENABLED = True
+    {{- if .Values.agent.stub.enabled }}
+    # Its answers are canned, and the page says so
+    AGENT_STUB = True
+    {{- end }}
     # What the Rucio finder filters replicas with, for the agent to know
     AGENT_RSE_EXPRESSION = {{ .Values.didFinder.rucio.rseExpression | toJson }}
     {{- end }}
