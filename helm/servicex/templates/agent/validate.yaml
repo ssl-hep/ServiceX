@@ -1,8 +1,25 @@
 {{- /*
-Install-time checks for the agent's settings. Renders nothing.
+Install-time checks for the agent's settings. Renders nothing. The worker checks its own
+settings again when it starts.
 */ -}}
 {{- if .Values.agent.enabled }}
-{{- if not .Values.agent.stub.enabled }}
-{{- fail "agent.enabled needs something to answer with: set agent.stub.enabled=true for canned answers" }}
+{{- $llm := .Values.agent.llm }}
+{{- if .Values.agent.stub.enabled }}
+{{- if or $llm.baseUrl $llm.model }}
+{{- fail "agent: set agent.llm, or agent.stub.enabled for canned answers, not both" }}
+{{- end }}
+{{- else }}
+{{- if not (and $llm.baseUrl $llm.model) }}
+{{- fail "agent.enabled needs a language model: set agent.llm.baseUrl and agent.llm.model, or agent.stub.enabled=true for canned answers" }}
+{{- end }}
+{{- if not (regexMatch "^https?://[^/@]+(/[^@]*)?$" $llm.baseUrl) }}
+{{- fail "agent.llm.baseUrl must be a http or https URL without a login. Put the key in agent.llm.existingSecret" }}
+{{- end }}
+{{- if not (has $llm.send (list "minimal" "full")) }}
+{{- fail "agent.llm.send must be minimal or full" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.app.auth (not .Values.secrets) }}
+{{- fail "agent.enabled with app.auth needs your own `secrets`, with flaskSecretKey and jwtSecretKey in it: the keys the app has without them are public, so anyone could sign a session as another user and read their chats" }}
 {{- end }}
 {{- end }}

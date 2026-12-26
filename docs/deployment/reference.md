@@ -143,13 +143,20 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `objectStore.internal`                       | Deploy a captive minio instance with this chart?                                                                                                                                                                                   | true                                           |
 | `objectStore.publicURL`                      | What URL should the client use to download files? If set, this is given whether ingress is enabled or not                                                                                                                          | nil                                            |
 | `postgres.enabled`                           | Deploy a postgres database into cluster? Required: the orchestrator and Temporal use it                                                                                                                                                                 | false                                          |
-| `agent.enabled` | Offer users a diagnosis of a request whose dataset does not exist, and a chat about it, by the `servicex-agent` worker. For now its answers are canned | false |
+| `agent.enabled` | Offer users a diagnosis of a request whose dataset does not exist, and a chat about it, by the `servicex-agent` worker. Needs `agent.llm` or `agent.stub.enabled`, and with `app.auth` also `secrets` | false |
 | `agent.image` | Image of the diagnosis agent | sslhep/servicex-agent |
 | `agent.tag` | Its tag | develop |
 | `agent.pullPolicy` | Its pull policy | Always |
 | `agent.replicas` | Number of agent workers | 1 |
 | `agent.logLevel` | Log level of the agent. It logs to stdout only | INFO |
-| `agent.stub.enabled` | Give canned answers, without a language model, to try out the page | false |
+| `agent.llm.baseUrl` | The language model: any Chat Completions endpoint, up to its `/v1`. Without a login in it | nil |
+| `agent.llm.model` | Name of the model | nil |
+| `agent.llm.existingSecret` | Name of a Secret, created by you, with the endpoint's key under `LLM_API_KEY`. Leave it unset for an endpoint without a key | nil |
+| `agent.llm.send` | What the language model gets besides the chat. `minimal`: the lookup's error, the dataset's name, the code generator's image, the submit time and `didFinder.rucio.rseExpression`. `full`: also the request's title and selection and the log of the lookup | minimal |
+| `agent.limits.llmCallsPerTurn` | Calls to the language model that one answer may use. Failed attempts count | 12 |
+| `agent.limits.tokensPerTurn` | Tokens that these calls may use together, at least 40000 | 100000 |
+| `agent.limits.secondsPerTurn` | Seconds that one answer may take, from 30 to 720 | 300 |
+| `agent.stub.enabled` | Give canned answers instead, without a language model, to try out the page | false |
 | `agent.stub.delaySeconds` | How long a canned answer takes | 2 |
 | `agent.stub.failAttempts` | How many attempts at each diagnosis fail before one works, to try out the page | 0 |
 | `agent.resources` | Pod resources for the agent | {} |

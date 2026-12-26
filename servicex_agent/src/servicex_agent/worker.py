@@ -5,6 +5,7 @@ import asyncio
 import logging
 import signal
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 from temporalio import activity, workflow
@@ -16,6 +17,7 @@ from temporalio.worker import Worker
 from servicex_agent.config import Settings, SettingsError
 from servicex_agent.contract import TASK_QUEUE
 from servicex_agent.llm import build_plugin
+from servicex_agent.prompt import Preparation
 from servicex_agent.stub import StubAgent
 from servicex_agent.tracing import start_tracing
 from servicex_agent.workflow import AgentTurnWorkflow
@@ -67,7 +69,8 @@ def build_worker(client: Client, settings: Settings) -> Worker:
         client,
         task_queue=TASK_QUEUE,
         workflows=[AgentTurnWorkflow],
-        activities=[StubAgent(settings).answer],
+        activities=[Preparation(settings).prepare_turn, StubAgent(settings).answer],
+        activity_executor=ThreadPoolExecutor(8),
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
     )
 
@@ -89,9 +92,17 @@ async def run(settings: Settings) -> None:
 
     async with build_worker(client, settings):
         logger.info("Polling %r at %s", TASK_QUEUE, settings.temporal_address)
-        logger.warning(
-            "Answers are canned: AGENT_STUB is on, no language model is used"
-        )
+        if settings.stub:
+            logger.warning(
+                "Answers are canned: AGENT_STUB is on, no language model is used"
+            )
+        else:
+            logger.info(
+                "Asking %s at %s, sending the %s facts",
+                settings.llm_model,
+                settings.llm_base_url,
+                settings.llm_send,
+            )
         await stopping
         logger.info("Shutdown requested, finishing the open turns")
 

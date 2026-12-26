@@ -557,8 +557,27 @@ agent:
   pullPolicy: Always
   replicas: 1
   logLevel: INFO
-  # Canned answers, without a language model, to try out the page. For now there is nothing
-  # else, so agent.enabled needs this.
+  # The language model. agent.enabled needs this, or the stub below.
+  llm:
+    # A Chat Completions endpoint, up to the "/v1". Without a login in it.
+    baseUrl: null
+    model: null
+    # A Secret of yours with the key under LLM_API_KEY. Unset for an endpoint without a key.
+    existingSecret: null
+    # What it gets of the request. minimal: the error, the dataset's name, the code
+    # generator's image, the submit time and didFinder.rucio.rseExpression. full: also the
+    # title, the selection and the log of the lookup. Always the chat. ServiceX adds no
+    # name or email of the user, but a dataset's name can have one in it.
+    send: minimal
+  # What one answer, one chat and one user may use
+  limits:
+    # Calls to the language model, with the ones that fail
+    llmCallsPerTurn: 12
+    # Input and output of these calls together, at least 40000
+    tokensPerTurn: 100000
+    # From 30 to 720
+    secondsPerTurn: 300
+  # Canned answers instead of a language model, to try out the page
   stub:
     enabled: false
     # These make it slow, or make it fail
