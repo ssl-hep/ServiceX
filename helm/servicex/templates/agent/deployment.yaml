@@ -70,6 +70,25 @@ spec:
           {{- end }}
           {{- end }}
           {{- end }}
+          {{- if .Values.agent.mcpServers }}
+          {{- $servers := list }}
+          {{- range $i, $server := .Values.agent.mcpServers }}
+          {{- $made := dict "name" $server.name "url" $server.url "allowed_tools" $server.allowedTools }}
+          {{- if $server.existingSecret }}
+          {{- $_ := set $made "token_env" (printf "AGENT_MCP_TOKEN_%d" $i) }}
+          - name: AGENT_MCP_TOKEN_{{ $i }}
+            valueFrom:
+              secretKeyRef:
+                name: {{ $server.existingSecret }}
+                key: MCP_TOKEN
+          {{- end }}
+          {{- $servers = append $servers $made }}
+          {{- end }}
+          - name: AGENT_MCP_SERVERS
+            value: {{ $servers | toJson | quote }}
+          - name: AGENT_TOOL_RESULT_CHARS
+            value: {{ .Values.agent.limits.toolResultChars | int64 | quote }}
+          {{- end }}
           {{- with .Values.agent.mlflow }}
           {{- if .trackingUri }}
           - name: MLFLOW_TRACKING_URI

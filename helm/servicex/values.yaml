@@ -572,6 +572,18 @@ agent:
     # Who runs it, as users know them. The page says "sent to <model>, run by <operator>"
     # before anything is sent. Unset, it is the host in baseUrl.
     operator: null
+  # MCP servers where the model may look things up, such as a facility's gateway to Rucio and
+  # AMI. Without any, it answers from the error alone and calls every name a guess. What it
+  # looks up, and what comes back, is shown to whoever can see the diagnosis.
+  #   - name: chicago-af           # users see it, with the host in the url
+  #     url: https://mcp.example.org/mcp   # without a login or a "?" in it
+  #     # A Secret of yours with the token under MCP_TOKEN. Unset for a server without one.
+  #     # All users look things up as its owner, so give it no more than read access. The
+  #     # agent reads it when it starts: restart the agent's pod after you renew it.
+  #     existingSecret: my-gateway-token
+  #     # The model sees no other tool. Allow only tools that read.
+  #     allowedTools: [rucio_get_did, rucio_list_dids]
+  mcpServers: []
   # Where the agent gets its prompt and sends a trace of each turn. Off without a
   # trackingUri: then it uses the prompt in its image, and nothing is traced.
   mlflow:
@@ -580,8 +592,8 @@ agent:
     trackingUri: null
     # The experiment that gets the traces, in quotes: Helm rounds long numbers
     experimentId: null
-    # The prompt is <promptName>-no-tools, as long as the agent has no tools. If there is
-    # none, the agent uses the one in its image.
+    # The prompt is <promptName> in an answer that can use mcpServers, and otherwise
+    # <promptName>-no-tools. If there is none, the agent uses the one in its image.
     promptName: servicex-diagnosis
     promptAlias: production
     # A Secret of yours with MLFLOW_TRACKING_USERNAME and MLFLOW_TRACKING_PASSWORD, or with
@@ -595,6 +607,8 @@ agent:
     tokensPerTurn: 100000
     # From 30 to 720
     secondsPerTurn: 300
+    # What the model gets of one lookup's result, from 1000 to 100000. The rest is cut off.
+    toolResultChars: 20000
     # Messages that a user can send in the chat about one request
     messagesPerDiagnosis: 30
     # Diagnoses that one user can start per hour, together with retries of failed answers.

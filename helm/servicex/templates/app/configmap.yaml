@@ -98,6 +98,14 @@ data:
     AGENT_LLM_OPERATOR = {{ .operator | default (urlParse .baseUrl).hostname | toJson }}
     AGENT_LLM_SEND = {{ .send | toJson }}
     AGENT_TRACES = {{ ternary "True" "False" (not (empty $.Values.agent.mlflow.trackingUri)) }}
+    {{- if $.Values.agent.mcpServers }}
+    # Where the model looks names up
+    AGENT_MCP_SERVERS = [
+    {{- range $.Values.agent.mcpServers }}
+        {"name": {{ .name | toJson }}, "host": {{ (urlParse .url).hostname | toJson }}},
+    {{- end }}
+    ]
+    {{- end }}
     {{- end }}
     {{- end }}
     AGENT_MESSAGES_PER_DIAGNOSIS = {{ .Values.agent.limits.messagesPerDiagnosis | int64 }}
