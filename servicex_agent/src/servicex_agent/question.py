@@ -15,7 +15,8 @@ from servicex_agent.contract import HistoryMessage, TurnContext
 MAX_ERROR_CHARS = 5_000
 MAX_SELECTION_CHARS = 20_000
 MAX_LOG_CHARS = 20_000
-# The chat, without the question. The oldest messages go first.
+# The chat, without the question. The oldest results of lookups go first, and then the
+# oldest messages.
 MAX_CHAT_CHARS = 60_000
 
 QUESTION = "My ServiceX request failed because its dataset lookup failed. What should I change?"
@@ -27,6 +28,7 @@ MINIMAL_NOTE = (
     "The request's title and selection and the log of the lookup are not shown to you. If "
     "one of them matters, say so and ask for the part you need."
 )
+LEFT_OUT = "[left out, because the chat got too long. Look it up again if you need it.]"
 CUT_NOTE = "The oldest messages of this chat were left out, because it got too long."
 
 
@@ -101,16 +103,48 @@ def _as_items(message: HistoryMessage) -> list[dict[str, Any]]:
     return message.items or [{"role": "assistant", "content": message.content}]
 
 
+def _size(items: list[Any]) -> int:
+    return len(json.dumps(items, ensure_ascii=False))
+
+
+def without_old_results(items: list[Any], limit: int) -> list[Any]:
+    """`items` with the oldest results of lookups replaced by a note, until they fit in
+    `limit` characters. The calls stay, so the LLM can tell what it looked up."""
+    size, items = _size(items), list(items)
+    for i, item in enumerate(items):
+        if size <= limit:
+            break
+        if item.get("type") == "function_call_output":
+            items[i] = {**item, "output": LEFT_OUT}
+            size += _size(items[i]) - _size(item)
+    return items
+
+
 def _fit(chat: list[list[dict[str, Any]]], limit: int) -> list[list[dict[str, Any]]]:
-    """The last messages that fit in `limit` characters. A turn's items stay together."""
+    """What fits in `limit` characters. A turn's items stay together."""
+    chat = list(chat)
+    for i, items in enumerate(chat):
+        too_much = sum(_size(items) for items in chat) - limit
+        if too_much <= 0:
+            return chat
+        chat[i] = without_old_results(items, _size(items) - too_much)
     size = 0
     kept: list[list[dict[str, Any]]] = []
     for items in reversed(chat):
-        size += len(json.dumps(items, ensure_ascii=False))
+        size += _size(items)
         if size > limit:
             break
         kept.append(items)
     return kept[::-1]
+
+
+def has_lookups(context: TurnContext) -> bool:
+    """Whether an earlier turn of the chat looked something up"""
+    return any(
+        item.get("type") == "function_call_output"
+        for message in context.history
+        for item in message.items or []
+    )
 
 
 def _is_user(item: dict[str, Any]) -> bool:

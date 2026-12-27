@@ -126,18 +126,18 @@ language model and, with `MLFLOW_TRACKING_URI`, to MLflow, together with an eval
 
 | Command | What it does |
 |---|---|
-| `run --split dev` | Asks each case three times, with the prompt in the image, and prints a table. `--prompt 4` takes version 4 from MLflow, `--model` another model |
+| `run --split dev` | Asks each case three times, with the prompt in the image, and prints a table. `--prompt 4` takes version 4 from MLflow, `--model` another model. With `AGENT_MCP_SERVERS`, the agent looks things up, unless you add `--without-tools` |
 | `run --split dev --answers evaluation/out/<run>/answers.json` | Scores saved answers again, without asking the model |
 | `check-cases --split dev` | Looks the names in the cases up in Rucio, through `AGENT_MCP_SERVERS`. Do this first, since Rucio changes |
 | `rucio [TOOL JSON]` | Calls one allowed tool, or describes them all |
-| `register-prompt no-tools -m "why"` | Makes the prompt in the image a new version in MLflow, unless the text is the same. Moves no alias |
+| `register-prompt tools -m "why"`, or `no-tools` | Makes that prompt in the image a new version in MLflow, unless the text is the same. Moves no alias |
 | `load-cases --split dev` | Copies the cases to the MLflow dataset `servicex-diagnosis-cases` |
 
 - **Read the answers** in `evaluation/out/<run>/answers.md`, which git ignores. The scores read
   free text, and can be wrong.
 - **`held_out` is for the final version only.** Tuning on it makes it worthless.
 - **A turn that used another prompt than the one asked for stops the run,** since it would
-  score the wrong one.
+  score the wrong one. A turn that could not use the gateway does so, too.
 
 The cases are in `evaluation/cases/`. After a change to the code, run the scorers' tests, which
 are part of `poetry run pytest`, and this check with a local MLflow:

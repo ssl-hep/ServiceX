@@ -6,12 +6,12 @@
     check-cases --split dev              look the names in the cases up in Rucio again
     rucio [TOOL JSON]                    call one allowed tool, or describe them all
     load-cases --split dev               the cases of the file -> MLflow
-    register-prompt no-tools -m "why"    the prompt in the image -> MLflow
+    register-prompt tools -m "why"       the prompt in the image -> MLflow
 
-The settings are those of the worker (README.md), from the environment or the file. The
-worker and the workflow are the real ones. Without MLFLOW_TRACKING_URI, the scores are only
-printed. Nothing here moves an alias or deletes anything, and only the last two commands
-change what others use in MLflow.
+With AGENT_MCP_SERVERS, `run` lets the agent look things up. The settings are those of the
+worker (README.md), from the environment or the file. The worker and the workflow are the
+real ones. Without MLFLOW_TRACKING_URI, the scores are only printed. Nothing here moves an
+alias or deletes anything, and only the last two commands change what others use in MLflow.
 """
 
 import argparse
@@ -248,23 +248,33 @@ def check_cases(args, settings: Settings) -> None:
 # --- the prompt --------------------------------------------------------------------------
 
 
-def prompt_for(settings: Settings) -> str:
-    """The name in MLflow of the prompt that the turns will use"""
-    return prompts.Preparation(settings).name
+def image_prompt(with_tools: bool) -> tuple[str, str]:
+    """A prompt in the image, and its version"""
+    if with_tools:
+        return prompts.BUILT_IN_WITH_TOOLS, prompts.BUILT_IN_WITH_TOOLS_VERSION
+    return prompts.BUILT_IN, prompts.BUILT_IN_VERSION
 
 
-def pin_and_expected(settings: Settings, wanted: str) -> tuple[str, str]:
-    """What to pin a chat to, and which version its answers must then report."""
+def prompt_name(settings: Settings, with_tools: bool) -> str:
+    """Its name in MLflow"""
+    name = settings.prompt_name
+    return name if with_tools else f"{name}-{prompts.NO_TOOLS}"
+
+
+def expected_version(settings: Settings, wanted: str) -> str:
+    """The version to pin the chats to, and that every answer must then report. An answer
+    from a turn that couldn't use its tools reports another."""
+    with_tools = bool(settings.mcp_servers)
     if wanted == IN_THE_IMAGE:
-        return prompts.BUILT_IN_VERSION, prompts.BUILT_IN_VERSION
-    version = f"{prompt_for(settings)}/{int(wanted)}"
-    return version, version
+        return image_prompt(with_tools)[1]
+    return f"{prompt_name(settings, with_tools)}/{int(wanted)}"
 
 
 def register_prompt(args, settings: Settings) -> None:
     import mlflow
 
-    name, text = prompt_for(settings), prompts.BUILT_IN
+    with_tools = args.which == "tools"
+    name, (text, _) = prompt_name(settings, with_tools), image_prompt(with_tools)
     client = mlflow.MlflowClient()
     latest = mlflow.genai.load_prompt(
         f"prompts:/{name}@latest",
@@ -291,8 +301,8 @@ def register_prompt(args, settings: Settings) -> None:
 
 
 def check_turn(turn: Turn, prompt_version: str) -> None:
-    """The worker falls back to the prompt in its image. That's right in production, but
-    here it would score the wrong prompt."""
+    """Without MLflow or the gateway, the worker answers with another prompt. That's right
+    in production, but here it would score the wrong one."""
     used = turn.reply["prompt_version"]
     if turn.reply["status"] == "ready" and used != prompt_version:
         raise RuntimeError(
@@ -304,7 +314,7 @@ async def ask_all(settings: Settings, cases: list[dict], args) -> list[dict]:
     """Every case, `repeats` times, each as one chat."""
     slots = asyncio.Semaphore(args.parallel)
     stamp = time.strftime("%Y%m%d%H%M%S")
-    pin, expected = pin_and_expected(settings, args.prompt)
+    version = expected_version(settings, args.prompt)
 
     async with agent(settings) as chats:
 
@@ -312,9 +322,9 @@ async def ask_all(settings: Settings, cases: list[dict], args) -> list[dict]:
             async with slots:
                 messages = [follow_up["message"] for follow_up in case.get("ask", [])]
                 id = f"eval-{stamp}-{case['id']}-{repeat}"
-                turns = await chats.run(id, case["inputs"], messages, pin)
+                turns = await chats.run(id, case["inputs"], messages, version)
             for turn in turns:
-                check_turn(turn, expected)
+                check_turn(turn, version)
             took = ", ".join(
                 f"{turn.reply['status']} in {turn.seconds:.0f} s" for turn in turns
             )
@@ -564,6 +574,8 @@ def code_version() -> dict[str, str]:
 
 
 def run(args, settings: Settings) -> None:
+    if args.without_tools:
+        settings = replace(settings, mcp_servers=())
     if args.model:
         settings = replace(settings, llm_model=args.model)
     cases = read_cases(args.cases or HERE / "cases" / f"{args.split}.yaml")
@@ -579,7 +591,7 @@ def run(args, settings: Settings) -> None:
         params = {**saved["params"], **code_version(), "scored_again": "true"}
         out = args.answers.parent
     else:
-        _, version = pin_and_expected(settings, args.prompt)
+        version = expected_version(settings, args.prompt)
         label = re.sub(r"[^\w.\-]+", "_", f"{args.split}-{settings.llm_model}")
         out = HERE / "out" / f"{time.strftime('%Y%m%d-%H%M%S')}-{label}-{os.getpid()}"
         out.mkdir(parents=True)
@@ -595,6 +607,11 @@ def run(args, settings: Settings) -> None:
             "llm_calls_per_turn": settings.limits.llm_calls,
             "tokens_per_turn": settings.limits.tokens,
             "seconds_per_turn": settings.limits.seconds,
+            "tool_result_chars": settings.limits.tool_result_chars,
+            "tools": ",".join(
+                tool for server in settings.mcp_servers for tool in server.allowed_tools
+            )
+            or "none",
             **code_version(),
         }
         print(f"{len(cases)} cases, {args.repeats} times each:")
@@ -626,7 +643,7 @@ def main() -> None:
     command.set_defaults(do=load_cases)
 
     command = commands.add_parser("register-prompt", help="as a new version in MLflow")
-    command.add_argument("which", choices=["no-tools"])
+    command.add_argument("which", choices=["tools", "no-tools"])
     command.add_argument("-m", "--message", required=True)
     command.set_defaults(do=register_prompt)
 
@@ -644,6 +661,9 @@ def main() -> None:
         "--prompt", default=IN_THE_IMAGE, help="'image', or a version number in MLflow"
     )
     command.add_argument("--model", help="default: LLM_MODEL")
+    command.add_argument(
+        "--without-tools", action="store_true", help="as if there were no gateway"
+    )
     command.add_argument("--split", **split)
     command.add_argument("--case", action="append", help="only this one")
     command.add_argument("--repeats", type=int, default=3)

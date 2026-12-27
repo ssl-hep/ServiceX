@@ -19,7 +19,7 @@ with workflow.unsafe.imports_passed_through():
         Runner,
         trace,
     )
-    from agents.exceptions import AgentsException, MaxTurnsExceeded, ModelRefusalError
+    from agents.exceptions import MaxTurnsExceeded, ModelRefusalError
     from opentelemetry import trace as otel
 
     from servicex_agent import failures
@@ -41,8 +41,16 @@ with workflow.unsafe.imports_passed_through():
         TurnBudget,
         failure_kind,
     )
-    from servicex_agent.prompt import NO_TOOLS_TAIL, Preparation, TurnSetup
-    from servicex_agent.question import build_input, build_question
+    from servicex_agent.lookups import Lookups, NoLookups
+    from servicex_agent.prompt import (
+        NO_TOOLS_NOW_TAIL,
+        NO_TOOLS_TAIL,
+        SOME_UNAVAILABLE_TAIL,
+        UNAVAILABLE_TAIL,
+        Preparation,
+        TurnSetup,
+    )
+    from servicex_agent.question import build_input, build_question, has_lookups
     from servicex_agent.stub import Answer, AnswerInput, StubAgent
     from servicex_agent.tracing import TraceRecord, Tracing, trace_id
 
@@ -57,6 +65,8 @@ STUB_ATTEMPT_TIMEOUT = timedelta(minutes=4)
 # Without tools, the first call should be the answer. A model that calls a tool anyway is
 # told that there is none, and may try again.
 MAX_STEPS_WITHOUT_TOOLS = 3
+# With tools, what is kept of the turn's time for an answer from what was found by then
+WRAP_UP_SECONDS = 60
 
 WRAP_UP = (
     "You can't take any more steps. Answer now, in words, from what you already know, and "
@@ -172,7 +182,7 @@ class AgentTurnWorkflow:
                 answer = await self._canned(input, context)
             else:
                 async with asyncio.timeout(setup.limits.seconds) as clock:
-                    answer = await self._ask(context, setup)
+                    answer = await self._ask(input, context, setup)
         except Exception as err:
             if clock is not None and clock.expired():
                 # What comes out then is the LLM call's activity, cancelled
@@ -231,12 +241,59 @@ class AgentTurnWorkflow:
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
 
-    async def _ask(self, context: TurnContext, setup: TurnSetup) -> Answer:
+    async def _ask(
+        self, input: AgentTurnInput, context: TurnContext, setup: TurnSetup
+    ) -> Answer:
+        began = workflow.time()
         budget = TurnBudget(setup.limits)
-        agent = Agent(
+        asked: list[Any] = build_input(context, setup.send)
+        lookups = Lookups(setup.servers, budget)
+        await lookups.open()
+        if lookups.tools:
+            instructions = setup.tools_prompt
+            if lookups.failed:
+                missing = SOME_UNAVAILABLE_TAIL.format(", ".join(lookups.failed))
+                instructions = f"{instructions}\n\n{missing}"
+            agent = self._agent(setup, budget, instructions, lookups.tools)
+            reserve = min(WRAP_UP_SECONDS, setup.limits.seconds / 4)
+            seconds = setup.limits.seconds - reserve - (workflow.time() - began)
+            budget.gate = lookups.check
+            try:
+                content, new = await self._run(
+                    # The budget ends it, not the number of steps
+                    *(agent, asked, budget, setup.limits.llm_calls + 1, seconds)
+                )
+            except NoLookups:
+                budget.gate, budget.definitions = None, []
+            else:
+                return Answer(
+                    content=content,
+                    tools=lookups.for_the_page(),
+                    items=[*lookups.items(input.turn, new), *self._as_items(content)],
+                    prompt_version=setup.tools_prompt_version,
+                )
+        tail = NO_TOOLS_NOW_TAIL if has_lookups(context) else NO_TOOLS_TAIL
+        if setup.servers:
+            tail = f"{tail} {UNAVAILABLE_TAIL}"
+        agent = self._agent(setup, budget, f"{setup.prompt}\n\n{tail}", [])
+        content, _ = await self._run(agent, asked, budget, MAX_STEPS_WITHOUT_TOOLS)
+        return Answer(
+            content=content,
+            # Calls of tools that don't exist are no lookups, so nobody sees them.
+            tools=lookups.for_the_page(),
+            items=self._as_items(content),
+            prompt_version=setup.prompt_version,
+        )
+
+    @staticmethod
+    def _agent(
+        setup: TurnSetup, budget: TurnBudget, instructions: str, tools: list[Any]
+    ) -> Agent:
+        return Agent(
             name="servicex-diagnosis",
-            instructions=f"{setup.prompt}\n\n{NO_TOOLS_TAIL}",
+            instructions=instructions,
             model=setup.model,
+            tools=tools,
             model_settings=ModelSettings(
                 max_tokens=MAX_OUTPUT_TOKENS,
                 retry=ModelRetrySettings(
@@ -244,42 +301,52 @@ class AgentTurnWorkflow:
                 ),
             ),
         )
+
+    async def _run(
+        self,
+        agent: Agent,
+        asked: list[Any],
+        budget: TurnBudget,
+        max_turns: int,
+        seconds: float | None = None,
+    ) -> tuple[str, list[Any]]:
+        """The answer, and what the turn added to the conversation before it. When a limit
+        is reached, one more call asks for an answer from what is there."""
         # By default, a tool name that the model made up ends the run.
         config = RunConfig(tool_not_found_behavior="return_error_to_model")
-        asked: list[Any] = build_input(context, setup.send)
         try:
-            result = await Runner.run(
-                agent,
-                asked,
-                max_turns=MAX_STEPS_WITHOUT_TOOLS,
-                hooks=budget,
-                run_config=config,
-            )
+            async with asyncio.timeout(seconds) as clock:
+                result = await Runner.run(
+                    agent, asked, max_turns=max_turns, hooks=budget, run_config=config
+                )
+            new = [item.to_input_item() for item in result.new_items]
+            return str(result.final_output), new
         except (LimitReached, MaxTurnsExceeded) as err:
-            # One more call, which the budget has kept, for an answer from what is there
-            budget.wrapping_up = True
-            result = await Runner.run(
-                agent,
-                [*self._so_far(asked, err), {"role": "user", "content": WRAP_UP}],
-                max_turns=1,
-                hooks=budget,
-                run_config=config,
-            )
-        content = str(result.final_output)
-        return Answer(
-            content=content,
-            # Calls of tools that don't exist are no lookups, so nobody sees them. Step 5
-            # adds the real ones here and to the items.
-            tools=[],
-            # Only this turn's own. The orchestrator puts the turns together again.
-            items=[{"role": "assistant", "content": content}],
-            prompt_version=setup.prompt_version,
+            items = err.run_data.new_items if err.run_data else []
+            so_far = [*asked, *(item.to_input_item() for item in items)]
+        except Exception:
+            if not clock.expired():
+                raise
+            # Without the step that took too long
+            so_far = budget.last_input or asked
+        known = len(asked)
+        budget.wrapping_up = True
+        if agent.tools:
+            settings = agent.model_settings.resolve(ModelSettings(tool_choice="none"))
+            agent = agent.clone(model_settings=settings)
+        result = await Runner.run(
+            agent,
+            [*so_far, {"role": "user", "content": WRAP_UP}],
+            max_turns=1,
+            hooks=budget,
+            run_config=config,
         )
+        return str(result.final_output), so_far[known:]
 
     @staticmethod
-    def _so_far(asked: list[Any], err: AgentsException) -> list[Any]:
-        items = err.run_data.new_items if err.run_data else []
-        return [*asked, *(item.to_input_item() for item in items)]
+    def _as_items(content: str) -> list[Any]:
+        # Only this turn's own. The orchestrator puts the turns together again.
+        return [{"role": "assistant", "content": content}]
 
     @staticmethod
     async def _orchestrator(name: str, input: AgentTurnInput, arg, result_type: type):

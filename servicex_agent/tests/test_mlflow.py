@@ -16,7 +16,13 @@ from fake_mlflow import FakeMlflow
 from scripted_llm import KEY, ScriptedLlm, Status
 
 from servicex_agent.contract import TURN_FAILED, TURN_READY, TurnContext
-from servicex_agent.prompt import BUILT_IN, BUILT_IN_VERSION, NO_TOOLS_TAIL
+from servicex_agent.prompt import (
+    BUILT_IN,
+    BUILT_IN_VERSION,
+    BUILT_IN_WITH_TOOLS,
+    BUILT_IN_WITH_TOOLS_VERSION,
+    NO_TOOLS_TAIL,
+)
 
 NAME = "servicex-diagnosis-no-tools"
 PASSWORD = "planted-mlflow-password"
@@ -138,6 +144,48 @@ def test_a_chat_keeps_its_prompt(pinned, gets, version, monkeypatch):
         client.set_tracking_uri(None)
     assert (setup.prompt, setup.prompt_version) == (gets, version)
     assert not any("name=servicex-diagnosis&" in r for r in mlflow.requests)
+
+
+TOOLS = "servicex-diagnosis"
+IN_IMAGE = (BUILT_IN, BUILT_IN_VERSION)
+IN_IMAGE_WITH_TOOLS = (BUILT_IN_WITH_TOOLS, BUILT_IN_WITH_TOOLS_VERSION)
+FROM_ALIAS = ("Second version.", f"{NAME}/2")
+FROM_ALIAS_WITH_TOOLS = ("Call rucio_get_did first.", f"{TOOLS}/1")
+
+
+@pytest.mark.parametrize(
+    "pinned, without, with_tools",
+    [
+        (None, FROM_ALIAS, FROM_ALIAS_WITH_TOOLS),
+        # A pin holds for the prompt it names. The other one follows its alias.
+        (f"{NAME}/1", ("First version.", f"{NAME}/1"), FROM_ALIAS_WITH_TOOLS),
+        (f"{TOOLS}/1", FROM_ALIAS, FROM_ALIAS_WITH_TOOLS),
+        (BUILT_IN_VERSION, IN_IMAGE, FROM_ALIAS_WITH_TOOLS),
+        (BUILT_IN_WITH_TOOLS_VERSION, FROM_ALIAS, IN_IMAGE_WITH_TOOLS),
+        # From an older image, so nobody can tell which it was
+        ("built-in-0123456789ab", IN_IMAGE, IN_IMAGE_WITH_TOOLS),
+    ],
+)
+def test_two_prompts_with_a_gateway(pinned, without, with_tools, monkeypatch):
+    import mlflow as client
+
+    from servicex_agent.config import McpServer, Settings
+    from servicex_agent.prompt import Preparation
+
+    server = McpServer("facility", "http://127.0.0.1/mcp", ("rucio_get_did",), KEY)
+    with FakeMlflow(PROMPTS, ALIASES) as mlflow:
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", mlflow.url)
+        client.set_tracking_uri(mlflow.url)
+        settings = Settings(
+            llm_model="m", mlflow_tracking_uri=mlflow.url, mcp_servers=(server,)
+        )
+        setup = Preparation(settings).prepare_turn(pinned)
+        client.set_tracking_uri(None)
+    assert (setup.prompt, setup.prompt_version) == without
+    assert (setup.tools_prompt, setup.tools_prompt_version) == with_tools
+    # This goes into Temporal's history.
+    assert setup.servers == ["facility"]
+    assert KEY not in str(setup) and "127.0.0.1" not in str(setup)
 
 
 async def answered_without_mlflow(env, tmp_path, mlflow, log_says):

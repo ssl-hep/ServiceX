@@ -5,6 +5,7 @@ numbers. Every attempt of a call counts, also the ones that fail.
 """
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from agents import ModelResponse, RetryDecision, RetryPolicyContext, RunHooks
@@ -31,6 +32,8 @@ MAX_RETRY_DELAY = 30.0
 # Dataset names and JSON have more tokens for their length than prose. Rather too many
 # tokens than too few.
 CHARS_PER_TOKEN = 3
+# A result that has less room than this isn't worth its place.
+MIN_RESULT_CHARS = 500
 
 
 class LimitReached(AgentsException):
@@ -59,6 +62,9 @@ def _retry_after(error: BaseException | None) -> float | None:
             return None if delay is None else delay.total_seconds()
         error = error.__cause__
     return None
+
+
+NO_ROOM = "[left out: this turn has no room for more text. Answer from what you have.]"
 
 
 def cut_result(text: str, limit: int) -> str:
@@ -93,7 +99,7 @@ class TurnBudget(RunHooks):
 
     The Agents SDK calls the hooks around each LLM call, and `may_retry` when one fails.
     Until `wrapping_up` is set, there is always enough left for one more call, so that a
-    turn that runs out can still say what it found.
+    turn that runs out can still say what it found. Results of lookups are cut for that.
     """
 
     def __init__(self, limits: TurnLimits):
@@ -101,10 +107,21 @@ class TurnBudget(RunHooks):
         self.calls = 0
         self.tokens = 0
         self.wrapping_up = False
+        # May raise before a call, for other reasons than the limits
+        self.gate: Callable[[], None] | None = None
+        # The tools that go with each call
+        self.definitions: list[Any] = []
+        # What the last call was asked, for a turn that has to stop in the middle of a step
+        self.last_input: list[Any] = []
         self._estimate = 0
+        # What the next call will have at least: the last one, its answer, and the results
+        self._context = 0
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
-        self._estimate = estimate_tokens(system_prompt, input_items)
+        if self.gate is not None and not self.wrapping_up:
+            self.gate()
+        self.last_input = list(input_items)
+        self._estimate = estimate_tokens(system_prompt, input_items, self.definitions)
         if not self._calls_left():
             raise LimitReached(CALL_LIMIT)
         if not self._tokens_left():
@@ -113,10 +130,18 @@ class TurnBudget(RunHooks):
 
     async def on_llm_end(self, context, agent, response: ModelResponse) -> None:
         # Not every provider says what a call used.
-        self.tokens += response.usage.total_tokens or (
-            self._estimate
-            + estimate_tokens([item.model_dump() for item in response.output])
-        )
+        answer = estimate_tokens([item.model_dump() for item in response.output])
+        self._context = self._estimate + answer
+        self.tokens += response.usage.total_tokens or self._context
+
+    def fit(self, result: str) -> str:
+        """A lookup's result, cut so that one more call still fits after it"""
+        room = self.limits.tokens - self.tokens - self._context - MAX_OUTPUT_TOKENS
+        # A little less, for what is around the result
+        chars = room * CHARS_PER_TOKEN - 1_000
+        shown = cut_result(result, chars) if chars >= MIN_RESULT_CHARS else NO_ROOM
+        self._context += estimate_tokens(shown)
+        return shown
 
     def may_retry(self, context: RetryPolicyContext) -> RetryDecision:
         """The retry policy for LLM calls. The plugin's own retries are off, since they

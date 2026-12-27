@@ -6,12 +6,14 @@ from servicex_agent.config import FULL, MINIMAL
 from servicex_agent.contract import HistoryMessage, TurnContext
 from servicex_agent.question import (
     CUT_NOTE,
+    LEFT_OUT,
     MAX_CHAT_CHARS,
     MAX_LOG_CHARS,
     MAX_SELECTION_CHARS,
     MINIMAL_NOTE,
     build_input,
     build_question,
+    has_lookups,
 )
 
 SNAPSHOT = {
@@ -149,3 +151,34 @@ def test_a_long_chat_loses_its_oldest_messages():
 def test_the_message_is_never_dropped():
     items = chat(HistoryMessage(0, "assistant", "x" * 2 * MAX_CHAT_CHARS))
     assert len(items) == 1 and items[0]["content"].endswith("\n\nNow?")
+
+
+def looked_up(turn, output):
+    id = f"t{turn:03d}c0000"
+    items = [
+        {"type": "function_call", "call_id": id, "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": id, "output": output},
+        {"role": "assistant", "content": f"Answer {turn}."},
+    ]
+    return HistoryMessage(turn, "assistant", f"Answer {turn}.", items)
+
+
+def test_a_long_chat_loses_old_results_before_messages():
+    size = MAX_CHAT_CHARS // 3
+    history = [looked_up(turn, str(turn) * size) for turn in range(4)]
+    asked = build_input(TurnContext("x", SNAPSHOT, "And?", history=history), "minimal")
+    outputs = [i["output"] for i in asked if i.get("type") == "function_call_output"]
+    assert outputs == [LEFT_OUT, LEFT_OUT, "2" * size, "3" * size]
+    # Every call and every answer is still there, and nothing says that a message isn't.
+    assert sum(i.get("type") == "function_call" for i in asked) == 4
+    assert sum(i.get("role") == "assistant" for i in asked) == 4
+    assert CUT_NOTE not in asked[0]["content"]
+
+
+def test_whether_a_chat_has_lookups():
+    plain = HistoryMessage(0, "assistant", "x", [{"role": "assistant", "content": "x"}])
+    lost = HistoryMessage(1, "assistant", "x", None)
+    context = TurnContext("x", SNAPSHOT, history=[plain, lost])
+    assert not has_lookups(context)
+    context.history.append(looked_up(2, "it is there"))
+    assert has_lookups(context)
