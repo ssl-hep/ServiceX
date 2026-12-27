@@ -105,6 +105,8 @@ class TestDiagnosisApi(DiagnosisTestBase):
             "status": "ready",
             "content": "Try mc23.",
             "tools": tools,
+            "note": "ServiceX doesn't check what the assistant says about its lookups: "
+            "open the list to see what came back.",
         }
         assert (question["role"], question["content"]) == ("user", "Are you sure?")
         assert (answer["turn"], answer["content"]) == (1, "Yes.")

@@ -95,6 +95,22 @@ class TestWhereTheTextGoes(DiagnosisTestBase):
         assert "<li>the request's title and selection, and the log of" in page
         assert "It doesn't get" not in page
 
+    def test_lookups(self, client, failed):
+        page = words(client.get(PAGE))
+        assert "To look names up" not in page and "It may look up" not in page
+        client.application.config["AGENT_MCP_SERVERS"] = [
+            {"name": "chicago-af", "host": "mcp.example.org"},
+            {"name": "<b>two</b>", "host": "two.example.org"},
+        ]
+        page = words(client.get(PAGE))
+        two = "&lt;b&gt;two&lt;/b&gt;"
+        assert (
+            "which may include words from the chat, to <strong>chicago-af</strong> at "
+            f"mcp.example.org, <strong>{two}</strong> at two.example.org. These lookups use "
+            "this ServiceX's account, not yours." in page
+        )
+        assert f"It may look up names from it at chicago-af, {two}." in page
+
     def test_traces(self, client, failed):
         client.application.config["AGENT_TRACES"] = True
         assert KEPT in words(client.get(PAGE))

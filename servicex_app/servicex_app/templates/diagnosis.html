@@ -17,8 +17,14 @@
   #diagnosis .message.user { background: #dcebfb; margin-left: auto; }
   #diagnosis .message.failed { background: #fff3cd; }
   #diagnosis .tools { color: #6c757d; font-size: 85%; margin-top: 8px; }
-  #diagnosis .unchecked { color: #6c757d; font-size: 85%; margin-top: 8px; }
-  #diagnosis .tools ul { margin: 4px 0 0; padding-left: 20px; }
+  #diagnosis .lookup-note { color: #6c757d; font-size: 85%; margin-top: 8px; overflow-wrap: anywhere; }
+  #diagnosis .tools ul { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+  #diagnosis .tool-result {
+    border-left: 2px solid #ced4da;
+    margin: 2px 0 6px;
+    padding-left: 8px;
+    white-space: pre-wrap;
+  }
 </style>
 <div class="content-section" id="diagnosis"
   data-url="{{ url_for('transformationdiagnosis', request_id=req.request_id) }}"
@@ -46,6 +52,15 @@
         {% endif %}
         <li>what you write in the chat</li>
       </ul>
+      {% if config["AGENT_MCP_SERVERS"] %}
+      <p class="mb-1">To look names up, the model can send dataset names and search terms, which may
+        include words from the chat, to
+        {% for server in config["AGENT_MCP_SERVERS"] -%}
+        <strong>{{ server["name"] }}</strong> at {{ server["host"] }}
+        {%- if not loop.last %}, {% endif %}
+        {%- endfor %}. These lookups use this ServiceX's account, not yours. What they return also
+        goes to the language model, and the start of each result is shown here.</p>
+      {% endif %}
       <p class="mb-1">
         {% if config["AGENT_LLM_SEND"] != "full" %}
         It doesn't get the request's title and selection or the log of the lookup.
@@ -93,6 +108,11 @@
       {%- endif %}
       {% if config["AGENT_LLM_MODEL"] -%}
       Your message goes to {{ config["AGENT_LLM_MODEL"] }}, run by {{ config["AGENT_LLM_OPERATOR"] }}.
+      {%- if config["AGENT_MCP_SERVERS"] %}
+      It may look up names from it at
+      {% for server in config["AGENT_MCP_SERVERS"] %}{{ server["name"] }}
+      {%- if not loop.last %}, {% endif %}{% endfor %}.
+      {%- endif -%}
       {%- endif -%}
     </small>
   </form>

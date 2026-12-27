@@ -43,6 +43,7 @@ from servicex_app.diagnosis import (
     count_start,
     csrf_protected,
     lookup_logs,
+    lookup_note,
     requesting_user,
     snapshot,
 )
@@ -142,14 +143,16 @@ class TransformationDiagnosis(_DiagnosisResource):
             "can-retry": state == Diagnosis.FAILED,
             "can-reply": _can_reply(diagnosis, state),
             "chat-limit": chat_limit(diagnosis.turn),
-            "messages": [
-                _message_json(message)
-                for message in diagnosis.messages
-                # While a turn is tried again, not the reply of the attempt before
-                if message.role == DiagnosisMessage.USER
-                or message.turn < diagnosis.turn
-                or message.attempt == diagnosis.attempt
-            ],
+            "messages": _messages_json(
+                [
+                    message
+                    for message in diagnosis.messages
+                    # While a turn is tried again, not the reply of the attempt before
+                    if message.role == DiagnosisMessage.USER
+                    or message.turn < diagnosis.turn
+                    or message.attempt == diagnosis.attempt
+                ]
+            ),
         }
 
     @auth_required
@@ -296,6 +299,17 @@ def _conflict(diagnosis: Optional[Diagnosis], retry: bool) -> Optional[str]:
     if _can_reply(diagnosis, state):
         return None
     return chat_limit(diagnosis.turn) or "There is no diagnosis yet"
+
+
+def _messages_json(messages: list[DiagnosisMessage]) -> list[dict]:
+    result, lookups = [], []
+    for message in messages:
+        shown = _message_json(message)
+        if shown.get("status") == Diagnosis.READY:
+            shown["note"] = lookup_note(message.content, shown["tools"], lookups)
+            lookups += shown["tools"]
+        result.append(shown)
+    return result
 
 
 def _message_json(message: DiagnosisMessage) -> dict:
