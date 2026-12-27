@@ -1,6 +1,8 @@
+import json
+
 import pytest
 
-from servicex_agent.config import Settings, SettingsError, TurnLimits
+from servicex_agent.config import McpServer, Settings, SettingsError, TurnLimits
 
 STUB = {"AGENT_STUB": "true"}
 
@@ -126,3 +128,64 @@ def test_mlflow_settings_that_make_no_sense(env, says):
     with pytest.raises(SettingsError, match=says) as err:
         Settings.from_env({**LLM, **env})
     assert "s3cret" not in str(err.value)
+
+
+def mcp(*changes, **env):
+    """The settings with one MCP server for each dict of changes"""
+    server = {
+        "name": "facility",
+        "url": "https://mcp.example.com/mcp",
+        "token_env": "GATEWAY_TOKEN",
+        "allowed_tools": ["rucio_get_did"],
+    }
+    return {
+        **LLM,
+        "GATEWAY_TOKEN": "s3cret-token\n",
+        "AGENT_MCP_SERVERS": json.dumps([{**server, **c} for c in changes]),
+        **env,
+    }
+
+
+def test_no_mcp_servers_by_default():
+    assert Settings.from_env(LLM).mcp_servers == ()
+    assert Settings.from_env({**LLM, "AGENT_MCP_SERVERS": "[]"}).mcp_servers == ()
+
+
+def test_mcp_servers():
+    other = {"name": "open", "token_env": "", "allowed_tools": ["ami_info", "x"]}
+    settings = Settings.from_env(mcp({}, other, AGENT_TOOL_RESULT_CHARS="5000"))
+    url = "https://mcp.example.com/mcp"
+    assert settings.mcp_servers == (
+        McpServer("facility", url, ("rucio_get_did",), "s3cret-token"),
+        McpServer("open", url, ("ami_info", "x")),
+    )
+    assert settings.mcp_servers[0].host == "mcp.example.com"
+    assert settings.limits.tool_result_chars == 5_000
+    assert "s3cret" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "env, says",
+    [
+        (mcp({"name": "a b"}), "The name of an MCP server"),
+        (mcp({}, {"allowed_tools": ["x"]}), "facility is there twice"),
+        (mcp({"url": "mcp.example.com"}), "must be a http or https URL"),
+        (mcp({"url": "https://me:s3cret@x/mcp"}), "must not contain a login"),
+        (mcp({"url": "https://x/mcp?token=s3cret"}), "without"),
+        (mcp({"allowed_tools": []}), "no allowed tools"),
+        (mcp({"allowed_tools": ["s3cret tool"]}), "a wrong name"),
+        (mcp({"allowed_tools": "rucio_get_did"}), "must be a JSON list"),
+        (mcp({}, {"name": "b"}), "rucio_get_did is allowed twice"),
+        (mcp({}, GATEWAY_TOKEN=""), "needs a token in GATEWAY_TOKEN"),
+        (mcp({}, GATEWAY_TOKEN="s3cret two"), "a token with spaces"),
+        ({**LLM, "AGENT_MCP_SERVERS": "s3cret"}, "must be a JSON list"),
+        ({**LLM, "AGENT_MCP_SERVERS": '["s3cret"]'}, "must be a JSON list"),
+        ({**LLM, "AGENT_MCP_SERVERS": '{"name": "s3cret"}'}, "must be a JSON list"),
+        ({**mcp({}), **STUB, "LLM_BASE_URL": "", "LLM_MODEL": ""}, "looks nothing up"),
+        (mcp({}, AGENT_TOOL_RESULT_CHARS="10"), "AGENT_TOOL_RESULT_CHARS"),
+    ],
+)
+def test_mcp_servers_that_make_no_sense(env, says):
+    with pytest.raises(SettingsError, match=says) as raised:
+        Settings.from_env(env)
+    assert "s3cret" not in str(raised.value)

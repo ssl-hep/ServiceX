@@ -8,10 +8,8 @@ SDK see it. CheckedModel turns every failure into one of the kinds in failures.p
 import asyncio
 import json
 import logging
-import time
 from contextvars import ContextVar
 from datetime import timedelta
-from email.utils import parsedate_to_datetime
 from typing import Any, NoReturn
 
 import httpx2
@@ -30,6 +28,8 @@ from temporalio.openai_agents import ModelActivityParameters, OpenAIAgentsPlugin
 
 from servicex_agent import failures
 from servicex_agent.config import Settings
+from servicex_agent.gateway import factories
+from servicex_agent.http_errors import retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -113,20 +113,6 @@ class RedactingClient(httpx2.AsyncClient):
         )
 
 
-def _retry_after(headers: httpx2.Headers) -> timedelta | None:
-    try:
-        if (ms := headers.get("retry-after-ms")) is not None:
-            return timedelta(milliseconds=max(float(ms), 0))
-        if (value := headers.get("retry-after")) is None:
-            return None
-        if value.strip().replace(".", "", 1).isdecimal():
-            return timedelta(seconds=float(value))
-        seconds = parsedate_to_datetime(value).timestamp() - time.time()
-        return timedelta(seconds=max(seconds, 0))
-    except (OverflowError, TypeError, ValueError):
-        return None
-
-
 def _kind_of_status(status: int, code: str | None) -> str:
     if status in (401, 402, 403) or code in ("insufficient_quota", "invalid_api_key"):
         return failures.DENIED
@@ -137,11 +123,11 @@ def _kind_of_status(status: int, code: str | None) -> str:
     return failures.REFUSED
 
 
-def _fail(kind: str, detail: str, retry_after: timedelta | None = None) -> NoReturn:
+def _fail(kind: str, detail: str, wait: timedelta | None = None) -> NoReturn:
     """Never retried by Temporal: the workflow decides that, and counts it."""
     logger.warning("LLM call failed: %s (%s)", kind, detail)
     raise ApplicationError(
-        detail, type=kind, non_retryable=True, next_retry_delay=retry_after
+        detail, type=kind, non_retryable=True, next_retry_delay=wait
     ) from None
 
 
@@ -175,7 +161,7 @@ class CheckedModel(Model):
             _fail(
                 _kind_of_status(err.status_code, err.code),
                 f"HTTP {err.status_code} {err.code or ''}".strip(),
-                _retry_after(err.response.headers),
+                retry_after(err.response.headers),
             )
         except (TimeoutError, APITimeoutError):
             _fail(failures.TIMEOUT, "no answer in time")
@@ -236,5 +222,6 @@ def build_plugin(settings: Settings) -> OpenAIAgentsPlugin:
             start_to_close_timeout=CALL_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=1),
         ),
+        mcp_servers=factories(settings) or None,
         use_otel_instrumentation=settings.mlflow,
     )

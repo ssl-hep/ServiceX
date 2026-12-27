@@ -90,6 +90,8 @@ def test_an_activity_that_timed_out(type_, kind):
 def test_every_kind_has_its_own_message():
     kinds = [v for k, v in vars(failures).items() if k.isupper() and type(v) is str]
     kinds.remove(failures.OTHER)
+    # The gateway's never end a turn. The page has its own words for them.
+    kinds = [kind for kind in kinds if not kind.startswith("Gateway")]
     texts = {
         failures.user_message(k, request_id="r", calls=12, tokens=100_000, seconds=300)
         for k in kinds

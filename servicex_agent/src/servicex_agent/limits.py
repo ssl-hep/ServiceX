@@ -61,6 +61,18 @@ def _retry_after(error: BaseException | None) -> float | None:
     return None
 
 
+def cut_result(text: str, limit: int) -> str:
+    """The start of a result, up to the end of a line, and a note that it was cut"""
+    if len(text) <= limit:
+        return text
+    shown = text[:limit]
+    whole_lines = shown.rpartition("\n")[0]
+    if len(whole_lines) > limit // 2:
+        shown = whole_lines
+    note = f"[cut: {len(shown)} of {len(text)} characters shown. Narrow the search.]"
+    return f"{shown}\n{note}"
+
+
 def estimate_tokens(*parts: Any) -> int:
     return (
         sum(

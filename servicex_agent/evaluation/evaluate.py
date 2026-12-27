@@ -3,6 +3,8 @@
     uv run --project evaluation python evaluation/evaluate.py --env-file <file> COMMAND
 
     run --prompt image --split dev       ask the cases, score the answers
+    check-cases --split dev              look the names in the cases up in Rucio again
+    rucio [TOOL JSON]                    call one allowed tool, or describe them all
     load-cases --split dev               the cases of the file -> MLflow
     register-prompt no-tools -m "why"    the prompt in the image -> MLflow
 
@@ -14,6 +16,7 @@ change what others use in MLflow.
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -33,10 +36,13 @@ from run_turns import Settings, Turn, agent  # isort: skip  before mlflow
 
 import yaml
 from dotenv import dotenv_values
+from temporalio.exceptions import ApplicationError
 
 import scorers
 from scorers import Score
 from servicex_agent import prompt as prompts
+from servicex_agent.config import SettingsError
+from servicex_agent.gateway import factories
 from servicex_agent.privacy import configure_logging
 
 HERE = Path(__file__).parent
@@ -51,6 +57,9 @@ IN_THE_IMAGE = "image"
 def load_env(path: Path | None) -> Settings:
     if path is not None:
         os.environ.update({k: v for k, v in dotenv_values(path).items() if v})
+    # The trial's file has the same list under another name.
+    if servers := os.environ.get("TRIAL_MCP_SERVERS"):
+        os.environ.setdefault("AGENT_MCP_SERVERS", servers)
     return Settings.from_env(os.environ)
 
 
@@ -60,8 +69,15 @@ def private_values() -> dict[str, str]:
     names = ["LLM_API_KEY", "MLFLOW_TRACKING_PASSWORD", "MLFLOW_TRACKING_TOKEN"]
     names += ["MLFLOW_TRACKING_USERNAME"]
     hidden = {env[name].strip(): name for name in names if env.get(name, "").strip()}
-    for name in ("LLM_BASE_URL", "MLFLOW_TRACKING_URI"):
-        url = env.get(name) or ""
+    urls = {
+        name: env.get(name) or "" for name in ("LLM_BASE_URL", "MLFLOW_TRACKING_URI")
+    }
+    with contextlib.suppress(SettingsError):  # then main() stops anyway
+        for number, server in enumerate(Settings.from_env(env).mcp_servers):
+            urls[f"MCP_URL_{number}"] = server.url
+            if server.token:
+                hidden[server.token] = f"MCP_TOKEN_{number}"
+    for name, url in urls.items():
         if (host := urlparse(url).hostname) not in (None, "127.0.0.1", "localhost"):
             hidden[url] = name
             hidden.setdefault(host, f"{name}_HOST")
@@ -160,6 +176,73 @@ def matching_dataset(settings: Settings, cases: list[dict]):
         ):
             return None
     return dataset
+
+
+# --- Rucio, without an LLM ---------------------------------------------------------------
+
+
+async def rucio_calls(settings: Settings, calls: list | None) -> list[str]:
+    """Runs allowed tools directly. With None, describes them."""
+    answers = []
+    for server, connect in zip(settings.mcp_servers, factories(settings).values()):
+        mine = [call for call in calls or [] if call[0] in server.allowed_tools]
+        if calls is not None and not mine:
+            continue
+        async with connect() as gateway:
+            if calls is None:
+                for tool in (await gateway.list_tools()).tools:
+                    answers.append(f"{tool.name}: {tool.description}\n")
+            for name, arguments in mine:
+                try:
+                    result = await gateway.call_tool(name, arguments)
+                except ApplicationError:  # the gateway has a slow moment now and then
+                    result = await gateway.call_tool(name, arguments)
+                answers.append("\n".join(part.text for part in result.content))
+    if calls is not None and len(answers) != len(calls):
+        sys.exit("That tool is not among the allowed ones.")
+    return answers
+
+
+def rucio(args, settings: Settings) -> None:
+    calls = [(args.tool, json.loads(args.arguments))] if args.tool else None
+    print("\n".join(asyncio.run(rucio_calls(settings, calls))))
+
+
+def names_to_check(case: dict) -> list[tuple[str, bool]]:
+    """The names in a case, and whether Rucio should have each"""
+    expected = case["expectations"]
+    names = [(case["inputs"]["name"], expected["answer"] == "exists")]
+    names += [(expected["right_name"], True)] if expected["right_name"] else []
+    for ask in case.get("ask", []):
+        if ask["answer"] == "use":
+            names.append((ask["right_name"], True))
+        elif ask["answer"] == "none" and "about" in ask:
+            names.append((ask["about"], False))
+    return names
+
+
+def check_cases(args, settings: Settings) -> None:
+    cases = read_cases(args.cases or HERE / "cases" / f"{args.split}.yaml")
+    wanted = [(case, *name) for case in cases for name in names_to_check(case)]
+    lookups = [(scorers.EXACT_LOOKUP, {"did": name}) for _, name, _ in wanted]
+    outputs = asyncio.run(rucio_calls(settings, lookups))
+    wrong = 0
+    for (case, name, expected), output in zip(wanted, outputs, strict=True):
+        found = scorers.shows(output, name)
+        # An outage must not pass for a missing name.
+        clear = found or re.search(r"not found|does not exist|no such", output, re.I)
+        # Rucio keeps a container after its datasets are deleted.
+        empty = found and "- **bytes:** 0 B" in output.splitlines()
+        good = bool(clear) and found == expected and not empty
+        wrong += not good
+        if args.split == "held_out":
+            continue  # nobody who works on the prompt should see these
+        state = "found" if found else "not found" if clear else "UNCLEAR"
+        state += ", but EMPTY" if empty else ""
+        print(f"{'ok   ' if good else 'WRONG'} {case['id']}: {name} {state}")
+    print(f"{len(wanted) - wrong} of {len(wanted)} names are as the cases say.")
+    if wrong:
+        sys.exit("The cases need a correction.")
 
 
 # --- the prompt --------------------------------------------------------------------------
@@ -546,6 +629,15 @@ def main() -> None:
     command.add_argument("which", choices=["no-tools"])
     command.add_argument("-m", "--message", required=True)
     command.set_defaults(do=register_prompt)
+
+    command = commands.add_parser("rucio", help="call one allowed tool, or list them")
+    command.add_argument("tool", nargs="?")
+    command.add_argument("arguments", nargs="?", default="{}", help="as JSON")
+    command.set_defaults(do=rucio)
+
+    command = commands.add_parser("check-cases", help="look the names up in Rucio")
+    command.add_argument("--split", **split)
+    command.set_defaults(do=check_cases)
 
     command = commands.add_parser("run", help="ask the cases, and score the answers")
     command.add_argument(

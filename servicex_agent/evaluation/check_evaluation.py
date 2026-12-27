@@ -1,5 +1,5 @@
-"""Checks evaluate.py from end to end, with a scripted language model and a local MLflow.
-No real service is used.
+"""Checks evaluate.py from end to end, with a scripted language model, a stand-in for the
+gateway and a local MLflow. No real service is used.
 
     uv run --project evaluation python evaluation/check_evaluation.py
 
@@ -24,6 +24,13 @@ import yaml
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent / "tests"))
 
+from scripted_gateway import (  # noqa: E402
+    TOKEN,
+    HttpError,
+    ScriptedGateway,
+    described,
+    not_found,
+)
 from scripted_llm import KEY, ScriptedLlm  # noqa: E402
 
 STEM = "mc20_13TeV:mc20_13TeV.{}.deriv.DAOD_PHYS.e1_{}"
@@ -78,6 +85,8 @@ def mlflow_server(folder: Path):
             *("--backend-store-uri", f"sqlite:///{folder}/mlflow.db"),
             *("--artifacts-destination", str(folder / "artifacts")),
         ],
+        # Its job workers are seven more processes, for nothing used here.
+        env={**os.environ, "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false"},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -87,6 +96,8 @@ def mlflow_server(folder: Path):
                 if s.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.2)
+        else:
+            raise TimeoutError("MLflow's server didn't start")
         yield f"http://127.0.0.1:{port}"
     finally:
         server.terminate()
@@ -130,6 +141,40 @@ def check_prompt(command: Commands) -> None:
     version = MlflowClient().get_prompt_version("servicex-diagnosis-no-tools", "1")
     report("its commit message", version.commit_message == "a", version)
     report("no alias was set", not version.aliases, version.aliases)
+
+
+def rucio(arguments: dict) -> str:
+    did = arguments["did"]
+    return described(did) if did in (EXISTS, NEW) else not_found(did)
+
+
+def check_names(command: Commands, edited: Path) -> None:
+    with ScriptedGateway(rucio_get_did=rucio, rucio_add_rule="created") as gateway:
+        server = {
+            "name": "facility",
+            "url": gateway.url,
+            "token_env": "GATEWAY_TOKEN",
+            "allowed_tools": ["rucio_get_did"],
+        }
+        # As in the file of the trial
+        env = {"TRIAL_MCP_SERVERS": json.dumps([server]), "GATEWAY_TOKEN": TOKEN}
+        command = Commands({**command.env, **env}, command.cases)
+        text = command("check-cases --split dev")
+        report("the names are as the cases say", "4 of 4" in text, text)
+        text = command("check-cases --split dev", edited)
+        report("a wrong case shows", "WRONG exists:" in text and "exit 1" in text, text)
+        text = command("check-cases --split held_out")
+        quiet = "4 of 4" in text and "mc20" not in text
+        report("held_out names aren't shown", quiet, text)
+        text = command("rucio")
+        listed = "rucio_get_did:" in text and "rucio_add_rule" not in text
+        report("only the allowed tools are described", listed, text)
+        text = command("rucio rucio_add_rule {}")
+        report("no other tool can be called", "not among the allowed" in text, text)
+        gateway.tools["rucio_get_did"] = HttpError(503)
+        text = command("check-cases --split dev")
+        report("an outage is no missing name", "GatewayUnavailable" in text, text)
+        report("nor shows the token", TOKEN not in text, text)
 
 
 def table(text: str) -> dict[str, list[str]]:
@@ -196,12 +241,14 @@ def main() -> int:
             ]
             for check in checks:
                 check.result()
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(5) as pool:
+            names = pool.submit(check_names, command, edited)
             run = "run --split dev --repeats"
             good = pool.submit(command, f"{run} 2 --prompt 1")
             bad = pool.submit(command, f"{run} 1 --model bad --no-mlflow-run")
             unknown = pool.submit(command, f"{run} 1 --model other --prompt 99")
             stale = pool.submit(command, f"{run} 1 --case exists", edited)
+        names.result()
         # Without tools nothing is looked up, so no name was found.
         check_scores(
             "good",

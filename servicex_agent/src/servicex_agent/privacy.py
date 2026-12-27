@@ -30,7 +30,6 @@ CHATTY_LOGGERS = (
     "httpcore2",
     "httpx",
     "httpx2",
-    "mcp",
     "mlflow",
     "openai",
     "openinference",
@@ -41,6 +40,11 @@ CHATTY_LOGGERS = (
 )
 
 
+# These log an answer they can't read, with a traceback, at WARNING and ERROR. gateway.py
+# writes a line of its own for each failure. "client" is a part of `mcp`.
+SILENT_LOGGERS = ("client", "mcp")
+
+
 def configure_logging(level: str) -> None:
     """Log to stdout only. Records sent to the request's log grid can be read by every
     user."""
@@ -49,6 +53,8 @@ def configure_logging(level: str) -> None:
     )
     for name in CHATTY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    for name in SILENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.CRITICAL)
     # Says why spans didn't get through in the server's words. record_trace fails then,
     # and that gets a line of our own.
     logging.getLogger("opentelemetry.exporter").setLevel(logging.CRITICAL)

@@ -2274,6 +2274,24 @@ pydantic = ["pydantic (>=2.0.0,<3)"]
 strands-agents = ["temporalio-strands-agents (>=0.1.0)"]
 
 [[package]]
+name = "temporalio-mcp"
+version = "0.4.0"
+description = "Temporal integration for the Model Context Protocol"
+optional = false
+python-versions = ">=3.11"
+groups = ["main"]
+files = [
+    {file = "temporalio_mcp-0.4.0-py3-none-any.whl", hash = "sha256:ab8295e03f1db7a9daeb67101f9e7a1182cab520ba3f9cbb52160cdef539760a"},
+    {file = "temporalio_mcp-0.4.0.tar.gz", hash = "sha256:442fee7dcb7b44e5479d61f4b704cdd1d3c4fa5644853d04a087733056846729"},
+]
+
+[package.dependencies]
+mcp = ">=2,<3"
+mcp-types = ">=2,<3"
+pydantic = ">=2,<3"
+temporalio = ">=1.36.0,<2"
+
+[[package]]
 name = "temporalio-openai-agents"
 version = "2.0.0"
 description = "Temporal integration for the OpenAI Agents SDK (temporalio.openai_agents)"
@@ -2286,13 +2304,18 @@ files = [
 ]
 
 [package.dependencies]
-mcp = ">=1.24,<3"
+mcp = [
+    {version = ">=1.24,<3"},
+    {version = ">=2,<3", optional = true, markers = "extra == \"mcp\""},
+]
+mcp-types = {version = ">=2,<3", optional = true, markers = "extra == \"mcp\""}
 openai = ">=3,<4"
 openai-agents = ">=0.22,<0.25"
 openinference-instrumentation-openai-agents = {version = ">=2,<3", optional = true, markers = "extra == \"openinference\""}
 opentelemetry-sdk = {version = ">=1.26,<2", optional = true, markers = "extra == \"openinference\""}
 pydantic = ">=2,<3"
 temporalio = {version = ">=1.36.0,<2", extras = ["opentelemetry", "pydantic"]}
+temporalio-mcp = {version = ">=0.4.0,<0.5", optional = true, markers = "extra == \"mcp\""}
 typing-extensions = ">=4.2,<5"
 
 [package.extras]
@@ -2644,4 +2667,4 @@ type = ["pytest-mypy (>=1.0.1) ; platform_python_implementation != \"PyPy\""]
 [metadata]
 lock-version = "2.1"
 python-versions = "~3.11"
-content-hash = "7144de9d717bb6c704f55a7c2081ff3722a4a527a060557672b4f45bd8bff6d7"
+content-hash = "3158833fb447b4c23c6e2e5b4feff1aaeb6340f8afbac708c42bbcd94bee876a"

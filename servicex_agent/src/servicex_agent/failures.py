@@ -14,6 +14,14 @@ REFUSED = "LlmRefused"
 EMPTY = "LlmEmpty"
 CUT = "LlmCut"
 
+# A facility's MCP server, called the gateway. None of these ends a turn.
+GATEWAY_DENIED = "GatewayDenied"
+GATEWAY_BUSY = "GatewayBusy"
+GATEWAY_TIMEOUT = "GatewayTimeout"
+GATEWAY_UNAVAILABLE = "GatewayUnavailable"
+# It answers, but has none of the allowed tools
+GATEWAY_NO_TOOLS = "GatewayNoTools"
+
 # The turn's own limits
 CALL_LIMIT = "CallLimit"
 TOKEN_LIMIT = "TokenLimit"
