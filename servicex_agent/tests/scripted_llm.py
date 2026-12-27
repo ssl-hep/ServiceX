@@ -3,7 +3,8 @@ asked. Standard library only.
 
 In a test, `with ScriptedLlm("first answer", Status(429), ...) as llm:`. On its own,
 `python scripted_llm.py <port> <log file>` answers by words in the last message: `!fail` is
-refused once, everything else gets a line that says how much of the chat it got.
+refused once, `!lookup <name>` calls rucio_get_did if it is offered, and everything else
+gets a line that says how much of the chat it got.
 """
 
 import json
@@ -180,6 +181,12 @@ def _by_words() -> Callable[[dict], Step]:
         if "!fail" in users[-1] and users[-1] not in refused:
             refused.add(users[-1])
             return Status(400)
+        offered = [tool["function"]["name"] for tool in body.get("tools") or []]
+        if "!lookup" in users[-1] and "rucio_get_did" in offered:
+            name = users[-1].split()[-1]
+            if body["messages"][-1]["role"] == "user":
+                return ToolCall("rucio_get_did", {"did": name})
+            return f"Use {name}"
         earlier = sum(m["role"] == "assistant" for m in body["messages"])
         return f"A scripted answer, after {earlier} earlier ones."
 
