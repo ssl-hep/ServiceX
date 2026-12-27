@@ -33,6 +33,7 @@ resources/transformation/diagnosis.py.
 
 import json
 import math
+import re
 from datetime import datetime, timedelta
 from functools import wraps
 from typing import Callable, Optional
@@ -186,6 +187,93 @@ def chat_limit(turn: int) -> Optional[str]:
         return None
     messages = "one message" if limit == 1 else f"{limit} messages"
     return f"This chat has reached its limit of {messages}."
+
+
+# A dataset's name with its scope, or an official one without it. `*` only finds patterns,
+# to leave them out.
+_NAME = re.compile(
+    r"(?<![\w.:*/-])[A-Za-z][\w.-]*:[\w*][\w.*-]*|(?<![\w.:*-])\w+(?:\.[\w*-]+){3,}"
+)
+
+_GATEWAY_PROBLEMS = {
+    "GatewayBusy": "is busy",
+    "GatewayDenied": "refused this ServiceX",
+    "GatewayTimeout": "took too long",
+}
+
+
+def names_in(text: str) -> list[str]:
+    """The dataset names in a text, each once"""
+    text = re.sub(r"https?://\S+", " ", text)
+    found = (name.rstrip(".-") for name in _NAME.findall(text))
+    # Not "scope:name", say
+    return list(
+        dict.fromkeys(
+            name for name in found if "*" not in name and re.search(r"[\d_.]", name)
+        )
+    )
+
+
+def _asked_for(name: str, lookup: dict) -> bool:
+    """Whether a lookup asked for exactly this name, and got an answer"""
+    if lookup.get("unavailable") or lookup.get("error"):
+        return False
+    asked = str(lookup.get("input", ""))
+    names = names_in(asked)
+    scope, _, bare = name.rpartition(":")
+    if not scope:
+        return any(n == name or n.endswith(f":{name}") for n in names)
+    # Some tools take the scope as an argument of its own.
+    apart = re.search(rf"(?<![\w.-]){re.escape(scope)}(?![\w.:-])", asked)
+    return name in names or bool(apart and bare in names)
+
+
+def lookup_note(content: str, tools: list[dict], earlier: list[dict]) -> str:
+    """What the page says under an answer about its lookups, and those of `earlier` turns.
+
+    It compares names in the text with what was asked for. ServiceX looks nothing up
+    itself, so it can't tell if an answer is right.
+    """
+    lookups = [tool for tool in tools if not tool.get("unavailable")]
+    problems = [tool.get("error") for tool in tools if tool.get("unavailable")]
+    before = [tool for tool in earlier if not tool.get("unavailable")]
+    names = names_in(content)
+    unchecked = [
+        name
+        for name in names
+        if not any(_asked_for(name, lookup) for lookup in lookups + before)
+    ]
+    parts = []
+    if lookups and problems:
+        parts.append("The lookup service stopped answering before the end.")
+    elif problems:
+        problem = _GATEWAY_PROBLEMS.get(problems[0], "couldn't be used")
+        parts.append(
+            f"The lookup service {problem}, so nothing was looked up for this answer."
+        )
+    elif not lookups:
+        parts.append("Nothing was looked up for this answer.")
+    if not lookups and not before:
+        parts.append("Check any name it suggests before you use it.")
+    elif unchecked:
+        it = "it" if len(unchecked) == 1 else "them"
+        parts.append(
+            f"Not looked up by that exact name: {', '.join(unchecked)}. "
+            f"Check {it} before you use {it}."
+        )
+    elif names and lookups:
+        parts.append(
+            "The assistant looked up every name in this answer. ServiceX doesn't check "
+            "what it says about them: open the list to see what came back."
+        )
+    elif names:
+        parts.append("Every name in it was looked up earlier in this chat.")
+    elif lookups:
+        parts.append(
+            "ServiceX doesn't check what the assistant says about its lookups: open the "
+            "list to see what came back."
+        )
+    return " ".join(parts)
 
 
 def request_page_url(transform: TransformRequest) -> str:

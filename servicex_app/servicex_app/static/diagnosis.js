@@ -25,13 +25,23 @@
     return node;
   }
 
+  function outcome(tool) {
+    if (tool.ok) return tool.cut ? " (long, so the assistant got only a part)" : "";
+    if (tool.error) return " (no answer)";
+    return tool.result ? "" : " (failed)";
+  }
+
   function toolList(tools) {
     const details = element("details", "tools", "");
     details.append(element("summary", "", `Looked up (${tools.length})`));
     const list = document.createElement("ul");
     for (const tool of tools) {
       const item = element("li", "", "");
-      item.append(element("code", "", tool.name), ` ${tool.input}${tool.ok ? "" : " (failed)"}`);
+      item.append(element("code", "", tool.name), ` ${tool.input}${outcome(tool)}`);
+      if (tool.result) {
+        const more = tool.characters > tool.result.length ? " ..." : "";
+        item.append(element("div", "tool-result", tool.result + more));
+      }
       list.append(item);
     }
     details.append(list);
@@ -42,12 +52,10 @@
     const failed = message.status === "failed" ? " failed" : "";
     const node = element("div", `message ${message.role}${failed}`, "");
     node.append(element("div", "message-text", message.content));
-    if (message.tools && message.tools.length) {
-      node.append(toolList(message.tools));
-    } else if (message.role === "assistant" && !failed) {
-      node.append(element("div", "unchecked",
-        "Nothing was looked up for this answer. Check any name it suggests before you use it."));
-    }
+    // An entry can also stand for a server that couldn't be used. The note says so.
+    const lookups = (message.tools || []).filter((tool) => !tool.unavailable);
+    if (lookups.length) node.append(toolList(lookups));
+    if (message.note) node.append(element("div", "lookup-note", message.note));
     return node;
   }
 
