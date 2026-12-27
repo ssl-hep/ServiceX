@@ -10,6 +10,7 @@ import json
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Union
@@ -37,7 +38,7 @@ class Raw:
 @dataclass
 class ToolCall:
     name: str
-    arguments: dict[str, Any]
+    arguments: Union[dict[str, Any], str]
     tokens: Any = 15  # None leaves the usage out
 
 
@@ -50,18 +51,31 @@ class Text:
     refusal: Any = None
 
 
-Step = Union[str, Status, Raw, ToolCall, Text]
+# A list of calls is one step
+Step = Union[str, Status, Raw, ToolCall, list[ToolCall], Text]
 
 
-def _completion(step: Union[ToolCall, Text], model: str) -> dict:
+def _completion(step: Union[ToolCall, list[ToolCall], Text], model: str) -> dict:
     if isinstance(step, ToolCall):
-        call = {"name": step.name, "arguments": json.dumps(step.arguments)}
-        message = {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [{"id": "call_1", "type": "function", "function": call}],
-        }
-        reason, tokens = "tool_calls", step.tokens
+        step = [step]
+    if isinstance(step, list):
+        calls = [
+            {
+                "id": f"call_{uuid.uuid4().hex[:8]}",
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": (
+                        call.arguments
+                        if isinstance(call.arguments, str)
+                        else json.dumps(call.arguments)
+                    ),
+                },
+            }
+            for call in step
+        ]
+        message = {"role": "assistant", "content": None, "tool_calls": calls}
+        reason, tokens = "tool_calls", step[0].tokens
     else:
         message = {"role": "assistant", "content": step.content}
         if step.refusal:

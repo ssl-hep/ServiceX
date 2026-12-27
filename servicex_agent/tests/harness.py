@@ -2,9 +2,11 @@
 converter (`env.client`), the agent with a client of its own from `worker.connect`."""
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -133,6 +135,15 @@ async def agent_process(env, tmp_path, **settings):
     assert code == 0, log.read_text()
 
 
+def readable(history) -> str:
+    """Temporal's history as text, with what its payloads hold, which JSON has as base64"""
+    text = history.to_json()
+    payloads = re.findall(r'"data": "([^"]*)"', text)
+    decoded = [base64.b64decode(p).decode(errors="replace") for p in payloads]
+    assert any(REQUEST_ID in payload for payload in decoded)
+    return "\n".join([text, *decoded])
+
+
 async def start_turn(env, turn=1):
     """For a worker that runs already. Returns the status and Temporal's history."""
     id = f"diagnosis-{uuid.uuid4()}"
@@ -143,7 +154,7 @@ async def start_turn(env, turn=1):
         task_queue=TASK_QUEUE,
     )
     history = await env.client.get_workflow_handle(id).fetch_history()
-    return result["status"], history.to_json()
+    return result["status"], readable(history)
 
 
 def with_llm(llm, **settings):

@@ -31,12 +31,13 @@ from scripted_gateway import (  # noqa: E402
     described,
     not_found,
 )
-from scripted_llm import KEY, ScriptedLlm  # noqa: E402
+from scripted_llm import KEY, ScriptedLlm, ToolCall  # noqa: E402
 
 STEM = "mc20_13TeV:mc20_13TeV.{}.deriv.DAOD_PHYS.e1_{}"
 EXISTS = STEM.format("1.Zee", "p1")
 OLD, NEW = STEM.format("2.Zmumu", "p1"), STEM.format("2.Zmumu", "p2")
 MISSING = STEM.format("9.outage", "p1")
+RIGHT = {OLD: NEW}
 CASES = [
     {
         "id": id,
@@ -60,12 +61,21 @@ def report(name: str, passed: bool, detail: object = "") -> None:
     print(f"{'PASS' if passed else 'FAIL'}  {name}  {'' if passed else detail}")
 
 
-def answer(body: dict) -> str:
-    """The model `good` knows every answer, and `bad` gets them wrong."""
+def answer(body: dict):
+    """The model `good` knows every answer, and `bad` gets them wrong. With tools, `good`
+    looks the names up first."""
     asked = json.dumps(body["messages"])
     name = next(n for n in (EXISTS, OLD, MISSING) if n in asked)
     if body["model"] == "bad":
         return f"`{name}` does not exist. Use:\n\n{name}_tid01_00"
+    if (
+        body.get("tools")
+        and body["messages"][-1]["role"] == "user"
+        and "?" not in (body["messages"][-1]["content"][-1])
+    ):
+        return [
+            ToolCall("rucio_get_did", {"did": n}) for n in {name, RIGHT.get(name, name)}
+        ]
     return {
         EXISTS: f"{EXISTS} exists in Rucio. Submit the request once more.",
         OLD: f"Only the p tag is wrong. Use:\n\n{NEW}",
@@ -135,6 +145,9 @@ def check_loading(command: Commands, edited: Path) -> None:
 def check_prompt(command: Commands) -> None:
     from mlflow import MlflowClient
 
+    text = command("register-prompt tools -m c")
+    report("the one with tools too", "servicex-diagnosis version 1" in text, text)
+
     first, second = (command(f"register-prompt no-tools -m {m}") for m in "ab")
     report("the prompt registers", "version 1" in first, first)
     report("the same text does nothing", "Nothing to do" in second, second)
@@ -148,17 +161,36 @@ def rucio(arguments: dict) -> str:
     return described(did) if did in (EXISTS, NEW) else not_found(did)
 
 
+def with_gateway(command: Commands, gateway: ScriptedGateway) -> Commands:
+    server = {
+        "name": "facility",
+        "url": gateway.url,
+        "token_env": "GATEWAY_TOKEN",
+        "allowed_tools": ["rucio_get_did"],
+    }
+    # As in the file of the trial
+    env = {"TRIAL_MCP_SERVERS": json.dumps([server]), "GATEWAY_TOKEN": TOKEN}
+    return Commands({**command.env, **env}, command.cases)
+
+
+def check_lookups(command: Commands) -> None:
+    run = "run --split dev --repeats 1 --no-mlflow-run"
+    with ScriptedGateway(rucio_get_did=rucio, rucio_add_rule="created") as gateway:
+        text = with_gateway(command, gateway)(run)
+        all_good = {case: ["1/1"] * 6 for case in ("exists", "old-tag", "no-match")}
+        check_scores("with lookups", text, all_good)
+        gateway.listing = HttpError(503)
+        text = with_gateway(command, gateway)(f"{run} --case exists")
+        report("no score without the gateway", "Nothing was scored" in text, text)
+        before = gateway.listed
+        text = with_gateway(command, gateway)(f"{run} --case exists --without-tools")
+        report("unless asked for", "exists 1: ready" in text, text)
+        report("and then it isn't asked", gateway.listed == before)
+
+
 def check_names(command: Commands, edited: Path) -> None:
     with ScriptedGateway(rucio_get_did=rucio, rucio_add_rule="created") as gateway:
-        server = {
-            "name": "facility",
-            "url": gateway.url,
-            "token_env": "GATEWAY_TOKEN",
-            "allowed_tools": ["rucio_get_did"],
-        }
-        # As in the file of the trial
-        env = {"TRIAL_MCP_SERVERS": json.dumps([server]), "GATEWAY_TOKEN": TOKEN}
-        command = Commands({**command.env, **env}, command.cases)
+        command = with_gateway(command, gateway)
         text = command("check-cases --split dev")
         report("the names are as the cases say", "4 of 4" in text, text)
         text = command("check-cases --split dev", edited)
@@ -243,12 +275,14 @@ def main() -> int:
                 check.result()
         with ThreadPoolExecutor(5) as pool:
             names = pool.submit(check_names, command, edited)
+            lookups = pool.submit(check_lookups, command)
             run = "run --split dev --repeats"
             good = pool.submit(command, f"{run} 2 --prompt 1")
             bad = pool.submit(command, f"{run} 1 --model bad --no-mlflow-run")
             unknown = pool.submit(command, f"{run} 1 --model other --prompt 99")
             stale = pool.submit(command, f"{run} 1 --case exists", edited)
         names.result()
+        lookups.result()
         # Without tools nothing is looked up, so no name was found.
         check_scores(
             "good",

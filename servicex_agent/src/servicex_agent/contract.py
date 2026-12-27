@@ -64,7 +64,11 @@ class TurnReply:
     status: str  # TURN_READY or TURN_FAILED
     content: str
     # The lookups behind the answer. The user sees these:
-    # [{"name": "rucio_list_dids", "input": "mc23:foo*", "ok": true}]
+    # {"name": "rucio_list_dids", "input": "mc23:foo*", "ok": true, "result": "<its start>",
+    #  "characters": 45210, "cut": true}. `ok` is false if the tool returned an error.
+    # Without an answer: {"name", "input", "ok": false, "error": "GatewayTimeout"}
+    # A server that couldn't be used, or not to the end:
+    # {"name": "<server>", "input": "", "ok": false, "unavailable": true, "error": "..."}
     tools: list[dict[str, Any]] = field(default_factory=list)
     # The agent's own record of the turn, given back as history. The user never sees it.
     items: Optional[list[Any]] = None
