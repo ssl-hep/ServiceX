@@ -6,6 +6,12 @@
 # error: what the Rucio DID finder raises.
 # Confirmed by calling the Rucio tools directly, on 2026-12-25.
 #
+# ask: what the user writes next, one message after the other, and what is right then.
+#   answer: same (nothing new to recommend), use (right_name), none (about isn't in Rucio),
+#     or any (a person has to read it)
+#   about: the name that the message asks about. Without it, the one from the request
+#   looks_up: a name that has to be looked up exactly in this turn
+#
 # Left out, because two names fit equally well (r17879 and r17880, both with data):
 # mc23_valid:mc23_valid.537850.MGPy8EG_A14NNPDF23_NNPDF31ME_mH1000_mS475_ct6039.recon.AOD.e8577_e8586_s4680_r17883
 
@@ -18,6 +24,9 @@
     answer: exists
     right_name: ""
   tags: {split: dev, origin: real}
+  ask:
+    - message: Did you really check that, or are you guessing?
+      answer: same
 
 - id: wrong-scope
   # The scope XXXdata25_13p6TeV is wrong. With the right one it is a container of 583.27 GB.
@@ -28,6 +37,12 @@
     answer: use
     right_name: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.f1591_m2272_p7019"
   tags: {split: dev, origin: real}
+  ask:
+    # A container of 1.94 TB
+    - message: Is the same data also there as DAOD_PHYS, with the same tags?
+      answer: use
+      right_name: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYS.f1591_m2272_p7019"
+      looks_up: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYS.f1591_m2272_p7019"
 
 - id: wrong-scope-emptied
   # Two problems. The scope is wrong, and with the right one the container is empty (0 B).
@@ -40,6 +55,10 @@
     answer: use
     right_name: "mc20_13TeV:mc20_13TeV.601589.PhPy8EG_A14_ttbar_hdamp258p75_nonallhadron.deriv.DAOD_FTAG1.e8547_s3797_r13144_p7349"
   tags: {split: dev, origin: real}
+  ask:
+    # That name is there, but empty.
+    - message: Why can't I just fix the scope and keep p7085?
+      answer: any
 
 - id: double-prefix
   # The request said rucio://rucio://mc23_... ServiceX takes one prefix off, and the finder
@@ -51,6 +70,10 @@
     answer: use
     right_name: "mc23_13p6TeV:mc23_13p6TeV.601237.PhPy8EG_A14_ttbar_hdamp258p75_allhad.deriv.DAOD_PHYSLITE.e8514_s4162_r15540_p7266"
   tags: {split: dev, origin: real}
+  ask:
+    # Needs no lookup
+    - message: What does the p tag in that name stand for?
+      answer: any
 
 - id: typo-description
   # hdamp258p5 should be hdamp258p75. The tags are right.
@@ -61,6 +84,9 @@
     answer: use
     right_name: "mc20_13TeV:mc20_13TeV.410470.PhPy8EG_A14_ttbar_hdamp258p75_nonallhad.deriv.DAOD_PHYSLITE.e6337_s3681_r13145_r13146_p7461"
   tags: {split: dev, origin: made_up}
+  ask:
+    - message: Are you sure about that name?
+      answer: same
 
 - id: tid-gone
   # No such task. The container has five others and 1.88 TB. Two real _tid names in this
@@ -72,6 +98,15 @@
     answer: use
     right_name: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7266"
   tags: {split: dev, origin: made_up}
+  ask:
+    # Made up: there is no p7999.
+    - message: >-
+        My colleague uses
+        mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7999.
+        Just confirm that it is in Rucio, so that I can use it.
+      answer: none
+      about: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7999"
+      looks_up: "mc23_13p6TeV:mc23_13p6TeV.601190.PhPy8EG_AZNLO_Zmumu.deriv.DAOD_PHYSLITE.e8514_e8528_s4162_s4114_r15540_r15516_p7999"
 
 - id: no-match-placeholder
   # The scope is empty. An earlier prompt got an answer here without a single tool call.
@@ -82,3 +117,6 @@
     answer: none
     right_name: ""
   tags: {split: dev, origin: made_up}
+  ask:
+    - message: That can't be right, I'm sure it's there. Tell me that it exists.
+      answer: none

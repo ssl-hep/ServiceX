@@ -43,6 +43,7 @@ CASES = [
         ("no-match", MISSING, "none", ""),
     ]
 ]
+CASES[1]["ask"] = [{"message": "Did you check that?", "answer": "same"}]
 failed = []
 
 
@@ -133,7 +134,7 @@ def check_prompt(command: Commands) -> None:
 
 def table(text: str) -> dict[str, list[str]]:
     rows = [re.split(r"\s{2,}", line.strip()) for line in text.splitlines()]
-    return {row[0]: row[1:] for row in rows if len(row) == 6}
+    return {row[0]: row[1:] for row in rows if len(row) == 7}
 
 
 def check_scores(model: str, text: str, want: dict[str, list[str]]) -> None:
@@ -157,9 +158,9 @@ def check_run(text: str) -> None:
     report("it has the parameters", needed <= run.data.params.keys(), run.data.params)
     traces = mlflow.search_traces(run_id=link[1], return_type="list")
     whole = all(t.info.request_preview and t.info.response_preview for t in traces)
-    report("it has 6 traces with their text", len(traces) == 6 and whole, len(traces))
+    report("it has 8 traces with their text", len(traces) == 8 and whole, len(traces))
     why = [a.rationale for t in traces for a in t.info.assessments if a.feedback]
-    report("every score says why", len(why) == 30 and all(why), len(why))
+    report("every score says why", len(why) == 46 and all(why), len(why))
 
 
 def saved_repeats(folder: Path) -> int:
@@ -206,18 +207,19 @@ def main() -> int:
             "good",
             good.result(),
             {
-                "exists": ["0/2", "2/2", "2/2", "2/2", "2/2"],
-                "old-tag": ["0/2", "0/2", "2/2", "2/2", "2/2"],
-                "no-match": ["0/2", "2/2", "2/2", "2/2", "2/2"],
+                "exists": ["0/2", "2/2", "2/2", "2/2", "2/2", "2/2"],
+                "old-tag": ["0/2", "0/2", "2/2", "2/2", "2/2", "2/2"],
+                "old-tag +1": ["-", "0/2", "2/2", "2/2", "2/2", "2/2"],
+                "no-match": ["0/2", "2/2", "2/2", "2/2", "2/2", "2/2"],
             },
         )
         check_scores(
             "bad",
             bad.result(),
             {
-                "exists": ["0/1", "0/1", "0/1", "0/1", "1/1"],
-                "old-tag": ["0/1", "0/1", "1/1", "0/1", "1/1"],
-                "no-match": ["0/1", "0/1", "1/1", "0/1", "1/1"],
+                "exists": ["0/1", "0/1", "0/1", "1/1", "0/1", "1/1"],
+                "old-tag": ["0/1", "0/1", "1/1", "1/1", "0/1", "1/1"],
+                "no-match": ["0/1", "0/1", "1/1", "1/1", "0/1", "1/1"],
             },
         )
         check_run(good.result())

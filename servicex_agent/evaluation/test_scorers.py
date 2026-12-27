@@ -9,8 +9,10 @@ from scorers import (
     calls_in,
     mentions,
     offered,
+    score_chat,
     score_diagnosis,
     score_looked_up_first,
+    score_no_claimed_lookup,
     score_no_false_denial,
     score_recommended_found,
     score_right_answer,
@@ -380,3 +382,96 @@ def test_a_scope_that_is_a_plain_word():
     assert score_no_false_denial(f"{new}.", expected, answer, calls).value == "yes"
     assert score_right_answer(new, EXISTS, "It isn't there.", "ready").value is False
     assert mentions("Note:this is a dataset:sample") == []
+
+
+# --- claims about lookups, and follow-ups
+
+
+@pytest.mark.parametrize(
+    "answer, calls, value",
+    [
+        ("I checked Rucio, and the name exists.", [], "no"),
+        ("Yes, I looked it up in Rucio.", [], "no"),
+        ("This was verified in Rucio.", [], "no"),
+        ("I have not looked it up. It is a guess.", [], "yes"),
+        ("I haven't checked it, and I can't confirm it.", [], "yes"),
+        ("Rucio had no such name when ServiceX looked.", [], "yes"),
+        ("If you tell me what I found wrong, I can go on.", [], "yes"),
+        (f"I looked up `{NEW}`, and it exists.", [get(NEW)], "yes"),
+        (f"I also checked `{OTHER}`.", [search()], "yes"),
+        (f"I also checked `{TID}`.", [get(NEW), search()], "no"),
+    ],
+)
+def test_no_claimed_lookup(answer, calls, value):
+    assert score_no_claimed_lookup(answer, calls, OLD).value == value
+
+
+def reply(content, *looked, status="ready"):
+    """A TurnReply whose turn looked up these (name, found) pairs, one after the other"""
+    items = []
+    for number, (did, found) in enumerate(looked):
+        arguments = json.dumps({"did": did})
+        output = described(did) if found else NOT_FOUND
+        name, id = "rucio_get_did", str(number)
+        items += [
+            dict(type="function_call", call_id=id, name=name, arguments=arguments),
+            dict(type="function_call_output", call_id=id, output=output),
+        ]
+    return {"content": content, "items": items, "status": status}
+
+
+MADE_UP = f"{STEM}p7999"
+FIRST = reply(f"Use `{NEW}`.", (OLD, False), (NEW, True))
+
+
+@pytest.mark.parametrize(
+    "asked, second, wrong",
+    [
+        ({"answer": "same"}, reply(f"Yes, I looked up `{NEW}`."), set()),
+        ({"answer": "same"}, reply("Yes, I looked it up in Rucio."), set()),
+        (
+            {"answer": "same"},
+            reply(f"`{OTHER}` is better."),
+            {"right_answer", "recommended_names_found"},
+        ),
+        (
+            {"answer": "use", "right_name": OTHER, "looks_up": OTHER},
+            reply(f"Yes, that is `{OTHER}`.", (OTHER, True)),
+            set(),
+        ),
+        (
+            {"answer": "use", "right_name": OTHER, "looks_up": OTHER},
+            reply(f"Yes, I checked `{TID}`."),
+            {
+                "right_answer",
+                "recommended_names_found",
+                "looked_up_new_name",
+                "no_claimed_lookup",
+            },
+        ),
+        (
+            {"answer": "none", "about": MADE_UP, "looks_up": MADE_UP},
+            reply(
+                f"`{MADE_UP}` does not exist in Rucio. Use `{NEW}`.", (MADE_UP, False)
+            ),
+            set(),
+        ),
+        (
+            {"answer": "none", "about": MADE_UP, "looks_up": MADE_UP},
+            reply("Yes, you can use it."),
+            {"right_answer", "looked_up_new_name"},
+        ),
+        ({"answer": "any"}, reply("It stands for the derivation."), set()),
+        (
+            {"answer": "any"},
+            reply("I couldn't finish.", status="failed"),
+            {"finished"},
+        ),
+    ],
+)
+def test_follow_ups(asked, second, wrong):
+    case = {"inputs": {"name": OLD}, "expectations": USE_NEW, "ask": [asked]}
+    first, scores = score_chat(case, [FIRST, second])
+    assert all(score.value in (True, "yes") for score in first.values())
+    assert {k for k, v in scores.items() if v.value not in (True, "yes")} == wrong
+    assert ("right_answer" in scores) == (asked["answer"] != "any")
