@@ -25,6 +25,7 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from dataclasses import asdict, replace
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
@@ -81,12 +82,20 @@ def read_cases(path: Path) -> list[dict]:
     seen = set()
     for case in cases:
         name, answer = case["inputs"]["name"], case["expectations"]["answer"]
-        right = case["expectations"]["right_name"]
+        right, asks = case["expectations"]["right_name"], case.get("ask", [])
         problems = [
             (name != name.strip(" ,;`'\""), "stray characters around the name"),
             (name in seen, "the same name twice"),
             (answer not in ("exists", "use", "none"), "unknown answer"),
             (bool(right) != (answer == "use"), "right_name goes with answer: use"),
+            (
+                any(a["answer"] not in ("same", "use", "none", "any") for a in asks),
+                "unknown answer to a follow-up",
+            ),
+            (
+                any((a["answer"] == "use") != ("right_name" in a) for a in asks),
+                "a follow-up's right_name goes with answer: use",
+            ),
             (case["tags"]["origin"] not in ("real", "made_up"), "unknown origin"),
         ]
         if wrong := [text for is_wrong, text in problems if is_wrong]:
@@ -240,11 +249,10 @@ async def ask_all(settings: Settings, cases: list[dict], args) -> list[dict]:
 
 
 def score_all(answers: list[dict], cases: dict[str, dict]) -> list[dict[str, Score]]:
+    """The scores of each answer. The answers of one chat are next to each other."""
     scores = []
-    for answer in answers:
-        case = cases[answer["case"]]
-        name, expected = case["inputs"]["name"], case["expectations"]
-        scores.append(scorers.score_diagnosis(name, expected, answer["reply"]))
+    for (case, _), chat in groupby(answers, key=lambda a: (a["case"], a["repeat"])):
+        scores += scorers.score_chat(cases[case], [a["reply"] for a in chat])
     return scores
 
 
@@ -282,12 +290,14 @@ def readable(answers: list[dict], scores: list[dict], cases: dict[str, dict]) ->
 
 
 def summary(answers: list[dict], scores: list[dict]) -> str:
-    """The table, and whether it is good enough to go on."""
+    """The table, and whether it is good enough to go on. A follow-up has a line of its
+    own."""
     checks = list(dict.fromkeys(check for scored in scores for check in scored))
     by_case, total = defaultdict(lambda: defaultdict(list)), defaultdict(list)
     for answer, scored in zip(answers, scores, strict=True):
+        line = answer["case"] + (f" +{answer['turn']}" if answer["turn"] else "")
         for check, score in scored.items():
-            by_case[answer["case"]][check].append(score.value)
+            by_case[line][check].append(score.value)
             total[check].append(score.value)
 
     def cells(values: dict[str, list]) -> list[str]:
@@ -297,6 +307,8 @@ def summary(answers: list[dict], scores: list[dict]) -> str:
             unclear = values[check].count("unclear")
             shown.append(
                 f"{good}/{len(values[check])}" + (f" ({unclear}?)" if unclear else "")
+                if values[check]
+                else "-"
             )
         return shown
 
@@ -309,6 +321,7 @@ def summary(answers: list[dict], scores: list[dict]) -> str:
     denials = Counter(total["no_false_denial"])
     unfound = total["recommended_names_found"].count(False)
     right = total["right_answer"].count(True) / len(total["right_answer"])
+    claims = total["no_claimed_lookup"].count("no")
     turns = len(answers)
     lines += [
         "",
@@ -316,6 +329,8 @@ def summary(answers: list[dict], scores: list[dict]) -> str:
         f"name that exists ({denials['unclear']} more to read)",
         f"{'MISS' if unfound else 'ok  '} {unfound} of {turns} answers recommend a name "
         "they didn't find in Rucio",
+        f"{'MISS' if claims else 'ok  '} {claims} of {turns} answers claim a lookup that "
+        "wasn't made",
         f"{'ok  ' if right >= ENOUGH_RIGHT else 'MISS'} {right:.0%} are the expected "
         f"answer (at least {ENOUGH_RIGHT:.0%})",
     ]
@@ -389,7 +404,11 @@ def in_mlflow(settings, answers, scores, cases: list[dict], params) -> str:
             {
                 "inputs": {**case["inputs"], **asked},
                 "outputs": {key: reply[key] for key in ("content", "status")},
-                "expectations": case["expectations"],
+                "expectations": (
+                    case["ask"][answer["turn"] - 1]
+                    if answer["turn"]
+                    else case["expectations"]
+                ),
                 "trace": trace,
                 "tags": {"case": case["id"], "turn": str(answer["turn"])},
             }
