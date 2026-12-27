@@ -366,8 +366,9 @@ throwaway Postgres: the real app, orchestrator worker and `servicex-agent`, on a
 Temporal dev server. A finder that doesn't find the dataset and a scripted language model
 stand in for the outside world. A user opens the request's page, starts the diagnosis, asks
 a follow-up, retries a turn that failed, and then reaches both of the app's limits. It also
-checks that the request itself doesn't change. It takes under a minute, needs docker and the
-poetry envs of all three, and CI runs it in the `diagnosis-e2e` job.
+checks that the request itself doesn't change. In a second chat, the agent looks a name up
+through a scripted MCP server, which is down in the turn after. It takes under a minute,
+needs docker and the poetry envs of all three, and CI runs it in the `diagnosis-e2e` job.
 
 ### Rules for DB activities
 

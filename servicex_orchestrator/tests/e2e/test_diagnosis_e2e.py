@@ -1,10 +1,12 @@
 """A diagnosis end to end on a real Postgres: a lookup fails, a user clicks, reads the
-answer, asks again, has a turn fail and retries it, until the limits stop them.
+answer, asks again, has a turn fail and retries it, until the limits stop them. In a second
+chat, the agent looks a name up through an MCP server, which then goes down.
 
-The app, the orchestrator's worker and servicex-agent are the real ones, each with its own
-Temporal client. The language model is the agent's scripted one, and the DID finder raises
-the real finder's error. The user's requests are those of static/diagnosis.js; the script
-itself isn't run. The request is put into the database, not submitted.
+The app, the orchestrator's worker and servicex-agent are the real ones, each with its
+own Temporal client. The language model and the MCP server are the agent's scripted
+ones, and the DID finder raises the real finder's error. The user's requests are those
+of static/diagnosis.js; the script itself isn't run. The request is put into the
+database, not submitted.
 
 Run it with scripts/diagnosis-e2e-test.sh, which sets up the database and the env:
 CONTRACT_ADMIN_URL, CONTRACT_ORCHESTRATOR_URL, E2E_APP_DIR (servicex_app) and
@@ -12,6 +14,7 @@ E2E_AGENT_DIR (servicex_agent).
 """
 
 import asyncio
+import contextlib
 import http.cookiejar
 import json
 import os
@@ -49,6 +52,9 @@ pytestmark = [
 DID = "mc23_13p6TeV:mc23_13p6TeV.801167.Py8EG_A14NNPDF23LO_jj_JZ2.deriv.DAOD_PHYSLITE"
 SELECTION = "(planted (selection))"
 KEY = "sk-planted-e2e-key"
+# What the agent's scripted MCP server accepts, and the one dataset that it knows
+GATEWAY_TOKEN = "gw-planted-token-0123456789"
+EXISTS = "mc23:right.name"
 
 
 @activity.defn(name="lookup_dataset")
@@ -136,9 +142,9 @@ def llm(state_dir):
         yield f"http://127.0.0.1:{port}/v1", asked
 
 
-@pytest.fixture(scope="module")
-def agent(temporal, llm, state_dir):
-    """servicex-agent as in its image. Yields its log."""
+@contextlib.contextmanager
+def running_agent(temporal, llm, log, **settings):
+    """servicex-agent as in its image"""
     env = {
         "PYTHONPATH": "src",
         "PYTHONUNBUFFERED": "1",
@@ -149,14 +155,32 @@ def agent(temporal, llm, state_dir):
         "LLM_API_KEY": KEY,
         # Whatever the developer's shell has set
         "MLFLOW_TRACKING_URI": "",
+        "AGENT_MCP_SERVERS": "",
         "AGENT_STUB": "",
         "AGENT_LLM_SEND": "minimal",
+        **settings,
     }
     args = ["poetry", "run", "python", "-m", "servicex_agent.worker"]
-    log = state_dir / "agent.log"
     with process(args, AGENT_DIR, env, log) as running:
         wait_for_log(log, "Polling", running)
+        yield
+
+
+@pytest.fixture
+def agent(temporal, llm, state_dir):
+    """An agent without MCP servers. Yields its log."""
+    log = state_dir / "agent.log"
+    with running_agent(temporal, llm, log):
         yield log
+
+
+@contextlib.contextmanager
+def running_gateway(port, called, log):
+    """The scripted MCP server, which writes the calls it gets to a file"""
+    args = ["poetry", "run", "python", "tests/scripted_gateway.py", str(port)]
+    with process([*args, str(called)], AGENT_DIR, {}, log) as running:
+        wait_for_port(port, running)
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -173,6 +197,8 @@ def app_url(temporal, state_dir):
         AGENT_LLM_MODEL="scripted",
         AGENT_LLM_OPERATOR="the e2e test",
         AGENT_LLM_SEND="minimal",
+        # Only the agent of the test with lookups has it
+        AGENT_MCP_SERVERS=[{"name": "e2e-gateway", "host": "127.0.0.1"}],
         AGENT_MESSAGES_PER_DIAGNOSIS=2,
         # The diagnosis and one retry
         AGENT_DIAGNOSES_PER_USER_PER_HOUR=2,
@@ -322,3 +348,66 @@ async def test_a_diagnosis(temporal, orchestrator, agent, app_url, llm, seed):
     log = agent.read_text()
     for secret in (KEY, DID, "Is it the tag?", "A scripted answer"):
         assert secret not in log
+
+
+async def test_lookups(temporal, orchestrator, app_url, llm, state_dir, seed):
+    request_id = await failed_request(temporal, orchestrator, seed)
+    before = await request_row(seed, request_id)
+    port, called = free_port(), state_dir / "called.jsonl"
+    server = {
+        "name": "e2e-gateway",
+        "url": f"http://127.0.0.1:{port}/mcp",
+        "allowed_tools": ["rucio_get_did"],
+        "token_env": "AGENT_MCP_TOKEN_0",
+    }
+    log = state_dir / "agent-with-lookups.log"
+    user = Browser(app_url)
+
+    with running_agent(
+        temporal,
+        llm,
+        log,
+        AGENT_MCP_SERVERS=json.dumps([server]),
+        AGENT_MCP_TOKEN_0=GATEWAY_TOKEN,
+    ):
+        with running_gateway(port, called, state_dir / "gateway.log"):
+            page = await user.open_page(request_id)
+            assert "<strong>e2e-gateway</strong> at 127.0.0.1" in page
+            assert (await user.post())[0] == 202
+            diagnosis = await user.wait_for_turn(0)
+            [first] = diagnosis["messages"]
+            assert first["tools"] == []
+            assert first["note"].startswith("Nothing was looked up for this answer.")
+
+            await user.post("/messages", message=f"!lookup {EXISTS}")
+            diagnosis = await user.wait_for_turn(1)
+            assert last(diagnosis) == ("ready", 1, "assistant", f"Use {EXISTS}")
+            found = diagnosis["messages"][-1]
+            [lookup] = found["tools"]
+            assert (lookup["name"], lookup["input"]) == ("rucio_get_did", EXISTS)
+            assert lookup["ok"] and "right.name" in lookup["result"]
+            assert found["note"].startswith("The assistant looked up every name")
+
+        # The gateway is down: the turn still answers, without tools, and says so
+        await user.post("/messages", message=f"!lookup {EXISTS}")
+        diagnosis = await user.wait_for_turn(2)
+        state, turn, _, content = last(diagnosis)
+        assert (state, turn) == ("ready", 2) and "scripted answer" in content
+        down = diagnosis["messages"][-1]
+        assert [t["name"] for t in down["tools"] if t["unavailable"]] == ["e2e-gateway"]
+        assert down["note"].startswith("The lookup service couldn't be used")
+
+    # The model was offered the allowed tool only, and none once the gateway was down
+    asked = [json.loads(line) for line in llm[1].read_text().splitlines()][-4:]
+    offered = [
+        [tool["function"]["name"] for tool in request.get("tools") or []]
+        for request in asked
+    ]
+    assert offered == [["rucio_get_did"]] * 3 + [[]]
+    calls = [json.loads(line) for line in called.read_text().splitlines()]
+    assert calls == [["rucio_get_did", {"did": EXISTS}]]
+
+    assert await request_row(seed, request_id) == before
+    for secret in (KEY, GATEWAY_TOKEN, EXISTS, DID, "Use mc23"):
+        assert secret not in log.read_text()
+    assert GATEWAY_TOKEN not in json.dumps([asked, diagnosis])
