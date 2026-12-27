@@ -192,7 +192,7 @@ def chat_limit(turn: int) -> Optional[str]:
 # A dataset's name with its scope, or an official one without it. `*` only finds patterns,
 # to leave them out.
 _NAME = re.compile(
-    r"(?<![\w.:*/-])[A-Za-z][\w.-]*:[\w*][\w.*-]*|(?<![\w.:*-])\w+(?:\.[\w*-]+){3,}"
+    r"(?<![\w.:*/-])[A-Za-z][\w.-]*:[\w*][\w.*-]*|(?<![\w.:*-])[A-Za-z]\w*(?:\.[\w*-]+){3,}"
 )
 
 _GATEWAY_PROBLEMS = {

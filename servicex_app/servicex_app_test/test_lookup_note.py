@@ -37,6 +37,7 @@ def down(error):
         (f"rucio://{BARE}", [BARE]),
         ("Write it as scope:name. Note: see https://rucio.cern.ch/a.b.c.d_1", []),
         ("Search for mc23_13p6TeV:mc23_13p6TeV.601237.* first", []),
+        ("Files through _000017.pool.root.1", []),
         ("The tag e8514_p7266 at 10:30, e.g. DAOD_PHYS", []),
     ],
 )
