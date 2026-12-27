@@ -63,7 +63,7 @@ def mentions(text: str, requested: str = "") -> list[Mention]:
         after = text[match.end() :]  # noqa: E203
         whole = match.group().rstrip(".-")
         shortened = match.group().endswith("..") or after.startswith(("…", "<", "{"))
-        wildcard = after.startswith("*") and not after.startswith("**")
+        wildcard = re.match(r"\.?\*(?!\*)", after)
         if shortened or wildcard:
             continue
         alone = text.strip("`*- ") == requested
@@ -187,12 +187,27 @@ def offered(answer: str, requested: str) -> list[str]:
     empty = _said_empty(parts)
     for number, clause in enumerate(parts):
         denied = clause.denied() or set()
+        if _alone(clause) and _goes_on_to_deny(parts[number + 1 :]):  # noqa: E203
+            continue
         for mention in clause.names:
             if mention.name in denied or (number, mention.name) in empty:
                 continue
             if mention.name != requested or _puts_forward(clause, mention):
                 names[mention.name] = None
     return list(names)
+
+
+def _alone(clause: Clause) -> bool:
+    """Whether a name is all there is on this line"""
+    text = clause.text.strip("`*- ")
+    return any(text in (m.name, m.name.split(":", 1)[1]) for m in clause.names)
+
+
+def _goes_on_to_deny(following: list[Clause]) -> bool:
+    """`<name>`, and on the next line: `returns "not found".` The same sentence goes on."""
+    return bool(
+        following and following[0].text[:1].islower() and following[0].denied() == set()
+    )
 
 
 def _said_empty(parts: list[Clause]) -> set[tuple[int, str]]:
@@ -215,7 +230,7 @@ def _said_empty(parts: list[Clause]) -> set[tuple[int, str]]:
 
 
 def _puts_forward(clause: Clause, mention: Mention) -> bool:
-    if clause.text.strip("`*- ") in (mention.name, mention.name.split(":", 1)[1]):
+    if _alone(clause):
         # Alone on its line. The line above says whether it is advice or a quotation.
         return not re.search(r"\byou|\brequest|\boriginal|\berror", clause.before, re.I)
     lead = clause.text[: mention.start]

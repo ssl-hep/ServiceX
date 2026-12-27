@@ -121,6 +121,15 @@ async def serve(settings: Settings) -> None:
             logger.info(
                 "Prompt and traces: %s", settings.mlflow_tracking_uri or "no MLflow"
             )
+            for server in settings.mcp_servers:
+                logger.info(
+                    "Looking things up with %s at %s: %s",
+                    server.name,
+                    server.host,
+                    ", ".join(server.allowed_tools),
+                )
+            if not settings.mcp_servers:
+                logger.info("No MCP servers, so nothing can be looked up")
         await stopping
         logger.info("Shutdown requested, finishing the open turns")
 

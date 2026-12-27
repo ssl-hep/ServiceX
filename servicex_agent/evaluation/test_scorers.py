@@ -47,6 +47,16 @@ def search(at: int = 1) -> Call:
 # --- which names an answer offers
 
 
+def test_a_name_on_its_own_line_can_be_denied_on_the_next():
+    answer = (
+        f'No, it is not in Rucio. The exact name\n\n{OTHER}\n\nreturns "not found".'
+    )
+    assert offered(answer, OLD) == []
+    assert offered(f"Use this name:\n\n{NEW}\n\nThe old one was not found.", OLD) == [
+        NEW
+    ]
+
+
 def test_names_are_read_whole():
     text = f"Use **{NEW}**, not `{OLD}`."
     assert [m.name for m in mentions(text)] == [NEW, OLD]
@@ -57,6 +67,7 @@ def test_names_are_read_whole():
     [
         "Note: the time was 10:30, see https://example.org:8080/a.b",
         "I searched for `mc20_13TeV:mc20_13TeV.700320.*`",
+        "A search for mc20_13TeV.700320.Sh_2211_Zee.deriv.DAOD_PHYS.* lists it",
         "It looks like mc20_13TeV:mc20_13TeV.<number>.name",
         "The names start with mc20_13TeV.700320.Sh_2211_Zee",
         "I shortened it: mc20_13TeV:mc20_13TeV.700320.Sh...",
