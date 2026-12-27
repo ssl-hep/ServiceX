@@ -6,8 +6,9 @@ answers the user's questions about them. See section 8 of
 
 It asks a language model through any Chat Completions endpoint, with the
 [OpenAI Agents plugin](https://pypi.org/project/temporalio-openai-agents/) for Temporal.
-It has no tools yet, so an answer is only a guess from what the request says, and the prompt
-makes the model say so.
+With `AGENT_MCP_SERVERS`, the model can look things up through a facility's MCP servers, such
+as a gateway to Rucio and AMI. Without them, or while they can't be used, an answer is only a
+guess from what the request says, and the prompt makes the model say so.
 
 It polls the `servicex-agent` task queue and hosts one workflow:
 
@@ -37,20 +38,60 @@ does have the chat, for as long as the namespace keeps it.
 |---|---|
 | `question.py` | What of the request the model gets, and what of the chat |
 | `prompt.py`, `prompts/` | Its instructions |
-| `limits.py` | What a turn may use, and which failed calls get another try |
+| `limits.py` | What a turn may use, which failed calls get another try, and how much of a result the model gets |
+| `lookups.py` | In the workflow: which tools a turn has, when it stops offering them, and what the page gets about each lookup |
+| `gateway.py` | In the worker: the MCP client. It holds the token, offers and calls the allowed tools only, cuts results, and drops the text of errors |
 | `failures.py` | Why a turn can fail, and what the user then reads |
-| `llm.py` | The client. It drops the text of error responses and follows no redirect |
+| `llm.py` | The language model's client. It drops the text of error responses and follows no redirect |
+| `http_errors.py` | What both clients read from an HTTP error |
 | `tracing.py` | What goes to MLflow |
 | `privacy.py` | What the libraries may log. Imported before they are |
 
-## The prompt and MLflow
+## Lookups
 
-There is one prompt per case. The agent has no tools yet, so it uses
-`src/servicex_agent/prompts/no_tools.md`. With MLflow, `servicex-diagnosis-no-tools` with
-the alias `production` takes its place. The agent never loads `servicex-diagnosis`: that is
-the prompt for a turn with tools, and it orders lookups.
+`AGENT_MCP_SERVERS` is a JSON list. The chart makes it from `agent.mcpServers`:
 
-A chat keeps the prompt version of its first answer when the alias moves. If MLflow can't
+```json
+[{"name": "my-gateway", "url": "https://mcp.example.org/mcp", "token_env": "AGENT_MCP_TOKEN_0",
+  "allowed_tools": ["rucio_get_did", "rucio_list_dids"]}]
+```
+
+`token_env` names the variable that holds the token, so the token isn't in the list. Leave it out
+for a server without one. The worker reads both when it starts.
+
+- **All users look things up as the token's owner,** and see what that person may see. Give it
+  read permissions only.
+- **Allow only tools that read.** The model never sees another tool of the server, also not one
+  that is added later, and the agent refuses to call it.
+- **What a tool returns is data to the model.** The first `AGENT_TOOL_RESULT_CHARS` characters
+  reach it, and the first 200 the page. What is cut is never in Temporal's history.
+- **A turn has 30 lookups at most.**
+
+A server that fails never ends a turn:
+
+| What happens | What the turn does |
+|---|---|
+| It can't be reached, is slow, busy, refuses the token, or offers no allowed tool | It answers without that server's tools. With no server left, it uses the prompt without tools, and the page says why |
+| One lookup gets no answer | The model reads that this says nothing about the name. A busy server gets one more try, a slow one doesn't |
+| It refuses the token halfway, or three steps in a row get no answer | No more lookups there. The model answers from what it has |
+
+The log then has the server's name and the kind of failure (`GatewayDenied`, `GatewayBusy`,
+`GatewayTimeout`, `GatewayUnavailable` or `GatewayNoTools`), and never what was looked up.
+
+## The prompts and MLflow
+
+There is one prompt per case, chosen in each turn:
+
+| The turn | In the image (`src/servicex_agent/prompts/`) | In MLflow, with the alias `production` |
+|---|---|---|
+| can look things up | `with_tools.md` | `servicex-diagnosis` |
+| can't | `no_tools.md` | `servicex-diagnosis-no-tools` |
+
+MLflow's version is used if there is one. So before you set `AGENT_MCP_SERVERS`, check that
+`production` of `servicex-diagnosis` is a version made for this agent, or not there at all.
+
+A chat keeps the prompt version of its first answer when the alias moves. If that answer had no
+tools and a later one does, the later one uses the version that the alias has then. If MLflow can't
 be reached, the turn uses the prompt in the image, and its trace says so in
 `servicex.prompt_version`.
 
@@ -59,6 +100,20 @@ Each turn is one trace. Once the reply is saved, the agent tags it with
 and `.agent_version`. A trace holds what the model got and answered, so with
 `AGENT_LLM_SEND=minimal` there is no title, selection or log in it. MLflow keeps a trace
 after ServiceX has deleted the request. Nothing about MLflow can make a turn fail.
+
+With MCP servers there is more to tune them by. The trace has the descriptions of the tools and
+each call with its arguments and result, and these tags, all starting with `servicex.`:
+
+| Tag | |
+|---|---|
+| `mcp_servers` | Each server, with the version it reports |
+| `tools` | Whether the turn had tools |
+| `mcp_problems` | What went wrong with a server |
+| `lookups`, `lookups_unanswered`, `results_cut` | How many |
+| `llm_calls`, `tokens` | What the turn used |
+
+A tool's span has `servicex.mcp_server`, `servicex.error`, and the result's length before and
+after it was cut (`servicex.result_characters`, `servicex.result_characters_shown`).
 
 ## Configuration
 
@@ -74,10 +129,12 @@ after ServiceX has deleted the request. Nothing about MLflow can make a turn fai
 | `AGENT_LLM_CALLS_PER_TURN` | `12` | Including attempts that fail |
 | `AGENT_TOKENS_PER_TURN` | `100000` | Input and output of all calls |
 | `AGENT_SECONDS_PER_TURN` | `300` | From 30 to 720 |
+| `AGENT_MCP_SERVERS` | | MCP servers for lookups, see above. Not with `AGENT_STUB` |
+| `AGENT_TOOL_RESULT_CHARS` | `20000` | What the model gets of one result, from 1000 to 100000 |
 | `MLFLOW_TRACKING_URI` | | MLflow for the prompt and the traces. Empty for neither |
 | `MLFLOW_EXPERIMENT_ID` | `0` | Gets the traces |
 | `MLFLOW_TRACKING_USERNAME`, `MLFLOW_TRACKING_PASSWORD` or `MLFLOW_TRACKING_TOKEN` | | Its login, if it needs one |
-| `AGENT_PROMPT_NAME` | `servicex-diagnosis` | The prompt is `<this>-no-tools` |
+| `AGENT_PROMPT_NAME` | `servicex-diagnosis` | The prompt with tools. The other one is `<this>-no-tools` |
 | `AGENT_PROMPT_ALIAS` | `production` | |
 | `AGENT_VERSION` | | Goes into the traces |
 | `AGENT_STUB` | `false` | Instead of a language model, answer with canned text (`src/servicex_agent/stub.py`), for tests and for work on the page |
@@ -98,7 +155,8 @@ poetry run flake8
 
 The tests run on Temporal's time-skipping server, with the orchestrator's activities
 replaced by an in-memory fake (`tests/harness.py`), and against a scripted language model
-(`tests/scripted_llm.py`) and MLflow (`tests/fake_mlflow.py`).
+(`tests/scripted_llm.py`), MCP server (`tests/scripted_gateway.py`) and MLflow
+(`tests/fake_mlflow.py`).
 
 `scripts/ask.py` asks the real workflow and a real language model about a dataset name or a
 file of cases, without the rest of ServiceX. Use it to try a model or a change to the

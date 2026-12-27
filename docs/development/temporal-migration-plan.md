@@ -631,11 +631,13 @@ replicas.
 
 ## 8. Agent-assisted diagnosis
 
-> Status: implemented up to step 4 of §8.10, and off by default (`agent.enabled`). Users see
+> Status: implemented up to step 5 of §8.10, and off by default (`agent.enabled`). Users see
 > the real lookup error, can ask for a diagnosis on the request's page and chat about it. An
-> LLM answers **from the snapshot alone: it can't look anything up yet,** and says so. The
-> MCP gateway (§8.5, "Tools"), the thumbs up and down (§8.7) and the zero files of §8.2 are
-> still the design. The rest describes what was built, and says what is left.
+> LLM answers. It looks names up through the MCP servers in `agent.mcpServers`, and without
+> any it answers from the snapshot alone and says so. **Not yet run on a cluster with a
+> gateway, and ServiceX has no account of its own on ours (§13).** The thumbs up and down
+> (§8.7) and the zero files of §8.2 are still the design. The rest describes what was built,
+> and says what is left.
 > It covers the integration only. The prompts, and what makes a good suggestion, come
 > later. The first case is a failed dataset lookup; §8.10 lists the later ones.
 
@@ -906,18 +908,19 @@ gave the right name, but also said that nothing was wrong with the request.
   is now 12, and includes that one and every failed attempt.
 - `glm-5.4` took 17 seconds per turn at the median and 89 at most.
 
-This is a small set: ten cases, six of them real. It has no "no files" case (§8.2) and no
-follow-up questions. The nine held-out runs are three cases.
+This is a small set: ten cases, six of them real. It has no "no files" case (§8.2), and the
+trial had no follow-up questions. The nine held-out runs are three cases.
 
 Decided: ServiceX does not check suggested names itself. The prompt tells the model to look up
 the user's exact name first, and any other name before recommending it, which needs
-`rucio_get_did` among the allowed tools. The prompt is `trials/agents_sdk/trial/prompt.md`, the
-same text as version 4 in our MLflow. Its section on ATLAS names is what other experiments
+`rucio_get_did` among the allowed tools. The prompt is
+`servicex_agent/src/servicex_agent/prompts/with_tools.md`. It began as the trial's, version 4 in
+our MLflow, and asks for plain text instead of Markdown, which the page doesn't show. Its section on ATLAS names is what other experiments
 would replace.
 
 **Without tools the agent needs another prompt.** Version 4 orders a lookup before anything
-else, so without tools a model has to disobey it or make the lookup up. That happens in step 4,
-at sites without a gateway, and whenever the gateway is down. So there is one prompt per case:
+else, so without tools a model has to disobey it or make the lookup up. That happens at sites
+without a gateway, and whenever the gateway is down. So there is one prompt per case:
 `servicex-diagnosis` with tools, and `servicex-diagnosis-no-tools` without. The second one lets
 the model compare the parts of the name with each other and with the error, call every
 suggested name a guess, and say how to check it. The code adds a last line that says the same
@@ -961,10 +964,10 @@ offer the same.
   replication rules. Two layers keep them out:
   - The gateway token is restricted to read permissions. This is the real barrier.
   - Our own list of allowed tools: `rucio_get_did`, `rucio_list_dids`,
-    `rucio_list_content`, `rucio_list_parent_dids`, `rucio_list_did_rules`,
-    `ami_get_dataset_info`, `ami_list_datasets` and `ami_get_dataset_prov`, say. A tool
-    the gateway adds later stays out until a site allows it. The deployed names may
-    differ; only a signed-in user can list them.
+    `rucio_list_parent_dids`, `ami_get_dataset_info`, `ami_get_datasets_info`,
+    `ami_list_datasets` and `ami_get_dataset_prov`. A tool the gateway adds later stays out
+    until a site allows it. We left out `rucio_list_did_rules`: we expect it to return the
+    account names of other people.
 - **Identity is the main open issue** (§13). A gateway token acts as the person who made
   it, and its docs describe no service accounts.
   - Someone must sign in to create the token, which lasts 90 days by default. A token
@@ -974,17 +977,31 @@ offer the same.
   - So ServiceX needs its own account there, with a grid certificate, agreed with the AF
     team. For the trial, one developer's own token is enough.
   - Rate limits are per account, so all ServiceX users share one allowance.
-- **A gateway outage must not end the diagnosis.** A failed call goes back to the LLM as an
-  error. If the tools can't be listed at all, the turn runs without them.
+- **A gateway outage must not end the diagnosis.** If a server can't list its tools within 10
+  seconds, at the second try, the turn runs without them. A lookup without an answer goes back
+  to the LLM as just that, in our own words: the SDK's text is "Please try again", which only
+  asks for the same timeout. When a server refuses the token, or three steps in a row get no
+  answer, the turn offers its tools no more. `servicex_agent/README.md` has the whole table.
+- **The token shows its owner's view to everybody who can read a diagnosis.** With `app.auth`
+  off, that is anyone who can open the site. What it finds also goes to whoever runs the LLM,
+  to MLflow and to Temporal's history, and the gateway logs every search as its owner's.
+- **Our own MCP client** (`gateway.py`) wraps the SDK's. The plugin copies a server's error text
+  into Temporal's history, and the MCP library logs responses that it can't parse. Ours replaces
+  the text, silences those loggers, drops a token that a server quotes back, and follows no
+  redirect.
+- **Results are cut before Temporal sees them,** at 20,000 characters (`toolResultChars`), and
+  the LLM reads how much is missing. The largest one in the `dev` cases had about 14,000. Later
+  in the chat, old results go first when it gets too long, and then old messages.
 - A site with no gateway, or with a model that calls tools poorly, leaves the server list
   empty. The LLM then works from the snapshot alone.
 - Dataset names, metadata and logs are untrusted text that could try to steer the model.
   With read-only tools, the worst result is a bad suggestion.
 
 **Limits per turn** (`agent.limits`): 12 LLM calls, 100,000 tokens and 5 minutes. Failed
-attempts count, at most three per call. The last call is kept for an answer without tools. A
-turn that reaches a limit fails, says which one, and can be retried. For step 5: the size of
-each tool result.
+attempts count, at most three per call. The last call, the tokens for it and one minute are kept
+for an answer without tools. A turn that reaches a limit fails, says which one, and can be
+retried. The limits were chosen without tools, but they hold: in 98 answers to the `dev` cases,
+`glm-5.4` needed at most 8 calls, 54,000 tokens and 61 seconds, and made at most 7 lookups.
 
 **When the LLM fails,** the user reads what happened and whether a retry can help: it is down
 or slow, it is busy, or it refuses the key, which only the admins can fix.
@@ -1006,8 +1023,13 @@ traces hold what the LLM got (§8.8).
   finished request while its diagnosis is pending.
 - **Request page:** the error, the "Diagnose this" button, then the diagnosis and the chat.
   Above the button it says what is sent, to which model and who runs it
-  (`agent.llm.operator`), and that a copy is kept if MLflow is on. Under an answer without
-  lookups it says that nothing was looked up.
+  (`agent.llm.operator`), and that a copy is kept if MLflow is on. With a gateway, it also says
+  that dataset names and words from the chat can go there, under ServiceX's account.
+- **Under an answer** are its lookups, and one sentence. It names every dataset in the answer
+  that no lookup in this chat asked for by that exact name. If all were looked up, it says that
+  ServiceX doesn't check what the assistant says about them. If nothing was looked up, it says
+  that, and why if a server failed. The app writes it (`lookup_note` in `diagnosis.py`) by
+  comparing the text with the list of lookups, so it can miss a name written in an unusual way.
 - **Status endpoint:** `"diagnosis": {"state": "ready"}`, for the submitter and admins. For
   anyone else the field isn't there.
 - **Python client:** many users never open the dashboard. `failure-info` ends with the
@@ -1029,7 +1051,9 @@ or the agent is off; `429` if the user has used up this hour's diagnoses; and `5
 Temporal can't be reached. The turn then shows as failed and can be retried.
 
 - The page shows which tools ran, so the user can judge the answer. It gets a list made for
-  it (`tools`), never the SDK's own record (`items`), which holds raw results.
+  it (`tools`), never the SDK's own record (`items`), which holds raw results. The list has the
+  first 200 characters of each result: only there can a user see that a suggested name came back
+  as "not found".
 - **One turn at a time.** The POST locks the diagnosis row, and the `UNIQUE` constraints
   back it up. Of several clicks at once, one gets a `202` and the others a `409`.
 - **Access:** the submitter and admins, by session or API token, on the page, the API and the
@@ -1125,7 +1149,8 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
 
 - An activity in `servicex-agent` loads `prompts:/<name>@production` at turn 0, where the name
   is that of the prompt with or without tools (§8.5). The
-  diagnosis keeps that version for the whole chat. Moving the alias changes new diagnoses
+  diagnosis keeps that version for the whole chat. It has room for one: if turn 0 had no tools
+  and a later turn does, that turn follows the alias. Moving the alias changes new diagnoses
   within about a minute (the client's cache), with no deployment.
 - If MLflow can't be reached, or has no such prompt, turn 0 uses the prompt in the image.
   `prompt_version` records which one it was, as `<name>/<version>` or `built-in-<hash>`. If
@@ -1142,18 +1167,18 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
 
 **Evaluation.** Runs outside Temporal, with `mlflow.genai.evaluate`.
 
-- **Built in the trial:** `trials/agents_sdk/evaluation.py`. It asks each question through the
-  trial's own worker and workflow, waits for the traces, and scores those. **Since step 4 that
-  is no longer what runs in production:** `servicex_agent` has its own workflow, limits and
-  question. Point the evaluation at it before the next change of prompt or model.
-- **The cases** are in `cases.yaml`: ten names, six from real failures, each with one right
-  answer that we looked up in Rucio ourselves. A command copies them to the MLflow dataset
+- **`servicex_agent/evaluation/evaluate.py`** asks each question through the agent's real worker
+  and workflow, waits for the traces, and scores the answers. It began in the trial. It is a `uv`
+  project of its own, because the full `mlflow` package would change the agent's dependencies.
+- **The cases** are in `servicex_agent/evaluation/cases/`: ten names, six from real failures, each
+  with one right answer that we looked up in Rucio ourselves, and a follow-up question. A command copies them to the MLflow dataset
   `servicex-diagnosis-cases`. Seven are for tuning (`dev`). Three are held out and run once,
   with the final version.
 - **Rucio changes,** so a command looks every name up again before a run. Recorded tool
   results would make runs repeatable; we haven't built that.
 - **Scores are plain code, with no LLM judge:** was the exact name looked up first, was every
-  recommended name found, does it deny a name that exists, is it the expected answer. They
+  recommended name found, does it deny a name that exists, does it claim a lookup that it didn't
+  make, is it the expected answer. They
   read free text, so they make mistakes. Three real answers in a row were marked wrong
   because the scorer didn't take `opendata` for a scope. Read the answers, not only the
   scores.
@@ -1171,8 +1196,9 @@ never gets credentials for MLflow's database, and MLflow never gets any for ours
   arguments, or return too much.
 - It doesn't hold the MCP server's name or version. We tag each trace with the ServiceX
   version, and with the server's name and, if it reports one, its version. Otherwise
-  "before" and "after" a change can't be compared.
-- We cut large results before the LLM sees them (§8.5), so also record the original size.
+  "before" and "after" a change can't be compared. More tags count the lookups, those without
+  an answer, those that were cut, the LLM calls and the tokens.
+- We cut large results before the LLM sees them (§8.5). Each tool's span has the original size.
 - MLflow has ready-made judges for tool calls, `ToolCallCorrectness` and
   `ToolCallEfficiency`. They use an LLM, so they are a guide, not a test.
 - What we learn about the UChicago gateway goes to the AF team, who run it.
@@ -1244,8 +1270,9 @@ of our tables, and we build no page for reviewing what the agent did.
 - **Canned answers are an explicit setting,** `agent.stub.enabled`, for tests and for work on
   the page, which then says so. With neither an LLM nor the stub, or with both, the chart
   refuses to render and the worker refuses to start.
-- Helm, for step 5: `agent.mcpServers`, a list of `name`, `url`, `existingSecret` and
-  `allowedTools`.
+- `agent.mcpServers` is a list of `name`, `url`, `existingSecret` and `allowedTools`. The app gets
+  only each server's name and host, for the page. The stub can't have any.
+- Lookups needed no migration: `tools` and `items` are JSON.
 
 ### 8.10 Order of work
 
@@ -1260,11 +1287,19 @@ of our tables, and we build no page for reviewing what the agent did.
 4. `servicex-agent` with a real endpoint and the limits (per user and per diagnosis),
    working from the snapshot alone, with its prompt and traces in MLflow. *Done,* except for
    the thumbs up and down (§8.7). Not yet run on a cluster.
-5. The MCP gateway. `prompt.py` then picks the prompt with tools whenever they could be
-   listed, and `limits.py` already keeps the last call for an answer without them.
-6. Grow the evaluation set (§8.8) from the first real traces. *Started:* ten cases and the
-   tools to run them. Point it at `servicex_agent` (§8.8), add "no files" and follow-up
-   questions first, and run it before any change of prompt or model.
+5. The MCP gateway. *Done,* with a person's token. With `glm-5.4` and the prompt in the image,
+   all 21 `dev` diagnoses reach the right conclusion, and so do their 21 follow-ups except one,
+   which advises to submit a name again that it has just failed to find. One diagnosis misspells
+   the dataset's name and corrects itself in the next line. None denies a name that Rucio has.
+   Still to do:
+   - Run the held-out cases.
+   - Before `mcpServers` is set on a cluster with MLflow, point `production` of
+     `servicex-diagnosis` to the text in the agent's image. The trial's version 4 asks for
+     Markdown.
+   - ServiceX's own account on the gateway (§13).
+6. Grow the evaluation set (§8.8) from the first real traces. *Started:* ten cases with
+   follow-up questions, and the tools to run them. Add "no files" next, and run it before any
+   change of prompt or model.
 
 Left for later, not designed here:
 
@@ -1403,12 +1438,15 @@ output naming (see *Decisions so far* at the top).
     request, after 7 days by default. The traces in MLflow are kept, for tuning the prompts
     and the MCP servers (§8.8).
 15. **Agent limits.** The defaults are 12 LLM calls, 100,000 tokens and 5 minutes per turn,
-    30 messages per diagnosis, and 20 diagnoses and retries per user per hour. Is there a
-    budget to size them from?
+    30 messages per diagnosis, and 20 diagnoses and retries per user per hour. The first three
+    fit what our cases need with lookups (§8.5). Is there a budget to size the rest from?
 16. **ServiceX's account on the MCP gateway.** Will the UChicago AF team give ServiceX an
     account of its own, with a grid certificate, a token restricted to reading Rucio and
     AMI, and a rate limit sized for all its users? Can a token be renewed without a person
-    signing in? (§8.5)
+    signing in? May users who aren't in ATLAS see what it finds? What does the gateway log, and
+    for how long? Does a `429` say when to try again? Can searches that start with a wildcard
+    end sooner than our 30 seconds? Until then, whoever makes the token lends everyone their
+    view (§8.5).
 17. **The MLflow server.** *Mostly resolved:* it is version 3.17 on Postgres, in its own
     namespace. ServiceX uses only its HTTP API, with a service account and token. Other
     sites may run their own. Still open: can the agent's experiment be hidden from other

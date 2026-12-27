@@ -25,8 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An assistant that explains failed requests (`agent.enabled`, off by default). When a dataset
   doesn't exist, the submitter and admins can ask for a diagnosis on the request's page and chat
   about it, and the requests table has a badge for it. A language model of the site's choice answers
-  (`agent.llm`, any Chat Completions endpoint). **It can't look anything up in Rucio yet,** so the
-  names it suggests are guesses, and the page says so. By default it doesn't get the request's
+  (`agent.llm`, any Chat Completions endpoint). It can look names up through a facility's MCP
+  servers, such as a gateway to Rucio and AMI (`agent.mcpServers`). The page lists each lookup and
+  names every dataset in an answer that wasn't looked up. **Without such a server the suggested
+  names are guesses,** and the page says so. By default it doesn't get the request's
   title and selection or the log of the lookup (`agent.llm.send`). `agent.limits` caps what an
   answer may use, the messages per diagnosis, and the diagnoses per user per hour. Prompts and
   traces can go to MLflow (`agent.mlflow`). With `app.auth` on, it needs `secrets`. It adds the
