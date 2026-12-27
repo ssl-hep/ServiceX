@@ -11,10 +11,10 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any
 
-from agents import FunctionTool, get_current_span
+from agents import FunctionTool
 from agents.exceptions import AgentsException
-from agents.tracing import FunctionSpanData
 from mcp.types import Tool
+from opentelemetry import trace as otel
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import (
@@ -127,6 +127,23 @@ class Lookups:
         ]
         return [*self.made, *failed]
 
+    def tags(self) -> dict[str, str]:
+        """For the trace, to tune the servers and the limits. None without servers"""
+        if not self._clients:
+            return {}
+        versions = [f"{name}: {v}" for name, v in sorted(self.versions.items())]
+        problems = [f"{name}: {kind}" for name, kind in sorted(self.failed.items())]
+        return {
+            "servicex.tools": "available" if self.tools else "unavailable",
+            "servicex.mcp_servers": ", ".join(versions) or "none answered",
+            "servicex.mcp_problems": ", ".join(problems) or "none",
+            "servicex.lookups": str(len(self.made)),
+            "servicex.lookups_unanswered": str(len(self.made) - self.answered),
+            "servicex.results_cut": str(sum(m.get("cut", False) for m in self.made)),
+            "servicex.llm_calls": str(self._budget.calls),
+            "servicex.tokens": str(self._budget.tokens),
+        }
+
     async def _list(self, server: str) -> list[FunctionTool]:
         try:
             listed = await self._client(server, LIST_TIMEOUT).list_tools()
@@ -174,9 +191,9 @@ class Lookups:
         # Until there is an answer. The turn may end before that.
         lookup["error"] = failures.GATEWAY_TIMEOUT
         self.made.append(lookup)
-        span = get_current_span()
-        if span is not None and isinstance(span.span_data, FunctionSpanData):
-            span.span_data.mcp_data = {"server": server}
+        # The tool's span in MLflow. Without tracing, this does nothing.
+        span = otel.get_current_span()
+        span.set_attribute("servicex.mcp_server", server)
         try:
             result = await self._clients[server].call_tool(name, arguments)
         except ActivityError as err:
@@ -184,6 +201,7 @@ class Lookups:
                 raise
             kind = _kind(err)
             lookup["error"] = kind
+            span.set_attribute("servicex.error", kind)
             steps = self._failed_steps.setdefault(server, set())
             steps.add(step)
             if kind == failures.GATEWAY_DENIED or len(steps) >= MAX_FAILED_STEPS:
@@ -199,6 +217,8 @@ class Lookups:
         lookup["result"] = text.strip()[:EXCERPT_CHARS]
         lookup["characters"] = size
         lookup["cut"] = len(shown) < size
+        span.set_attribute("servicex.result_characters", size)
+        span.set_attribute("servicex.result_characters_shown", len(shown))
         return shown
 
     def _unanswered(self, server: str, kind: str) -> str:

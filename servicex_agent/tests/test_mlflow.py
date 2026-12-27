@@ -1,6 +1,7 @@
 """The prompt from MLflow and the traces to it. The worker runs as its own process, since
 tracing is set up once per process."""
 
+import json
 import time
 
 import pytest
@@ -13,7 +14,8 @@ from harness import (
     with_llm,
 )
 from fake_mlflow import FakeMlflow
-from scripted_llm import KEY, ScriptedLlm, Status
+from scripted_gateway import TOKEN, HttpError, ScriptedGateway
+from scripted_llm import KEY, ScriptedLlm, Status, ToolCall
 
 from servicex_agent.contract import TURN_FAILED, TURN_READY, TurnContext
 from servicex_agent.prompt import (
@@ -144,6 +146,89 @@ def test_a_chat_keeps_its_prompt(pinned, gets, version, monkeypatch):
         client.set_tracking_uri(None)
     assert (setup.prompt, setup.prompt_version) == (gets, version)
     assert not any("name=servicex-diagnosis&" in r for r in mlflow.requests)
+
+
+def server_settings(gateway):
+    server = {
+        "name": "facility",
+        "url": gateway.url,
+        "token_env": "GATEWAY_TOKEN",
+        "allowed_tools": ["rucio_get_did"],
+    }
+    return {"AGENT_MCP_SERVERS": json.dumps([server]), "GATEWAY_TOKEN": TOKEN}
+
+
+async def test_the_trace_of_a_turn_with_lookups(env, tmp_path):
+    orchestrator = orchestrator_with_logs()
+    long = "a line of the result\n" * 200
+    look_up = [ToolCall("rucio_get_did", {"did": f"a:{n}"}) for n in range(2)]
+    with (
+        FakeMlflow(PROMPTS, ALIASES) as mlflow,
+        ScriptedGateway(
+            rucio_get_did=lambda a: long if a["did"] == "a:0" else HttpError(504),
+            rucio_add_rule="created",
+            descriptions={"rucio_get_did": "PLANTED-DESCRIPTION"},
+        ) as gateway,
+        ScriptedLlm(look_up, "PLANTED-ANSWER") as llm,
+    ):
+        settings = with_mlflow(llm, mlflow, AGENT_TOOL_RESULT_CHARS="1000")
+        async with (
+            orchestrator_worker(env, orchestrator),
+            agent_process(env, tmp_path, **settings, **server_settings(gateway)),
+        ):
+            await start_turn(env, turn=0)
+    [reply] = orchestrator.replies
+    assert reply.prompt_version == "servicex-diagnosis/1"
+    tags = mlflow.tags[reply.trace_id]
+    assert '"name": "servicex-diagnosis"' in tags["mlflow.linkedPrompts"]
+    wanted = {
+        "servicex.prompt_version": "servicex-diagnosis/1",
+        "servicex.tools": "available",
+        "servicex.mcp_servers": "facility: scripted 1.2.3",
+        "servicex.mcp_problems": "none",
+        "servicex.lookups": "2",
+        "servicex.lookups_unanswered": "1",
+        "servicex.results_cut": "1",
+        "servicex.llm_calls": "2",
+        "servicex.tokens": "30",
+    }
+    assert {key: tags.get(key) for key in wanted} == wanted
+
+    spans = [{a.key: a.value for a in span.attributes} for span in mlflow.spans]
+    lookups = [s for s in spans if "servicex.mcp_server" in s]
+    assert len(lookups) == 2
+    [good] = [s for s in lookups if "servicex.error" not in s]
+    assert good["servicex.mcp_server"].string_value == "facility"
+    assert good["servicex.result_characters"].int_value == len(long)
+    assert good["servicex.result_characters_shown"].int_value < 1_100
+    [bad] = [s for s in lookups if "servicex.error" in s]
+    assert bad["servicex.error"].string_value == "GatewayTimeout"
+    # What the model was told about the tools, and none that it wasn't
+    described = [s for s in spans if "PLANTED-DESCRIPTION" in str(s)]
+    assert len(described) == 2
+    assert "rucio_add_rule" not in str(mlflow.exports)
+    assert TOKEN not in str(mlflow.exports) + str(mlflow.tags)
+
+
+async def test_the_trace_says_that_the_gateway_was_down(env, tmp_path):
+    orchestrator = orchestrator_with_logs()
+    with (
+        FakeMlflow(PROMPTS, ALIASES) as mlflow,
+        ScriptedGateway(listing=HttpError(401)) as gateway,
+        ScriptedLlm("PLANTED-ANSWER") as llm,
+    ):
+        settings = {**with_mlflow(llm, mlflow), **server_settings(gateway)}
+        async with (
+            orchestrator_worker(env, orchestrator),
+            agent_process(env, tmp_path, **settings),
+        ):
+            await start_turn(env, turn=0)
+    [reply] = orchestrator.replies
+    tags = mlflow.tags[reply.trace_id]
+    assert tags["servicex.prompt_version"] == reply.prompt_version == f"{NAME}/2"
+    assert tags["servicex.tools"] == "unavailable"
+    assert tags["servicex.mcp_problems"] == "facility: GatewayDenied"
+    assert TOKEN not in str(mlflow.exports) + str(mlflow.tags)
 
 
 TOOLS = "servicex-diagnosis"

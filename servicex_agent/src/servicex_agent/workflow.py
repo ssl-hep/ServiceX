@@ -83,6 +83,11 @@ class AgentTurnWorkflow:
     until this has saved a reply, and as failed if none comes within about 15 minutes.
     """
 
+    def __init__(self) -> None:
+        # What the turn used, for the trace, also if it fails
+        self._prompt_version = ""
+        self._lookups: Lookups | None = None
+
     @workflow.run
     async def run(self, input: AgentTurnInput) -> AgentTurnResult:
         try:
@@ -137,7 +142,8 @@ class AgentTurnWorkflow:
         return reply
 
     async def _record_trace(self, setup: TurnSetup, reply: TurnReply) -> None:
-        in_mlflow = not setup.prompt_version.startswith("built-in-")
+        version = self._prompt_version
+        usage = {} if self._lookups is None else self._lookups.tags()
         record = TraceRecord(
             reply.trace_id,
             {
@@ -147,12 +153,13 @@ class AgentTurnWorkflow:
                 "servicex.status": reply.status,
                 # What this turn used. The chat's pin can be another one, if MLflow was
                 # down in between.
-                "servicex.prompt_version": setup.prompt_version,
+                "servicex.prompt_version": version,
                 "servicex.model": setup.model,
                 "servicex.send": setup.send,
                 "servicex.agent_version": setup.agent_version or "unknown",
+                **usage,
             },
-            setup.prompt_version if in_mlflow else None,
+            None if version.startswith("built-in-") else version,
         )
         try:
             await workflow.execute_activity_method(
@@ -247,10 +254,12 @@ class AgentTurnWorkflow:
         began = workflow.time()
         budget = TurnBudget(setup.limits)
         asked: list[Any] = build_input(context, setup.send)
-        lookups = Lookups(setup.servers, budget)
+        lookups = self._lookups = Lookups(setup.servers, budget)
+        self._prompt_version = setup.prompt_version
         await lookups.open()
         if lookups.tools:
             instructions = setup.tools_prompt
+            self._prompt_version = setup.tools_prompt_version
             if lookups.failed:
                 missing = SOME_UNAVAILABLE_TAIL.format(", ".join(lookups.failed))
                 instructions = f"{instructions}\n\n{missing}"
@@ -265,12 +274,13 @@ class AgentTurnWorkflow:
                 )
             except NoLookups:
                 budget.gate, budget.definitions = None, []
+                self._prompt_version = setup.prompt_version
             else:
                 return Answer(
                     content=content,
                     tools=lookups.for_the_page(),
                     items=[*lookups.items(input.turn, new), *self._as_items(content)],
-                    prompt_version=setup.tools_prompt_version,
+                    prompt_version=self._prompt_version,
                 )
         tail = NO_TOOLS_NOW_TAIL if has_lookups(context) else NO_TOOLS_TAIL
         if setup.servers:
@@ -282,7 +292,7 @@ class AgentTurnWorkflow:
             # Calls of tools that don't exist are no lookups, so nobody sees them.
             tools=lookups.for_the_page(),
             items=self._as_items(content),
-            prompt_version=setup.prompt_version,
+            prompt_version=self._prompt_version,
         )
 
     @staticmethod
