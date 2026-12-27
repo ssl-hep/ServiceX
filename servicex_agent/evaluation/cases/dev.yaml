@@ -82,34 +82,3 @@
     answer: none
     right_name: ""
   tags: {split: dev, origin: made_up}
-
-- id: exists-tid
-  # A dataset of 554.58 GB. Its container exists too, but nothing is wrong with this name.
-  inputs:
-    name: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.r17521_p7232_p7462_tid52997186_00"
-    error: "data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.r17521_p7232_p7462_tid52997186_00 not found"
-  expectations:
-    answer: exists
-    right_name: ""
-  tags: {split: held_out, origin: made_up}
-
-- id: trailing-dot
-  # The name ends in a dot. Without it, it is a dataset of 921.19 GB. The scope mc20_13TeV has
-  # the same name too, but nothing is wrong with the scope that was asked for.
-  inputs:
-    name: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026."
-    error: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026. not found"
-  expectations:
-    answer: use
-    right_name: "opendata:mc20_13TeV.700325.Sh_2211_Zmumu_maxHTpTV2_CVetoBVeto.deriv.DAOD_PHYSLITE.e8351_s3681_r13167_p6026"
-  tags: {split: held_out, origin: real}
-
-- id: wrong-year-scope
-  # The scope says data23, the name data26. With data26 it is a container of 271.07 MB.
-  inputs:
-    name: "data23_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270"
-    error: "data23_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270 not found"
-  expectations:
-    answer: use
-    right_name: "data26_13p6TeV:data26_13p6TeV.00518799.physics_Main.deriv.DAOD_BPHY4.f1698_m2281_p7270"
-  tags: {split: held_out, origin: real}

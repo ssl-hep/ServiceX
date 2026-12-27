@@ -4,7 +4,8 @@ Answers one question from `docs/development/temporal-migration-plan.md` (§8.5):
 the diagnosis agent on `temporalio-openai-agents`, or do we write the loop ourselves? It is
 standalone. It imports nothing from ServiceX, and nothing in ServiceX imports it.
 
-It also evaluates the answers (§8.8). The results are in the plan.
+The answer is in the plan. The agent itself is in `servicex_agent/`, and so is the evaluation of
+its answers, which started here.
 
 ## Run it locally
 
@@ -41,42 +42,8 @@ With MLflow, first create the experiment. The worker uses the version of the pro
 it uses `trial/prompt.md`.
 
 Read `out/first_turn.json` to judge the answer, and `out/second_turn.json` for the follow-up.
-The checks only see that there was one. To judge a prompt or a model, run the evaluation.
-
-## Evaluate a prompt or a model
-
-This needs `.env` with real services, including MLflow, and the `eval` packages, which `uv`
-installs on first use. Start each command with `uv run --group eval python`:
-
-| Command | What it does |
-|---|---|
-| `evaluation.py check-cases` | Looks every name in `cases.yaml` up in Rucio. Run it first, since Rucio changes |
-| `evaluation.py load-cases` | Copies `cases.yaml` to the MLflow dataset `servicex-diagnosis-cases`. Updates cases that changed, and never adds one twice |
-| `evaluation.py register-prompt -m "why"` | Makes `trial/prompt.md` a new version in MLflow. Does nothing if the text is the same |
-| `evaluation.py run --prompt-version 4 --model glm-5.4 --split dev` | Asks each `dev` case three times, scores the answers, and prints a table and a link |
-
-- **One `dev` run** is 21 turns: about 80 LLM calls, and a few minutes.
-- **Read the answers** in `eval-out/<run>/answers.md`. git ignores the folder. The scores read
-  free text, and can be wrong.
-- **`held_out` is for the final version only.** Tuning on it makes it worthless.
-- **After fixing a scorer,** add `--answers eval-out/<run>/answers.json` to score saved answers
-  again without asking the LLM. This adds an evaluation run to MLflow.
-- **Nothing here moves an alias.** To put a version into use, move `production` in MLflow.
-
-**To add a case,** find its right name with `evaluation.py rucio rucio_get_did '{"did": "scope:name"}'`,
-and check that it holds data: Rucio keeps containers after their datasets are deleted. Add it
-to `cases.yaml`, then run `check-cases` and `load-cases`.
-
-**After changing the code,** run these two. They use stubs and a local MLflow, and take about
-a minute:
-
-```bash
-uv run --group eval pytest test_scorers.py
-```
-
-```bash
-uv run --group eval python check_evaluation.py
-```
+The checks only see that there was one. To judge a prompt or a model, run the
+evaluation in `servicex_agent/evaluation/`.
 
 ## What is where
 
@@ -86,8 +53,4 @@ uv run --group eval python check_evaluation.py
 - `trial/orchestrator.py`: the parent, with Temporal's default data converter
 - `stubs/`: the scripted LLM, the MCP server and the token check
 - `check.py`: the criteria
-- `harness.py`: starts and stops the services, for `check.py` and the evaluation
-- `cases.yaml`: the evaluation cases, with how each was confirmed
-- `evaluation.py`: the evaluation commands
-- `scorers.py`, `test_scorers.py`: the scores, and their tests
-- `check_evaluation.py`: checks the evaluation from end to end
+- `harness.py`: starts and stops the services, for `check.py`

@@ -11,9 +11,5 @@ dependencies = [
     "python-dotenv",
 ]
 
-[dependency-groups]
-# Only for evaluation.py and its checks. The worker needs mlflow-skinny alone.
-eval = ["mlflow==3.17.2", "pytest"]
-
 [tool.uv]
 package = false

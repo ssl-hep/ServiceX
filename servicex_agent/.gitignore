@@ -112,3 +112,6 @@ dmypy.json
 .vscode/settings.json
 
 .idea/
+
+# What evaluation/evaluate.py saves
+evaluation/out/
