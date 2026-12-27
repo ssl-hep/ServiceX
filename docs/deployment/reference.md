@@ -154,14 +154,20 @@ parameters for the [temporal](https://github.com/temporalio/helm-charts) or [min
 | `agent.llm.existingSecret` | Name of a Secret, created by you, with the endpoint's key under `LLM_API_KEY`. Leave it unset for an endpoint without a key | nil |
 | `agent.llm.send` | What the language model gets besides the chat. `minimal`: the lookup's error, the dataset's name, the code generator's image, the submit time and `didFinder.rucio.rseExpression`. `full`: also the request's title and selection and the log of the lookup | minimal |
 | `agent.llm.operator` | Who runs the language model. The page tells users before they send anything. Unset, it is the host in `baseUrl` | nil |
+| `agent.mcpServers` | MCP servers where the language model may look things up, such as a facility's gateway to Rucio and AMI. Without any, or while they are down, its answers are guesses. Each has the four fields below. Not with `agent.stub.enabled` | [] |
+| `agent.mcpServers[].name` | A name of your choice, up to 40 letters, digits, `-`, `_` or `.`. Users see it, with the host in the URL | - |
+| `agent.mcpServers[].url` | The server's address, without a login or a query in it | - |
+| `agent.mcpServers[].existingSecret` | Name of a Secret, created by you, with the token under `MCP_TOKEN`. Leave it unset for a server without one. **All users look things up as the token's owner and see what that person may see,** so give it read permissions only. Restart the agent's pod after you renew it | nil |
+| `agent.mcpServers[].allowedTools` | The tools that the model may call. Allow only tools that read. The model sees no other tool, also not one that the server adds later | - |
 | `agent.mlflow.trackingUri` | An MLflow server for the agent's prompt and a trace of each turn. Unset, the agent uses the prompt in its image and traces nothing. A trace holds what the language model gets and answers, and MLflow keeps it after the request is deleted | nil |
 | `agent.mlflow.experimentId` | The MLflow experiment that gets the traces. Required with `trackingUri`, and in quotes | nil |
-| `agent.mlflow.promptName` | The prompt's name in MLflow is this with `-no-tools` after it. If there is no such prompt, the agent uses the one in its image | servicex-diagnosis |
+| `agent.mlflow.promptName` | The prompt's name in MLflow for answers that can use `agent.mcpServers`. For the others, it is this with `-no-tools` after it. If there is no such prompt, the agent uses the one in its image | servicex-diagnosis |
 | `agent.mlflow.promptAlias` | The alias of the version to use. A chat that has started keeps its version | production |
 | `agent.mlflow.existingSecret` | Name of a Secret, created by you, with `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD`, or `MLFLOW_TRACKING_TOKEN` | nil |
 | `agent.limits.llmCallsPerTurn` | Calls to the language model that one answer may use. Failed attempts count | 12 |
 | `agent.limits.tokensPerTurn` | Tokens that these calls may use together, at least 40000 | 100000 |
 | `agent.limits.secondsPerTurn` | Seconds that one answer may take, from 30 to 720 | 300 |
+| `agent.limits.toolResultChars` | What the language model gets of one lookup's result, from 1000 to 100000 characters. The rest is cut off | 20000 |
 | `agent.limits.messagesPerDiagnosis` | Messages that can be sent in the chat about one request | 30 |
 | `agent.limits.diagnosesPerUserPerHour` | Diagnoses that one user can start per hour, together with retries of failed answers. With `app.auth` off, all users share them | 20 |
 | `agent.stub.enabled` | Give canned answers instead, without a language model, to try out the page | false |
