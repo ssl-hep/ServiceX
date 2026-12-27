@@ -8,6 +8,9 @@ settings again when it starts.
 {{- if or $llm.baseUrl $llm.model }}
 {{- fail "agent: set agent.llm, or agent.stub.enabled for canned answers, not both" }}
 {{- end }}
+{{- if .Values.agent.mcpServers }}
+{{- fail "agent.stub.enabled looks nothing up, so it can't have agent.mcpServers" }}
+{{- end }}
 {{- else }}
 {{- if not (and $llm.baseUrl $llm.model) }}
 {{- fail "agent.enabled needs a language model: set agent.llm.baseUrl and agent.llm.model, or agent.stub.enabled=true for canned answers" }}
@@ -27,6 +30,32 @@ settings again when it starts.
 {{- if not (and .experimentId (kindIs "string" .experimentId)) }}
 {{- fail "agent.mlflow.trackingUri needs agent.mlflow.experimentId, the experiment that gets the traces, as text in quotes" }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- $names := list }}
+{{- $tools := list }}
+{{- range .Values.agent.mcpServers }}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$" (.name | default "" | toString)) }}
+{{- fail "agent.mcpServers: each needs a name of up to 40 letters, digits, '-', '_' or '.'" }}
+{{- end }}
+{{- if has .name $names }}
+{{- fail (printf "agent.mcpServers: %s is there twice" .name) }}
+{{- end }}
+{{- $names = append $names .name }}
+{{- if not (regexMatch "^https?://[^/@?#]+(/[^@?#]*)?$" (.url | default "" | toString)) }}
+{{- fail (printf "agent.mcpServers: %s needs a http or https URL without a login, '?' or '#'. Put the token in its existingSecret" .name) }}
+{{- end }}
+{{- if or (hasKey . "token") (hasKey . "headers") }}
+{{- fail (printf "agent.mcpServers: put the token of %s in a Secret, and its name in existingSecret" .name) }}
+{{- end }}
+{{- if not (and .allowedTools (kindIs "slice" .allowedTools)) }}
+{{- fail (printf "agent.mcpServers: %s needs allowedTools, a list of the tools that the model may call" .name) }}
+{{- end }}
+{{- range .allowedTools }}
+{{- if has . $tools }}
+{{- fail (printf "agent.mcpServers: the tool %s is allowed twice" .) }}
+{{- end }}
+{{- $tools = append $tools . }}
 {{- end }}
 {{- end }}
 {{- range $name := list "messagesPerDiagnosis" "diagnosesPerUserPerHour" }}
