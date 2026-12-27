@@ -15,7 +15,7 @@ repos:
             transformer_sidecar/tests/sandbox/|
             transformer_sidecar/tests/fake_science\.py$|
             servicex_orchestrator/tests/(fakes|pg_seed|processes|e2e/fake_finder)\.py$|
-            servicex_agent/tests/(fake_mlflow|harness|scripted_llm)\.py$
+            servicex_agent/tests/(fake_mlflow|harness|scripted_gateway|scripted_llm)\.py$
           )
       - id: trailing-whitespace
   - repo: https://github.com/pycqa/flake8

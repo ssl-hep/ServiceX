@@ -12,7 +12,7 @@ python = "~3.11"
 # SDK change how a turn is recorded, so a new version is tested before it is used. Versions
 # of temporalio also have to match what the orchestrator and the app run.
 temporalio = "1.36.1"
-temporalio-openai-agents = {version = "2.0.0", extras = ["openinference"]}
+temporalio-openai-agents = {version = "2.0.0", extras = ["mcp", "openinference"]}
 openai-agents = "0.24.0"
 openai = "3.76.1"
 # For the prompt and the traces, where MLflow is set up. The exporter goes with the plugin's

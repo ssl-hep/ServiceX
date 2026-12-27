@@ -128,6 +128,8 @@ language model and, with `MLFLOW_TRACKING_URI`, to MLflow, together with an eval
 |---|---|
 | `run --split dev` | Asks each case three times, with the prompt in the image, and prints a table. `--prompt 4` takes version 4 from MLflow, `--model` another model |
 | `run --split dev --answers evaluation/out/<run>/answers.json` | Scores saved answers again, without asking the model |
+| `check-cases --split dev` | Looks the names in the cases up in Rucio, through `AGENT_MCP_SERVERS`. Do this first, since Rucio changes |
+| `rucio [TOOL JSON]` | Calls one allowed tool, or describes them all |
 | `register-prompt no-tools -m "why"` | Makes the prompt in the image a new version in MLflow, unless the text is the same. Moves no alias |
 | `load-cases --split dev` | Copies the cases to the MLflow dataset `servicex-diagnosis-cases` |
 
