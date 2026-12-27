@@ -1,5 +1,5 @@
-"""What check.py and the evaluation share: starting the worker, Temporal's callers and the
-stubs, and reading traces back from MLflow."""
+"""For check.py: starting the worker, Temporal's callers and the stubs, and reading traces
+back from MLflow."""
 
 import asyncio
 import json

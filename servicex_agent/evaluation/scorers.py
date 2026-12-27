@@ -1,13 +1,13 @@
 """Scores one answer, in plain code. Each score says why.
 
-The functions at the top work on the answer's text and the list of tool calls, so they can be
-tested without MLflow. The wrappers at the end give them to mlflow.genai.evaluate, which
-passes the finished trace.
+It works on the answer's text and on what the agent saved of the turn, so it needs neither
+MLflow nor a language model.
 
 Reading names and claims out of free text is never exact. Where the code can't tell, it says
 so ("unclear", or "read this one") instead of guessing.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -20,7 +20,7 @@ class Call:
     tool: str
     arguments: dict[str, Any]
     output: str
-    started: int  # calls the LLM made side by side can have the same time
+    started: int  # the step. Calls that the LLM made side by side have the same one
 
 
 @dataclass(frozen=True)
@@ -372,24 +372,29 @@ def score_right_answer(
     return Score(False, "Offers no name, but doesn't say why. Read this one.")
 
 
-def score_finished(status: str, note: str | None) -> Score:
-    return Score(status == "ready", note or "The turn ended normally.")
+# --- one turn --------------------------------------------------------------------------
 
 
-# --- MLflow ------------------------------------------------------------------------------
-
-
-def calls_from_trace(trace) -> list[Call]:
-    spans = [span for span in trace.data.spans if span.span_type == "TOOL"]
-    return [
-        Call(
-            span.name,
-            span.inputs if isinstance(span.inputs, dict) else {},
-            _text(span.outputs),
-            span.start_time_ns,
-        )
-        for span in sorted(spans, key=lambda span: span.start_time_ns)
-    ]
+def calls_in(items: list[dict[str, Any]] | None) -> list[Call]:
+    """The lookups in what a turn saved as `items`, in the shape of the Responses API."""
+    outputs = {
+        item["call_id"]: _text(item["output"])
+        for item in items or []
+        if item.get("type") == "function_call_output"
+    }
+    calls, step, before = [], 0, None
+    for item in items or []:
+        if item.get("type") == "function_call":
+            step += before != "function_call"
+            try:
+                arguments = json.loads(item["arguments"])
+            except ValueError:
+                arguments = {}
+            arguments = arguments if isinstance(arguments, dict) else {}
+            output = outputs.get(item["call_id"], "")
+            calls.append(Call(item["name"], arguments, output, step))
+        before = item.get("type")
+    return calls
 
 
 def _text(output: Any) -> str:
@@ -400,58 +405,19 @@ def _text(output: Any) -> str:
     return str(output or "")
 
 
-def llm_calls(trace) -> int:
-    return sum(span.span_type == "LLM" for span in trace.data.spans)
-
-
-def mlflow_scorers() -> list:
-    from mlflow.entities import Feedback
-    from mlflow.genai.scorers import scorer
-
-    def feedback(score: Score) -> Feedback:
-        return Feedback(value=score.value, rationale=score.why)
-
-    @scorer
-    def looked_up_first(inputs, trace):
-        return feedback(score_looked_up_first(inputs["name"], calls_from_trace(trace)))
-
-    @scorer
-    def recommended_names_found(inputs, outputs, trace):
-        calls = calls_from_trace(trace)
-        return feedback(
-            score_recommended_found(inputs["name"], outputs["answer"], calls)
-        )
-
-    @scorer
-    def no_false_denial(inputs, outputs, expectations, trace):
-        calls = calls_from_trace(trace)
-        return feedback(
-            score_no_false_denial(
-                inputs["name"], expectations, outputs["answer"], calls
-            )
-        )
-
-    @scorer
-    def right_answer(inputs, outputs, expectations):
-        return feedback(
-            score_right_answer(
-                inputs["name"], expectations, outputs["answer"], outputs["status"]
-            )
-        )
-
-    @scorer
-    def finished(outputs):
-        return feedback(score_finished(outputs["status"], outputs["note"]))
-
-    @scorer(name="llm_calls")
-    def count_llm_calls(outputs, trace):
-        return feedback(Score(llm_calls(trace), outputs["note"] or "Within the limit."))
-
-    return [
-        looked_up_first,
-        recommended_names_found,
-        no_false_denial,
-        right_answer,
-        finished,
-        count_llm_calls,
-    ]
+def score_diagnosis(
+    requested: str, expected: dict[str, str], reply: dict[str, Any]
+) -> dict[str, Score]:
+    """Every score of a turn 0. `reply` is the TurnReply as a dict."""
+    answer, calls = reply["content"], calls_in(reply["items"])
+    status = reply["status"]
+    finished = Score(
+        status == "ready", "The turn ended normally." if status == "ready" else answer
+    )
+    return {
+        "looked_up_first": score_looked_up_first(requested, calls),
+        "recommended_names_found": score_recommended_found(requested, answer, calls),
+        "no_false_denial": score_no_false_denial(requested, expected, answer, calls),
+        "right_answer": score_right_answer(requested, expected, answer, status),
+        "finished": finished,
+    }

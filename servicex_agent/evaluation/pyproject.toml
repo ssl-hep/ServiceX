@@ -1,0 +1,14 @@
+# The evaluation has an environment of its own: MLflow with all its parts needs older
+# versions of some libraries than the worker's image has.
+[project]
+name = "servicex-agent-evaluation"
+version = "0"
+description = "Scores the diagnosis agent's answers"
+requires-python = ">=3.11,<3.12"
+dependencies = ["servicex-agent", "mlflow==3.17.2"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+servicex-agent = { path = "..", editable = true }

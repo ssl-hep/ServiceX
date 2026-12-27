@@ -1,6 +1,5 @@
 """An MCP server with a bearer token and Rucio-like tools, one of which writes."""
 
-import fnmatch
 import json
 import os
 import sys
@@ -13,13 +12,6 @@ LOG = os.environ["STUB_MCP_LOG"]
 TOKEN = os.environ["STUB_MCP_TOKEN"]
 server = MCPServer("stub-gateway")
 
-# For check_evaluation.py and its cases, in stubs/cases.yaml.
-CATALOGUE = [
-    "mc20_13TeV:mc20_13TeV.1.Zee.deriv.DAOD_PHYS.e1_p1",
-    "mc20_13TeV:mc20_13TeV.2.Zmumu.deriv.DAOD_PHYS.e1_p2",
-    "mc20_13TeV:mc20_13TeV.3.Ztautau.deriv.DAOD_PHYS.e1_p2",
-]
-
 
 def called(tool: str) -> None:
     with open(LOG, "a") as log:
@@ -30,9 +22,6 @@ def called(tool: str) -> None:
 def rucio_list_dids(pattern: str) -> str:
     """List dataset names that match a pattern."""
     called("rucio_list_dids")
-    if not pattern.startswith("user.x:"):
-        found = fnmatch.filter(CATALOGUE, pattern)
-        return "\n".join(f"- `{did}`" for did in found) or "No DIDs found."
     return "user.x:sample.v2\nuser.x:sample.v3"
 
 
@@ -42,10 +31,7 @@ def rucio_get_did(did: str) -> str:
     called("rucio_get_did")
     if did.startswith("crash"):
         raise RuntimeError("Rucio is not answering")
-    if did not in CATALOGUE:
-        return f"Error: Data identifier not found.\n\nDetails: '{did}' not found"
-    scope, name = did.split(":")
-    return f"- **scope:** {scope}\n- **name:** {name}\n- **bytes:** 1 GB"
+    return f"{did}: DATASET, 3 files"
 
 
 @server.tool()

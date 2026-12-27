@@ -1,12 +1,15 @@
 """The scorers on hand-written answers, good and bad. The first bad one is real."""
 
+import json
+
 import pytest
 
 from scorers import (
     Call,
+    calls_in,
     mentions,
     offered,
-    score_finished,
+    score_diagnosis,
     score_looked_up_first,
     score_no_false_denial,
     score_recommended_found,
@@ -198,8 +201,41 @@ def test_right_answer(expected, answer, passed):
 def test_a_failed_turn_is_never_right():
     failed = "I couldn't finish this answer. Please try again in a few minutes."
     assert score_right_answer(OLD, NONE, failed, "failed").value is False
-    assert score_finished("failed", "TimeoutError: out of time").value is False
-    assert score_finished("ready", None).value is True
+    scores = score_diagnosis(
+        OLD, NONE, {"content": failed, "items": None, "status": "failed"}
+    )
+    assert scores["finished"].value is False
+    assert scores["finished"].why == failed
+
+
+def test_lookups_are_read_from_what_the_turn_saved():
+    def call(id, did):
+        arguments = json.dumps({"did": did})
+        return {
+            "type": "function_call",
+            "call_id": id,
+            "name": "rucio_get_did",
+            "arguments": arguments,
+        }
+
+    def output(id, output):
+        return {"type": "function_call_output", "call_id": id, "output": output}
+
+    items = [
+        call("1", OLD),
+        output("1", NOT_FOUND),
+        call("2", NEW),
+        call("3", OTHER),
+        output("3", NOT_FOUND),
+        output("2", [{"type": "input_text", "text": described(NEW)}]),
+        {"role": "assistant", "content": f"Use {NEW}"},
+    ]
+    assert calls_in(items) == [
+        get(OLD, 1, found=False),
+        get(NEW, 2),
+        get(OTHER, 2, found=False),
+    ]
+    assert calls_in(None) == []
 
 
 # --- the last real answer from before this prompt (qwen3-coder-next)

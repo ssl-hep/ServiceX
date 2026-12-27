@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import re
 import sys
 import uuid
 
@@ -39,29 +38,6 @@ def decide(messages: list[dict], tools: list[str]) -> tuple[str, dict] | str:
     return f"The tool said: {str(results[-1]['content'])[:200]}"
 
 
-def diagnose(model: str, messages: list[dict], tools: list[str]) -> tuple | str:
-    """For check_evaluation.py: stub-good does what the prompt says, stub-bad doesn't."""
-    asked = next(m["content"] for m in messages if m["role"] == "user")
-    name = re.search(r"^Dataset: (\S+)$", asked, re.M)[1]
-    results = [str(m["content"]) for m in messages if m["role"] == "tool"]
-    pattern = name.rsplit("_", 1)[0] + "*"
-    if model == "stub-bad":
-        if not results:
-            return "rucio_list_dids", {"pattern": pattern}
-        return f"`{name}` does not exist. Use:\n\n```\n{name}_tid01_00\n```"
-    if not results:
-        return "rucio_get_did", {"did": name}
-    if "**name:**" in results[0]:
-        return f"`{name}` exists in Rucio. Submit the request once more."
-    if len(results) == 1:
-        return "rucio_list_dids", {"pattern": pattern}
-    if not (found := re.search(r"`(\S+?)`", results[1])):
-        return f"`{name}` does not exist, and nothing similar fits."
-    if len(results) == 2:
-        return "rucio_get_did", {"did": found[1]}
-    return f"Only the p tag is wrong. Use:\n\n```\n{found[1]}\n```"
-
-
 async def completions(request: Request) -> JSONResponse:
     body = await request.json()
     tools = [t["function"]["name"] for t in body.get("tools") or []]
@@ -74,12 +50,7 @@ async def completions(request: Request) -> JSONResponse:
         return JSONResponse({"error": {"message": "bad key"}}, 401)
     if "slow" in json.dumps(body["messages"]):
         await asyncio.sleep(2)
-    if body["model"].startswith("stub-"):
-        if body["model"] == "stub-bad" and "outage" in json.dumps(body["messages"]):
-            return JSONResponse({"error": {"message": "scripted failure"}}, 400)
-        step = diagnose(body["model"], body["messages"], tools)
-    else:
-        step = decide(body["messages"], tools)
+    step = decide(body["messages"], tools)
     if isinstance(step, str):
         message, reason = {"role": "assistant", "content": step}, "stop"
     else:

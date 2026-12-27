@@ -110,3 +110,36 @@ model inside the data; run those with `AGENT_LLM_SEND=full`.
 LLM_BASE_URL=... LLM_MODEL=... LLM_API_KEY=... poetry run python scripts/ask.py \
   mc23_13TeV:mc23_13p6TeV.601229.sample.deriv.DAOD_PHYS.p1 --ask "Did you check that?"
 ```
+
+## Evaluation
+
+`evaluation/evaluate.py` asks the real worker and workflow about lookups with a known answer,
+and scores the replies. Run it before a prompt, a model or a limit changes. It has an
+environment of its own, which `uv` makes on the first run:
+
+```bash
+uv run --project evaluation python evaluation/evaluate.py --env-file <file> run --split dev
+```
+
+The file has the worker's settings as `NAME=value` lines. The names of the cases go to the
+language model and, with `MLFLOW_TRACKING_URI`, to MLflow, together with an evaluation run.
+
+| Command | What it does |
+|---|---|
+| `run --split dev` | Asks each case three times, with the prompt in the image, and prints a table. `--prompt 4` takes version 4 from MLflow, `--model` another model |
+| `run --split dev --answers evaluation/out/<run>/answers.json` | Scores saved answers again, without asking the model |
+| `register-prompt no-tools -m "why"` | Makes the prompt in the image a new version in MLflow, unless the text is the same. Moves no alias |
+| `load-cases --split dev` | Copies the cases to the MLflow dataset `servicex-diagnosis-cases` |
+
+- **Read the answers** in `evaluation/out/<run>/answers.md`, which git ignores. The scores read
+  free text, and can be wrong.
+- **`held_out` is for the final version only.** Tuning on it makes it worthless.
+- **A turn that used another prompt than the one asked for stops the run,** since it would
+  score the wrong one.
+
+The cases are in `evaluation/cases/`. After a change to the code, run the scorers' tests, which
+are part of `poetry run pytest`, and this check with a local MLflow:
+
+```bash
+uv run --project evaluation python evaluation/check_evaluation.py
+```
