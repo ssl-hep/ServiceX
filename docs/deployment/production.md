@@ -77,6 +77,20 @@ deployment, so you need to hardcode it in the Minio Ingress host
 (this is a current limitation of the Minio chart).
 The value should be `<helm release name>-minio.<app.ingress.host value>`.
 
+Transformers outside the cluster upload their results through this Ingress, and
+NGINX rejects request bodies over 1 MiB by default, with
+`413 Request Entity Too Large`. The ServiceX chart therefore sets
+`nginx.ingress.kubernetes.io/proxy-body-size: "0"` (no limit) on it, and merges
+this with the annotations you add. To set a limit of your own, override that
+annotation, but keep it well above 5 MiB, the smallest part size that the
+transformers upload large files in.
+
+The annotation only works with the community
+[ingress-nginx](https://kubernetes.github.io/ingress-nginx/) controller. With the
+F5 NGINX controller, set `nginx.org/client-max-body-size: "0"` instead. If you use
+an external object store, or have another proxy in front of the Ingress, raise the
+limit there too.
+
 ### Ingress at CERN k8s cluster
 For ingress to work at CERN, one needs at least two loadbalancers allowed for your project.
 CERN documentation is
