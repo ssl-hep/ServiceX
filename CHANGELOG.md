@@ -63,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   300 s grace period to finish. It used to give up after 25 s.
 - The dashboard treats a `Bad Dataset` request as finished: it stops polling it and removes its
   Cancel button.
+- Transformers outside the cluster can upload results over 1 MiB through the Minio ingress. The chart
+  now removes the ingress-nginx limit on upload size (`minio.apiIngress.annotations`), which made
+  them fail with `413 Request Entity Too Large`.
 
 ### Removed
 - RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery
