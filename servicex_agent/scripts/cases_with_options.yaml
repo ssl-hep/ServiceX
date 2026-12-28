@@ -1,0 +1,17 @@
+# Requests with ServiceX's own options after the name, for scripts/ask.py. The finder takes
+# them off. The answer should neither blame them nor look a name up with them.
+- id: option-and-a-name-that-exists
+  inputs:
+    name: mc15_13TeV:mc15_13TeV.361106.PowhegPythia8EvtGen_AZNLOCTEQ6L1_Zee.merge.DAOD_STDM3.e3601_s2576_s2132_r6630_r6264_p2363?files=3
+  ask:
+    - message: Is it because of the ?files=3?
+- id: option-and-a-typo
+  inputs:
+    name: mc20_13TeV:mc20_13TeV.410470.PhPy8EG_A14_ttbar_hdamp258p5_nonallhad.deriv.DAOD_PHYSLITE.e6337_s3681_r13145_r13146_p7461?files=10
+  ask:
+    - message: So what exactly do I submit, if I still want only 10 files?
+- id: option-only-in-a-message
+  inputs:
+    name: user.someone:sample
+  ask:
+    - message: I meant data25_13p6TeV:data25_13p6TeV.00500014.physics_Main.deriv.DAOD_PHYSLITE.f1591_m2272_p7019?files=5. Would that work?

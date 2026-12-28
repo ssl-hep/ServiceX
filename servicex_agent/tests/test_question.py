@@ -11,6 +11,7 @@ from servicex_agent.question import (
     MAX_LOG_CHARS,
     MAX_SELECTION_CHARS,
     MINIMAL_NOTE,
+    OPTIONS_NOTE,
     build_input,
     build_question,
     has_lookups,
@@ -93,6 +94,51 @@ def test_full_is_cut():
 def test_the_name_is_the_one_the_finder_got(did, finder, name):
     sent = facts(build_question({"did": did}, MINIMAL))
     assert (sent.get("did_finder"), sent.get("dataset")) == (finder, name)
+
+
+@pytest.mark.parametrize(
+    "did, name, options",
+    [
+        ("mc23:foo?files=10", "mc23:foo", {"files": "10"}),
+        ("mc23:foo?get=available", "mc23:foo", {"get": "available"}),
+        ("mc23:foo?files=2&get=all", "mc23:foo", {"files": "2", "get": "all"}),
+        ("rucio://mc23:foo?files=1", "rucio://mc23:foo", {"files": "1"}),
+        ("mc23:foo?files=", "mc23:foo", None),
+        # The finder leaves these in the name, so they can be why it isn't found.
+        ("mc23:foo?x=1&files=2", "mc23:foo?x=1", {"files": "2"}),
+        ("mc23:foo?Files=3", "mc23:foo?Files=3", None),
+        # And it refuses these.
+        ("mc23:foo?files=ten", "mc23:foo?files=ten", None),
+        ("mc23:foo?get=some", "mc23:foo?get=some", None),
+    ],
+)
+def test_options_are_no_part_of_the_name(did, name, options):
+    sent = facts(build_question({"did": f"rucio://{did}"}, MINIMAL))
+    assert (sent["dataset"], sent.get("options")) == (name, options)
+
+
+def test_the_model_is_told_about_options_only_where_there_are_some():
+    assert OPTIONS_NOTE not in build_question(SNAPSHOT, MINIMAL)
+    snapshot = {**SNAPSHOT, "did": "rucio://mc23:foo?files=10"}
+    question = build_question(snapshot, MINIMAL)
+    assert question.count(OPTIONS_NOTE) == 1
+    # The finder refuses it, so here the option is the problem.
+    refused = {**SNAPSHOT, "did": "rucio://mc23:foo?files=ten"}
+    assert OPTIONS_NOTE not in build_question(refused, MINIMAL)
+    # Nor is the raw DID in there.
+    assert "mc23:foo?files" not in question
+
+
+def test_options_in_a_message_of_the_user():
+    [first, *_] = chat(message="Why not mc23:bar?files=5")
+    assert OPTIONS_NOTE in first["content"]
+    [first, *_] = chat(
+        HistoryMessage(0, "assistant", "A."),
+        HistoryMessage(1, "user", "And mc23:bar?files=5"),
+        HistoryMessage(1, "assistant", "B."),
+    )
+    assert OPTIONS_NOTE in first["content"]
+    assert OPTIONS_NOTE not in chat()[0]["content"]
 
 
 def test_data_cannot_leave_its_block():

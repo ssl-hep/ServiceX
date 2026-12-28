@@ -1065,6 +1065,10 @@ Temporal can't be reached. The turn then shows as failed and can be retried.
 - **Cross-site requests:** the session cookie alone isn't enough for a POST. The page sends
   Flask-WTF's token in `X-CSRFToken`. The app's other POST and DELETE endpoints don't have
   this protection.
+- **`?files=` and `?get=`** after a dataset's name are ServiceX's own options, and the DID
+  finder takes them off before it asks the catalogue. The agent does the same
+  (`question.split_options`), so the LLM gets the name that was looked up, and the options as a
+  fact of their own. Where there are any, also in a message, it is told that they are normal.
 - Replies are shown as plain text, with their line breaks. Never as HTML. Sanitized
   Markdown could come later.
 - A message has at most 4,000 characters.

@@ -35,6 +35,8 @@ def down(error):
         ("user.jane:sample is there", ["user.jane:sample"]),
         # What Rucio is asked for if the prefix is there twice
         (f"rucio://{BARE}", [BARE]),
+        # ServiceX's options are no part of the name
+        (f"Submit {SCOPED}?files=10 again", [SCOPED]),
         ("Write it as scope:name. Note: see https://rucio.cern.ch/a.b.c.d_1", []),
         ("Search for mc23_13p6TeV:mc23_13p6TeV.601237.* first", []),
         ("Files through _000017.pool.root.1", []),
@@ -126,6 +128,10 @@ def test_the_note(content, tools, earlier, says):
         (SCOPED, lookup(f"scope: mc23_13p6TeV, pattern: {BARE}"), True),
         (SCOPED, lookup(SCOPED.replace("p7266", "p*")), False),
         (SCOPED, lookup(f"{SCOPED}_tid01_00"), False),
+        (f"{SCOPED}?files=10", lookup(SCOPED), True),
+        # Rucio was asked for a name with "?files=10" in it.
+        (SCOPED, lookup(f"{SCOPED}?files=10"), False),
+        (SCOPED, lookup(f"scope: mc23_13p6TeV, name: {BARE}?files=10"), False),
         # "Not found" is an answer. No answer is none.
         (SCOPED, {**lookup(SCOPED), "ok": False, "result": "not found"}, True),
         (SCOPED, lookup(SCOPED, ok=False, error="GatewayTimeout"), False),

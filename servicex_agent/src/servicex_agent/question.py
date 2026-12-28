@@ -8,6 +8,7 @@ taken from the snapshot here reaches neither the LLM nor the traces.
 import json
 import re
 from typing import Any
+from urllib.parse import parse_qsl
 
 from servicex_agent.config import FULL
 from servicex_agent.contract import HistoryMessage, TurnContext
@@ -28,6 +29,13 @@ MINIMAL_NOTE = (
     "The request's title and selection and the log of the lookup are not shown to you. If "
     "one of them matters, say so and ask for the part you need."
 )
+OPTIONS_NOTE = (
+    "In a ServiceX request, `?files=<n>` after a dataset's name means to use only that many "
+    "of its files, and `?get=all` or `?get=available` says which ones. These options are "
+    "normal. ServiceX takes them off before it asks for the name, so they are not why a name "
+    "isn't found. Don't call them a mistake or a difference between two names, and leave "
+    "them out of every name that you look up. They work the same after a corrected name."
+)
 LEFT_OUT = "[left out, because the chat got too long. Look it up again if you need it.]"
 CUT_NOTE = "The oldest messages of this chat were left out, because it got too long."
 
@@ -38,6 +46,28 @@ def split_did(did: str) -> tuple[str | None, str]:
     """
     match = re.match(r"(\w+)://(.*)$", did, re.DOTALL)
     return (match[1], match[2]) if match else (None, did)
+
+
+def split_options(name: str) -> tuple[str, dict[str, str]]:
+    """The name that the finder looks up, and the options that it took off. The same rules
+    as parse_did_uri in servicex_did_finder_lib: what it doesn't know stays in the name.
+    """
+    base, _, query = name.partition("?")
+    given = parse_qsl(query)
+    files = [value for key, value in given if key == "files"][:1]
+    get = [value for key, value in given if key == "get"][-1:]
+    if not all(re.fullmatch(r"-?\d+", value) for value in files) or not all(
+        value in ("all", "available") for value in get
+    ):
+        # The finder refuses these before it looks anything up.
+        return name, {}
+    rest = "&".join(f"{k}={v}" for k, v in given if k not in ("files", "get"))
+    options = {key: v[0] for key, v in (("files", files), ("get", get)) if v}
+    return (f"{base}?{rest}" if rest else base), options
+
+
+def _mentions_options(text: str | None) -> bool:
+    return bool(re.search(r"[?&](files|get)=", text or ""))
 
 
 def _cut(text: str, limit: int) -> str:
@@ -66,9 +96,11 @@ def _last_logs(logs: list[dict[str, Any]]) -> list[str]:
 
 def _facts(snapshot: dict[str, Any], send: str) -> dict[str, Any]:
     finder, name = split_did(snapshot.get("did") or "")
+    name, options = split_options(name)
     facts = {
         "error": _cut(snapshot.get("error") or "", MAX_ERROR_CHARS),
         "dataset": name,
+        "options": options,
         "did_finder": finder,
         "only_replicas_matching": snapshot.get("rse_expression"),
         "code_generator_image": snapshot.get("code_generator_image"),
@@ -87,6 +119,9 @@ def build_question(snapshot: dict[str, Any], send: str) -> str:
     facts = json.dumps(_facts(snapshot, send), ensure_ascii=False, indent=1)
     facts = facts.replace("</", "<\\/")
     parts = [QUESTION, DATA_NOTE, f"<request_facts>\n{facts}\n</request_facts>"]
+    _, name = split_did(snapshot.get("did") or "")
+    if split_options(name)[0] != name:
+        parts.append(OPTIONS_NOTE)
     if send != FULL:
         parts.append(MINIMAL_NOTE)
     return "\n\n".join(parts)
@@ -157,6 +192,9 @@ def build_input(context: TurnContext, send: str) -> list[dict[str, Any]]:
     chat = _fit([_as_items(m) for m in context.history], MAX_CHAT_CHARS)
     if len(chat) < len(context.history):
         question = f"{question}\n\n{CUT_NOTE}"
+    said = [context.message, *(m.content for m in context.history if m.role == "user")]
+    if OPTIONS_NOTE not in question and any(map(_mentions_options, said)):
+        question = f"{question}\n\n{OPTIONS_NOTE}"
     items = [_user(question)]
     for message in chat:
         items.extend(message)

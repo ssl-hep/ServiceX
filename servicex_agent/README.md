@@ -162,7 +162,8 @@ replaced by an in-memory fake (`tests/harness.py`), and against a scripted langu
 file of cases, without the rest of ServiceX. Use it to try a model or a change to the
 prompt. Read the answers: with no tools, none may claim a lookup or call a name confirmed.
 `scripts/cases_with_instructions.yaml` has two made-up failures with instructions to the
-model inside the data; run those with `AGENT_LLM_SEND=full`.
+model inside the data; run those with `AGENT_LLM_SEND=full`. `scripts/cases_with_options.yaml`
+has requests with `?files=` after the name.
 
 ```bash
 LLM_BASE_URL=... LLM_MODEL=... LLM_API_KEY=... poetry run python scripts/ask.py \
