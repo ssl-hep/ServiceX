@@ -32,6 +32,7 @@ from servicex_agent.contract import (  # noqa: E402
     TurnContext,
     TurnReply,
 )
+from servicex_agent.question import split_options  # noqa: E402
 from servicex_agent.tracing import start_tracing  # noqa: E402
 from servicex_agent.worker import build_worker, connect  # noqa: E402
 
@@ -42,7 +43,7 @@ def snapshot(inputs: dict[str, Any]) -> dict[str, Any]:
     """What the app saves of a failed request"""
     name = inputs["name"]
     return {
-        "error": inputs.get("error") or f"{name} not found",
+        "error": inputs.get("error") or f"{split_options(name)[0]} not found",
         "did": f"rucio://{name}",
         "title": inputs.get("title"),
         "selection": inputs.get("selection"),

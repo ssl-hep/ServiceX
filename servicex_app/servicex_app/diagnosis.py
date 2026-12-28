@@ -218,7 +218,8 @@ def _asked_for(name: str, lookup: dict) -> bool:
     """Whether a lookup asked for exactly this name, and got an answer"""
     if lookup.get("unavailable") or lookup.get("error"):
         return False
-    asked = str(lookup.get("input", ""))
+    # With an option of ServiceX still on it, a catalogue was asked for another name.
+    asked = re.sub(r"\S+\?\w+=\S*", " ", str(lookup.get("input", "")))
     names = names_in(asked)
     scope, _, bare = name.rpartition(":")
     if not scope:
