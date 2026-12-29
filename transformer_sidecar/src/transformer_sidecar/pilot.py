@@ -40,8 +40,9 @@ Its settings come from the environment (the "pilot contract" in the orchestrator
 README): TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, TEMPORAL_TASK_QUEUE, REQUEST_ID,
 RESULT_DESTINATION, RESULT_FORMAT, SHARED_DIR, OUTPUT_DIR, WORKER_IDLE_TIMEOUT_SECONDS,
 WORKER_MAX_LIFETIME_SECONDS and WORKER_GRACEFUL_SHUTDOWN_SECONDS; TEMPORAL_TLS_CERT,
-TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths) to reach Temporal over TLS; plus the
-MINIO_* settings for the object store.
+TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths) to reach Temporal over TLS;
+VECTOR_SOCKET (a Unix socket's path), or else VECTOR_HOST and VECTOR_PORT, to send its logs
+to Vector; plus the MINIO_* settings for the object store.
 """
 
 import asyncio

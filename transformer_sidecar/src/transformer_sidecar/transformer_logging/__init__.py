@@ -26,6 +26,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # function to initialize logging
+import atexit
 import logging
 import os
 import queue
@@ -90,6 +91,32 @@ class _DirectQueueHandler(QueueHandler):
         return record
 
 
+# How long the process waits at exit for Vector to take the records still queued
+VECTOR_FLUSH_SECONDS = 2.0
+
+
+class _VectorListener(QueueListener):
+    """
+    A QueueListener whose stop() has a time limit, so that it can run at exit.
+
+    Without a stop() the thread, a daemon, dies with the process and takes the
+    queued records along. The stdlib's stop() waits for the thread without a
+    limit, and a Vector that has stopped reading would hold up the exit.
+    """
+
+    def stop(self):
+        if self._thread is None:
+            return
+        self.enqueue_sentinel()
+        self._thread.join(VECTOR_FLUSH_SECONDS)
+        if self._thread.is_alive():
+            # Drop what is left. logging.shutdown() needs the lock that the handler
+            # holds while it sends, and now waits for at most the send in progress,
+            # which SocketHandler limits to a second.
+            self.handlers = ()
+        self._thread = None
+
+
 # initialize_logging() may be called more than once, and on different loggers. One
 # queue and one listener are shared across all of them, so repeat calls just
 # attach another QueueHandler to the same live queue rather than orphaning a
@@ -142,31 +169,41 @@ def initialize_logging(log=None, **kwargs):
 
 def _initialize_vector_logging(log):
     """
-    Ship logs to the pod's Vector sidecar over a localhost TCP socket, which
-    writes them to the Postgres log_messages table. The socket send runs on a
-    QueueListener background thread so logging never blocks the transform loop:
+    Ship logs to the pilot's own Vector, which sends them on to the Postgres
+    log_messages table. VECTOR_SOCKET is the path of a Unix socket, for HTCondor
+    pilots: they share the host's network, so two on one node can't both have a
+    port. Without it, VECTOR_HOST and VECTOR_PORT are a TCP address.
+
+    The socket send runs on a QueueListener background thread so logging never
+    blocks the transform loop:
     log -> QueueHandler (unbounded queue, non-blocking put) -> listener thread ->
     TCPLogstashHandler (newline-delimited JSON) -> Vector.
     """
     global _vector_queue, _vector_listener
 
+    vector_socket = os.environ.get("VECTOR_SOCKET")
     vector_host = os.environ.get("VECTOR_HOST")
     vector_port = os.environ.get("VECTOR_PORT")
-    if not (vector_host and vector_port):
+    if not (vector_socket or (vector_host and vector_port)):
         return
 
     if _vector_listener is None:
-        vector_handler = logstash.TCPLogstashHandler(
-            vector_host, int(vector_port), version=1
-        )
+        if vector_socket:
+            # SocketHandler takes the host for a Unix socket's path if port is None
+            host, port = vector_socket, None
+        else:
+            host, port = vector_host, int(vector_port)
+        vector_handler = logstash.TCPLogstashHandler(host, port, version=1)
         vector_handler.setFormatter(VectorFormatter("vector", None, None))
         vector_handler.setLevel(log.level)
 
         _vector_queue = queue.Queue(-1)
-        _vector_listener = QueueListener(
+        _vector_listener = _VectorListener(
             _vector_queue, vector_handler, respect_handler_level=True
         )
         _vector_listener.start()
+        # Runs before logging.shutdown(), which was registered earlier
+        atexit.register(_vector_listener.stop)
 
     # basicConfig(force=True) only closes the root logger's handlers, so a
     # handler this function attached to some other logger can still be here.

@@ -510,10 +510,10 @@ missing is a backend that launches them there, a sibling of `HTCondorBackend`:
 
 ### 4.6 HTCondor pilots' logs through Vector (design)
 
-> Status: steps 1 and 2 of the order of work, the aggregator and its Ingress, are built. The rest
-> isn't. The Vector settings marked *tested* below were tried with Vector 0.48.0 (the chart's
-> version) and nginx 1.27 in Docker, and those of the sink and the Ingress also with ingress-nginx in
-> kind. Nothing was tried with Apptainer or a real pool.
+> Status: steps 1 to 3 of the order of work, the aggregator, its Ingress and the sidecar's
+> `VECTOR_SOCKET`, are built. The rest isn't. The Vector settings marked *tested* below were tried
+> with Vector 0.48.0 (the chart's version) and nginx 1.27 in Docker, and those of the sink and the
+> Ingress also with ingress-nginx in kind. Nothing was tried with Apptainer or a real pool.
 
 The request's log grid shows what became of each HTCondor pilot, but not what the pilot or the
 user's code printed. Those logs are in the job's output and, if it is set, `logsDir`. This puts
@@ -598,6 +598,39 @@ sinks:
       max_bytes: 4000000       # before compression
       timeout_secs: 5
 ```
+
+#### The sidecar's socket
+
+**Done:** `VECTOR_SOCKET`, in `transformer_logging/__init__.py`. If `VECTOR_HOST` and `VECTOR_PORT` are
+set too, the socket wins.
+
+**Found on the way, and fixed: the last lines were lost at exit,** over TCP as well, so on Kubernetes
+too. Nothing waited for the thread that sends the records. The pilot now waits for it, for at most 2 s,
+and then for the send in progress, which has a limit of 1 s. A SIGKILL, or a SIGTERM before the pilot
+has started its event loop, still loses what is queued.
+
+*Tested* with a Vector 0.48.0 container and the sidecar's image with this code, sharing a volume and a
+network. The pilot's `main()` was the real one; the science container and Temporal were stubs. The
+socket and TCP gave the same results, except where noted:
+
+| Check | Result |
+|---|---|
+| 1001 records right before the exit, 10 runs | All arrived, with an exit in under 0.1 s. Before the fix, over TCP, 221 to 1001 did, and the last line in 1 run of 10 |
+| A normal record, one with `extra`, one with a chained traceback | The same fields. Vector itself adds `host`, and over TCP `port` |
+| Records of 90 KB to 20 MB | Arrived whole. The limits further on are the Ingress's 16 MB and the aggregator's cuts |
+| Vector killed, or never there | Exit codes 0, 1 and 3 kept, exit in under 0.1 s |
+| Vector accepts but doesn't read, with 20 or 100 MB queued | The slowest log call took 13 ms. Exit after 2.5 to 3.1 s, code kept |
+| Vector up 1.6, 9.7 and 39.7 s after the first record, 10 records a second | First arrival at 3, 15 and 61 s. All records before that were lost, about 30, 150 and 600, and none after |
+| Vector killed and started again on the socket | Without the old socket file, 11 of 138 records lost. With it, Vector didn't start |
+
+What the job's wrapper must do because of this:
+
+- **Wait for the socket file, with a limit, before it starts the sidecar.** After each failed attempt
+  the sidecar waits twice as long, up to 30 s, and drops what is logged meanwhile.
+- **Delete the socket file before it starts Vector again.** Vector leaves it behind when it is killed,
+  and then can't bind to it. It panics and exits, with status 0.
+- **Run both as the same user,** as Apptainer does. The file's mode is 755, so another user can't
+  connect, and nothing is logged about it. Otherwise set `socket_file_mode`.
 
 #### The Ingress
 
@@ -695,7 +728,7 @@ credential per request.
 1. **The aggregator (done):** `pilot_logs` and `pilot_events`, with `vector test` cases for each rule in
    the table (`helm/scripts/test-vector-config.sh`, run by hand).
 2. **The Ingress (done),** tested in kind with a Vector outside the cluster.
-3. **The sidecar:** `VECTOR_SOCKET`.
+3. **The sidecar (done):** `VECTOR_SOCKET`, and a flush of the last log lines at exit.
 4. **The job:** the wrapper, the files that `htcondor.py` spools, and the values.
 5. **`condor-e2e-test.sh`:** an aggregator behind its nginx. Check that lines of all three components
    arrive, that a traceback with a chained exception is one `ERROR` row, that two pilots on one node
