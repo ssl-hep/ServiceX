@@ -412,7 +412,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
   Secret in the sidecar only: the science container runs the user's code. The wrapper
   must keep the client key out of the science container's binds in the same way.
 - **The object store.** Usually already exposed for users to download results.
-- **The Vector aggregator,** for the pilots' logs. Not built; §4.6 has the design.
+- **The Vector aggregator,** for the pilots' logs. It has an Ingress on the same host
+  (`logging.vector.aggregator.ingress`), but the pilots don't use it yet; see §4.6.
 
 #### X509 proxy
 
@@ -509,9 +510,10 @@ missing is a backend that launches them there, a sibling of `HTCondorBackend`:
 
 ### 4.6 HTCondor pilots' logs through Vector (design)
 
-> Status: step 1 of the order of work, the aggregator, is built. The rest isn't. The Vector
-> settings marked *tested* below were tried with Vector 0.48.0 (the chart's version) and nginx
-> 1.27 in Docker, not with ingress-nginx, Apptainer or a real pool.
+> Status: steps 1 and 2 of the order of work, the aggregator and its Ingress, are built. The rest
+> isn't. The Vector settings marked *tested* below were tried with Vector 0.48.0 (the chart's
+> version) and nginx 1.27 in Docker, and those of the sink and the Ingress also with ingress-nginx in
+> kind. Nothing was tried with Apptainer or a real pool.
 
 The request's log grid shows what became of each HTCondor pilot, but not what the pilot or the
 user's code printed. Those logs are in the job's output and, if it is set, `logsDir`. This puts
@@ -599,6 +601,8 @@ sinks:
 
 #### The Ingress
 
+**Done:** `logging.vector.aggregator.ingress.enabled`, in `app/vector-aggregator-ingress.yaml`.
+
 A second Ingress on the hostname that the pilots already use for Temporal, with the same server
 certificate, client CA and `auth-tls-*` annotations. The pilots need no new certificate.
 
@@ -607,8 +611,32 @@ certificate, client CA and `auth-tls-*` annotations. The pilots need no new cert
   refuses a client without a certificate.
 - **Body size.** `proxy-body-size` must be set, to 16m. The default is 1m, and *tested*, a larger batch
   gets a 413.
-- **To check in kind:** ingress-nginx takes the client-certificate settings for a whole hostname. Do
-  two Ingresses that say the same share it cleanly? If not, the paths go into the Temporal Ingress.
+- **Two Ingresses on one host work,** if their settings are equal. ingress-nginx takes the
+  client-certificate settings for the whole host from its oldest Ingress, and ignores the others'
+  without a warning. *Tested:* with `CN=nobody` on the older one, the pilot's certificate was refused
+  on both; with it on the newer one, it was accepted on both. So both Ingresses get these settings from
+  one named template, `servicex.temporal.ingressAnnotations`.
+- **A site's `orchestrator.pilot.temporal.ingress.annotations` apply here too,** so that a limit that a
+  site puts on the host has no gap. The exception is `proxy-body-size`, which a site sets for Temporal.
+
+*Tested* in kind (ingress-nginx 1.15.1 with `use-forwarded-headers`, the chart without MinIO, DID
+finders and code generators, and a Vector 0.48.0 container outside the cluster). Vector had the sink
+above without a disk buffer, and a higher `max_bytes` for the batches over 4 MB. The order of the
+Ingresses and the missing `auth-tls-match-cn` were tested with a hand-written copy of the Vector one:
+
+| Check | Result |
+|---|---|
+| Records of all three components, with the pilots' certificate | Became rows |
+| No certificate, or one from another CA with the same names | 400 on port 443, no rows |
+| Port 80, also with a forged `X-Forwarded-Proto: https` | 403, no rows. Without `auth-tls-match-cn` on the Ingresses, the forged request made a row |
+| Another host's name in the TLS handshake | 400, no rows |
+| Any other path, with a certificate | 404 |
+| 1000 records in one batch of 2.8 MB, and of 15.0 MB, as sent | Every row arrived, unchanged |
+| A batch of 16.8 MB | 413, no rows |
+| A Temporal worker outside the cluster, with both Ingresses on | All eight RPCs worked. Refused without a certificate, and `ListWorkflowExecutions` with one |
+| Either Ingress older, or the Vector one turned off | Temporal's worked as before |
+
+Not tested there: certificates from cert-manager, and `allowedSourceRanges`. Both were only rendered.
 
 #### The aggregator: don't trust these records
 
@@ -653,7 +681,9 @@ credential per request.
 | `logging.vector.aggregator.pilotPort` | `6001` | The `pilot_logs` source |
 | `logging.vector.aggregator.ingress.enabled` | `false` | The Ingress. Its hostname and TLS settings are those of `orchestrator.pilot.temporal.ingress`, which it needs |
 
-- `orchestrator/validate.yaml` fails the install if one is on without what it needs.
+- The install fails if one is on without what it needs. The check for the Ingress is with those for the
+  Temporal Ingress, in `temporal/validate.yaml`; those for `orchestrator.htcondor.vector` go in
+  `orchestrator/validate.yaml`.
 - The image is `logging.vector.image` and `tag`, through `imageTemplate`. A site with converted
   images needs one more `.sif`.
 - The chart renders the job's `vector.yaml` into a ConfigMap that the orchestrator mounts and spools
@@ -664,7 +694,7 @@ credential per request.
 
 1. **The aggregator (done):** `pilot_logs` and `pilot_events`, with `vector test` cases for each rule in
    the table (`helm/scripts/test-vector-config.sh`, run by hand).
-2. **The Ingress,** tested in kind with a Vector outside the cluster.
+2. **The Ingress (done),** tested in kind with a Vector outside the cluster.
 3. **The sidecar:** `VECTOR_SOCKET`.
 4. **The job:** the wrapper, the files that `htcondor.py` spools, and the values.
 5. **`condor-e2e-test.sh`:** an aggregator behind its nginx. Check that lines of all three components

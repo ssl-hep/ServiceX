@@ -17,6 +17,9 @@ nginx asks for the certificate on port 443 only, but serves the same paths on po
 controller with use-forwarded-headers believes a plaintext request that claims to be
 https, and doesn't redirect it. So auth-tls-match-cn is always set: nginx checks it on
 both ports, and a request without a certificate has no CN to match.
+
+app/vector-aggregator-ingress.yaml puts the logs on the same host. The annotations that
+both need, and that a site can't override, are in servicex.temporal.ingressAnnotations.
 */ -}}
 {{- $ingress := .Values.orchestrator.pilot.temporal.ingress }}
 {{- if $ingress.enabled }}
@@ -29,25 +32,11 @@ both ports, and a request without a certificate has no CN to match.
   "RespondActivityTaskFailed"
   "RespondActivityTaskCanceled"
   "ShutdownWorker" }}
-{{- $caSecret := ternary (include "servicex.temporal.ingressTlsSecret" .) $ingress.tls.clientCaSecret $ingress.tls.certManager.enabled }}
 {{- /* A site may change these through ingress.annotations. A poll waits for about 70 s. */}}
 {{- $defaults := dict
   "nginx.ingress.kubernetes.io/proxy-read-timeout" "300"
   "nginx.ingress.kubernetes.io/proxy-send-timeout" "300"
   "nginx.ingress.kubernetes.io/proxy-body-size" "4m" }}
-{{- /* But not these, except for a stricter CN */}}
-{{- $matchCN := "nginx.ingress.kubernetes.io/auth-tls-match-cn" }}
-{{- $fixed := dict
-  $matchCN (get $ingress.annotations $matchCN | default "CN=.+")
-  "nginx.ingress.kubernetes.io/ssl-redirect" "true"
-  "kubernetes.io/ingress.class" ($ingress.class | default .Values.app.ingress.class)
-  "nginx.ingress.kubernetes.io/backend-protocol" "GRPC"
-  "nginx.ingress.kubernetes.io/use-regex" "true"
-  "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on"
-  "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" .Release.Namespace $caSecret) }}
-{{- with $ingress.allowedSourceRanges }}
-{{- $_ := set $fixed "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," .) }}
-{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -55,7 +44,7 @@ metadata:
   labels:
     app: {{ .Release.Name }}-temporal-pilots
   annotations:
-    {{- mergeOverwrite $defaults $ingress.annotations $fixed | toYaml | nindent 4 }}
+    {{- mergeOverwrite $defaults $ingress.annotations (include "servicex.temporal.ingressAnnotations" . | fromYaml) | toYaml | nindent 4 }}
 spec:
   tls:
   - hosts:

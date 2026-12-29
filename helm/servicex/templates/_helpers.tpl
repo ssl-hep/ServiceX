@@ -155,6 +155,32 @@ its server certificate.
 {{- end -}}
 
 {{/*
+The annotations of every Ingress on the pilots' host, as YAML: read them with fromYaml and
+merge them last, so that a site's own (ingress.annotations) can't override them, except
+for a stricter CN. temporal/pilot-ingress.yaml says why each is needed.
+
+ingress-nginx takes the auth-tls-* settings for the whole host from its oldest Ingress and
+ignores the others' without a warning, so the Ingresses must not differ in them.
+*/}}
+{{- define "servicex.temporal.ingressAnnotations" -}}
+{{- $ingress := .Values.orchestrator.pilot.temporal.ingress -}}
+{{- $caSecret := ternary (include "servicex.temporal.ingressTlsSecret" .) $ingress.tls.clientCaSecret $ingress.tls.certManager.enabled -}}
+{{- $matchCN := "nginx.ingress.kubernetes.io/auth-tls-match-cn" -}}
+{{- $annotations := dict
+  $matchCN (get $ingress.annotations $matchCN | default "CN=.+")
+  "nginx.ingress.kubernetes.io/ssl-redirect" "true"
+  "kubernetes.io/ingress.class" ($ingress.class | default .Values.app.ingress.class)
+  "nginx.ingress.kubernetes.io/backend-protocol" "GRPC"
+  "nginx.ingress.kubernetes.io/use-regex" "true"
+  "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on"
+  "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" .Release.Namespace $caSecret) -}}
+{{- with $ingress.allowedSourceRanges -}}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" (join "," .) -}}
+{{- end -}}
+{{- toYaml $annotations -}}
+{{- end -}}
+
+{{/*
 The Secret holding the orchestrator's Postgres password, under the key
 orchestrator-db-password. In order of precedence:
 orchestrator.database.existingSecret, then the site's `secrets` Secret, then the
