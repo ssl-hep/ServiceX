@@ -509,9 +509,9 @@ missing is a backend that launches them there, a sibling of `HTCondorBackend`:
 
 ### 4.6 HTCondor pilots' logs through Vector (design)
 
-> Status: not built. The Vector settings marked *tested* below were tried with Vector
-> 0.48.0 (the chart's version) and nginx 1.27 in Docker, not with ingress-nginx, Apptainer
-> or a real pool.
+> Status: step 1 of the order of work, the aggregator, is built. The rest isn't. The Vector
+> settings marked *tested* below were tried with Vector 0.48.0 (the chart's version) and nginx
+> 1.27 in Docker, not with ingress-nginx, Apptainer or a real pool.
 
 The request's log grid shows what became of each HTCondor pilot, but not what the pilot or the
 user's code printed. Those logs are in the job's output and, if it is set, `logsDir`. This puts
@@ -554,6 +554,10 @@ The alternatives:
   `SCIENCE_LOG_CHUNKS=0` goes away when Vector is on. Vector must have the shared directory
   read-write, to delete the chunks it has read (see "Found on the way", below).
   If Vector isn't running, the wrapper deletes all but the newest chunk.
+- **A traceback is one row,** as it is for the Kubernetes pilots (`cecf4616`). A Python traceback, with
+  the exceptions chained to it, must arrive as one `ERROR` row and not a row per line. That is done by
+  the `multiline` block of the `science_logs` source, so the job's Vector must have the same block, from
+  the same template (see "Configuration"). It can't be done later: the aggregator gets separate events.
 - **The wrapper's own lines** also go to `condor_pilot.log`, which Vector tails, with
   `component: condor_pilot`.
 - **What each container sees.** Vector gets the client certificate, its config, and an environment
@@ -563,10 +567,12 @@ The alternatives:
   `when_full: drop_newest`, so that Vector goes on reading, and deleting, chunks when the aggregator is
   away. `request.retry_attempts` is limited, because by default a batch that is refused is retried
   forever and blocks all later ones (*tested*, with a 413).
-- **Stopping.** Vector stops last. The wrapper waits 2 s after the sidecar has exited, then sends
-  SIGTERM. *Tested:* a line written right before the SIGTERM is lost, and one written 2 s before
-  arrives. With the aggregator away Vector takes its whole shutdown limit, 60 s by default, so it runs
-  with `--graceful-shutdown-limit-secs 5`. That is 7 s in all, out of the 30 s that
+- **Stopping.** Vector stops last. The wrapper waits 6 s after the sidecar has exited, then sends
+  SIGTERM. Vector may sleep 2 s between two reads of a file, and holds a traceback for 3 s in case
+  more of it follows. *Tested* with a traceback as the last output: it was always lost with no wait,
+  lost in 5 of 54 runs with 2 to 4 s, and in none of 51 with 5 s or more. With the aggregator away
+  Vector takes its whole shutdown limit, 60 s by default, so it runs with
+  `--graceful-shutdown-limit-secs 5`. That is 11 s in all, out of the 30 s that
   `SHUTDOWN_MARGIN_SECONDS` leaves after the sidecar's grace period. The wrapper may already need 15 s
   of it for a stuck sidecar and 9 s for a stuck science container, so raise it to 40 s for HTCondor.
 
@@ -622,10 +628,14 @@ transform before `normalize`. It builds a new record from the fields it knows:
 | `dataset_id` | Always null. The diagnosis agent reads the logs of a dataset (§8.4), so a forged one could put text in its prompt |
 | `component` | `transformer_sidecar`, `science` or `condor_pilot`, or the record is dropped |
 | `level` | One of the five names, else `INFO` |
-| `timestamp` | Must parse, else the time of arrival |
+| `timestamp` | Must parse, and be between 1970 and a day from now, else the time of arrival. Vector parses years that Postgres refuses, such as `-0005` |
 | `instance` | Set by the aggregator |
-| `logger`, `message` | Cut to 255 characters and 32 KB |
-| `extra` | Must be an object, and is dropped if it is over 32 KB |
+| `logger`, `message` | Cut to 255 characters and 32 KB. A longer traceback keeps its end, which has the error |
+| `extra` | Must be an object. Over 32 KB, `log_body` is cut to its last 16 KB, and if that isn't enough, `extra` is dropped. A failed file's record has the whole science log there. NULs are removed from its keys, as `normalize` only does the values |
+
+*Tested* with the chart's config and Postgres 14: 48 records, 28 of which break these rules or test
+their edges, sent together with 50 of the app's. Every record that should arrive did. The same records
+on port 6000 cost all of the app's 50.
 
 **Done:** `normalize` removes NUL characters from every record, as a science container on Kubernetes
 can print one too.
@@ -647,19 +657,20 @@ credential per request.
 - The image is `logging.vector.image` and `tag`, through `imageTemplate`. A site with converted
   images needs one more `.sif`.
 - The chart renders the job's `vector.yaml` into a ConfigMap that the orchestrator mounts and spools
-  with each job. The `science_events` transform moves to a named template, so that both kinds of pilot
-  share one copy.
+  with each job. The `science_logs` source, with its traceback grouping, and the `science_events`
+  transform move to named templates, so that both kinds of pilot share one copy.
 
 #### Order of work
 
-1. **The aggregator:** `pilot_logs` and `pilot_events`, with `vector test` cases for each rule in the
-   table.
+1. **The aggregator (done):** `pilot_logs` and `pilot_events`, with `vector test` cases for each rule in
+   the table (`helm/scripts/test-vector-config.sh`, run by hand).
 2. **The Ingress,** tested in kind with a Vector outside the cluster.
 3. **The sidecar:** `VECTOR_SOCKET`.
 4. **The job:** the wrapper, the files that `htcondor.py` spools, and the values.
 5. **`condor-e2e-test.sh`:** an aggregator behind its nginx. Check that lines of all three components
-   arrive, that two pilots on one node don't collide, that the last lines before the exit arrive, and
-   that a file still gets transformed with the aggregator down and with no Vector image.
+   arrive, that a traceback with a chained exception is one `ERROR` row, that two pilots on one node
+   don't collide, that a traceback printed right before the exit arrives whole, and that a file still
+   gets transformed with the aggregator down and with no Vector image.
 6. **The docs,** then a trial at the UChicago AF.
 
 Steps 1 to 3 don't change what HTCondor pilots do. Step 2 also gives Kubernetes pilots on another

@@ -363,6 +363,17 @@ A traceback's row ends at the next line that looks like a log record (Athena, RO
 or after 3 seconds without output, so other output that follows it closely ends up in the same
 row, and its timestamp can be a few seconds late. ROOT and C++ crash dumps are still a row per line.
 
+The aggregator has a third source, `pilot_logs`, for pilots outside the cluster. Nothing sends to it
+yet: the HTCondor pilots will (`temporal-migration-plan.md`, §4.6). Their client certificate is on
+worker nodes, so its records can't be trusted, and one row that Postgres refuses costs its whole
+batch, other requests' rows included. The `pilot_events` transform therefore builds a new record from
+the fields it knows, checks and cuts each, and drops a record without a valid `request_id` and
+`component`, before `normalize` sees it. A column added to `log_messages` needs a rule there too.
+
+After a change to the aggregator's config, run `helm/scripts/test-vector-config.sh`. It renders the
+chart and runs the cases in `helm/scripts/vector-aggregator-tests.yaml` with `vector test`. It needs
+Docker, and CI doesn't run it.
+
 The Postgres connection count is now fixed at `aggregator.replicas x aggregator.poolSize`
 rather than growing with `maxWorkers x concurrent transforms`. Because the aggregator is a
 choke point, its Postgres sink is backed by a disk buffer (on the pod's `emptyDir`) by

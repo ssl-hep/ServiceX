@@ -68,6 +68,9 @@ spec:
           - name: vector
             containerPort: {{ .Values.logging.vector.aggregator.port }}
             protocol: TCP
+          - name: pilot
+            containerPort: {{ .Values.logging.vector.aggregator.pilotPort }}
+            protocol: TCP
           - name: api
             containerPort: {{ .Values.logging.vector.aggregator.apiPort }}
             protocol: TCP
