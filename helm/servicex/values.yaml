@@ -380,6 +380,11 @@ logging:
       port: 6000              # TCP port: transformer vectors -> aggregator (native protocol)
       pilotPort: 6001         # the same, for pilots outside the cluster, whose records aren't trusted
       apiPort: 8686           # vector's own API, used only by the health probes
+      # An mTLS Ingress in front of pilotPort, for the logs of pilots outside the cluster.
+      # It has no settings of its own: the hostname, certificates, source ranges and
+      # annotations are those of orchestrator.pilot.temporal.ingress, which it needs.
+      ingress:
+        enabled: false
       # Postgres connections held per replica. Unlike the old per-transformer-pod
       # sidecars, this is a fixed ceiling that does not grow with transform load.
       poolSize: 5
@@ -691,8 +696,9 @@ orchestrator:
         enabled: false
         # Leave null for app.ingress.class
         class: null
-        # Its own hostname: client certificates are required for the whole host. Leave
-        # null for <release>-temporal.<app.ingress.host>.
+        # Its own hostname: client certificates are required for the whole host. Only
+        # logging.vector.aggregator.ingress shares it. Leave null for
+        # <release>-temporal.<app.ingress.host>.
         host: null
         # CIDRs the pilots connect from. Empty allows any.
         allowedSourceRanges: []

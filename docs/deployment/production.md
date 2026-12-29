@@ -382,7 +382,7 @@ You need:
   controller the Ingress exposes nothing. The project announced the controller's retirement for
   March 2026, with no security fixes after that, so check what your site runs.
   Its `annotations-risk-level` must be `High`, the default: below that it ignores the Ingress.
-- **A hostname for Temporal alone,** because nginx asks for certificates per host. The default is
+- **A hostname for the pilots alone,** because nginx asks for certificates per host. The default is
   `<helm release name>-temporal.<app.ingress.host value>`. Point its DNS record at the controller.
 - **Certificates,** in one of these two ways.
 
@@ -463,6 +463,39 @@ orchestrator:
 Pilots connected this way aren't in the worker list of Temporal's UI. If the Ingress is down for
 more than about 20 seconds, a pilot that finishes a file can lose its result, and Temporal has the
 file transformed again.
+
+### Taking the pilots' logs through it
+
+A second Ingress on the same hostname can take the logs of pilots outside the cluster to the Vector
+aggregator, which writes them to `log_messages`:
+
+```yaml
+logging:
+  vector:
+    enabled: true
+    aggregator:
+      ingress:
+        enabled: true
+```
+
+**ServiceX's own pilots don't use it yet:** the HTCondor jobs don't run Vector. Until they do, it is
+only of use for a Vector of your own.
+
+It needs the Temporal Ingress and has no other settings. The hostname, certificates,
+`allowedSourceRanges` and `annotations` are those of `orchestrator.pilot.temporal.ingress`, so the
+pilots need no other certificate. The exception is `proxy-body-size`, which is always 16m here.
+
+It allows only the two calls that a Vector sink makes. Whoever has a pilot's certificate can add log
+lines to any request, but can't read any. The aggregator checks and cuts every record, and drops
+those without a valid request ID.
+
+Don't put an Ingress of your own on this hostname. ingress-nginx takes the client-certificate
+settings for the whole host from its oldest Ingress, and ignores the others' without a warning.
+
+A Vector outside the cluster needs `tls.enabled: true` and `alpn_protocols: [h2]` in its sink. If it
+reports "invalid compression flag", nginx refused the call. The HTTP status in the same message says
+why: 400 or 403 for the certificate, 403 for the source range, 404 for the path, 413 for a batch over
+16 MB.
 
 ## Running transformers on HTCondor
 

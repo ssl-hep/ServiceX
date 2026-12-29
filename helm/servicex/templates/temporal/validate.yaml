@@ -1,5 +1,6 @@
 {{- /*
-Install-time checks for the Temporal settings. Renders nothing.
+Install-time checks for the Temporal settings, and for the Vector Ingress that shares the
+pilots' host. Renders nothing.
 */ -}}
 {{- if .Values.temporal.enabled }}
 {{- $stores := .Values.temporal.server.config.persistence.datastores }}
@@ -29,5 +30,13 @@ Install-time checks for the Temporal settings. Renders nothing.
 {{- if not $ingress.tls.secretName }}
 {{- fail "orchestrator.pilot.temporal.ingress needs tls.secretName, the server's certificate, or tls.certManager.enabled" }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.logging.vector.aggregator.ingress.enabled }}
+{{- if not .Values.logging.vector.enabled }}
+{{- fail "logging.vector.aggregator.ingress needs logging.vector.enabled=true: there is no aggregator to expose" }}
+{{- end }}
+{{- if not $ingress.enabled }}
+{{- fail "logging.vector.aggregator.ingress needs orchestrator.pilot.temporal.ingress.enabled=true: it uses that Ingress's hostname, certificates and client CA" }}
 {{- end }}
 {{- end }}

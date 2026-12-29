@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`orchestrator.pilot.temporal.ingress`, off by default): an ingress-nginx Ingress that requires
   a client certificate and allows only the calls a pilot makes, with certificates from your own
   Secrets or cert-manager.
+- The chart can also expose the Vector aggregator to pilots outside the cluster
+  (`logging.vector.aggregator.ingress.enabled`, off by default), on the same hostname and with the
+  same certificates. ServiceX's own pilots don't use it yet.
 - When a dataset doesn't exist or its name is invalid, the request's failure description is now the
   DID finder's own message. The dataset page shows why the last lookup failed (new column
   `datasets.lookup_error`).

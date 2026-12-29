@@ -1,0 +1,39 @@
+{{- /*
+An mTLS Ingress in front of the Vector aggregator, for the logs of transformer pilots
+outside the cluster (temporal-migration-plan §4.6). It is on the host of the pilots'
+Temporal Ingress, with the same certificates, so the pilots need no others.
+temporal/pilot-ingress.yaml explains the regular expressions and the client certificates.
+
+These are the only two calls that a Vector sink makes. They go to pilotPort, whose records
+the aggregator checks, and never to aggregator.port, whose records it trusts.
+*/ -}}
+{{- if .Values.logging.vector.aggregator.ingress.enabled }}
+{{- /* The default of 1m gives a 413 on larger batches. A site's proxy-body-size is for Temporal */}}
+{{- $own := dict "nginx.ingress.kubernetes.io/proxy-body-size" "16m" }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-vector-pilots
+  labels:
+    app: {{ .Release.Name }}-vector-pilots
+  annotations:
+    {{- mergeOverwrite (dict) .Values.orchestrator.pilot.temporal.ingress.annotations $own (include "servicex.temporal.ingressAnnotations" . | fromYaml) | toYaml | nindent 4 }}
+spec:
+  tls:
+  - hosts:
+    - {{ include "servicex.temporal.ingressHost" . }}
+    secretName: {{ include "servicex.temporal.ingressTlsSecret" . }}
+  rules:
+  - host: {{ include "servicex.temporal.ingressHost" . }}
+    http:
+      paths:
+      {{- range $rpc := list "PushEvents" "HealthCheck" }}
+      - path: /vector\.Vector/{{ $rpc }}$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: {{ include "servicex.vector.aggregatorHost" $ }}
+            port:
+              number: {{ $.Values.logging.vector.aggregator.pilotPort }}
+      {{- end }}
+{{- end }}
