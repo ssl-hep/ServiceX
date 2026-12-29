@@ -43,6 +43,22 @@ data:
           - {{ .Values.transformer.outputDir }}/*/science.*.log
         read_from: beginning
         remove_after_secs: {{ .Values.logging.vector.transformer.scienceLogRemoveAfterSecs }}
+        # A Python traceback, with the exceptions chained to it, is one event.
+        # Every other line is still an event of its own. Groups are kept per
+        # file, so two chunks never end up in one.
+        #
+        # An exception's message can run over several unindented lines
+        # (uproot's do), so a group can't end at the first unindented line.
+        # It ends at a line that clearly starts a new log record - from
+        # Athena/EventLoop, from ROOT, or with a date - or once the file has
+        # been quiet for timeout_ms. That has to stay above 2048, the longest
+        # Vector sleeps between two reads of a file, or a traceback that
+        # straddles two reads is split.
+        multiline:
+          start_pattern: '^\s*(\+ Exception Group )?Traceback \(most recent call last\):'
+          mode: halt_before
+          condition_pattern: '^([\w:.]*\w\s+(VERBOSE|DEBUG|INFO|WARNING|ERROR|FATAL)\s|(Info|Warning|Error|SysError|Fatal) in <|\d{4}-\d{2}-\d{2}[ T])'
+          timeout_ms: 3000
     transforms:
       science_events:
         type: remap
@@ -60,6 +76,7 @@ data:
           }
           # Science stdout is unstructured, so severity is a guess. Ordinary
           # lines are DEBUG so they stay out of the way at the default filter.
+          # A traceback arrives here as one message and is an ERROR as a whole.
           # No leading word boundary, so PascalCase exception names
           # (ValueError, KeyError) match; the trailing one keeps
           # "errors"/"terrorist" from matching. Over-flagging is the safer
