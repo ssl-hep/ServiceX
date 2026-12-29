@@ -14,6 +14,9 @@ data:
   # poolSize rather than one connection per transformer pod.
   #   app_logs       - JSON over TCP from the servicex app's logger and the DID finders
   #   forwarded_logs - the native Vector protocol, from each transformer pod's vector
+  #   pilot_logs     - the same protocol, from pilots outside the cluster. Not trusted:
+  #                    pilot_events rebuilds each record
+  # helm/scripts/test-vector-config.sh tests the transforms.
   # Ports and other release-static values are templated in directly. Only the
   # postgres credentials arrive as ${VAR}, injected by the aggregator deployment;
   # Vector refuses to start if any of them is unset.
@@ -32,10 +35,80 @@ data:
       forwarded_logs:
         type: vector
         address: 0.0.0.0:{{ .Values.logging.vector.aggregator.port }}
+      pilot_logs:
+        type: vector
+        address: 0.0.0.0:{{ .Values.logging.vector.aggregator.pilotPort }}
     transforms:
+      # Whoever can read a pilot's client certificate, on a worker node, can send
+      # anything here. A row that Postgres refuses takes its whole batch with it,
+      # other requests' and the app's records included. So this doesn't pass the
+      # record on: it builds a new one from the fields it knows, and checks each.
+      pilot_events:
+        type: remap
+        inputs: [pilot_logs]
+        # Without this, a record that makes the program fail goes on as it came
+        drop_on_error: true
+        source: |
+          request_id = string(.request_id) ?? ""
+          if !match(request_id, r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+            abort
+          }
+          component = string(.component) ?? ""
+          if !includes(["transformer_sidecar", "science", "condor_pilot"], component) {
+            abort
+          }
+          level = upcase(string(.level) ?? "")
+          if !includes(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], level) {
+            level = "INFO"
+          }
+          # Vector parses years that Postgres refuses (-0005, +12345). A time in the
+          # future would also stay at the top of the request's log grid.
+          arrived = now()
+          time = parse_timestamp(.timestamp, "%+") ?? arrived
+          if to_unix_timestamp(time) < 0 || to_unix_timestamp(time) > to_unix_timestamp(arrived) + 86400 {
+            time = arrived
+          }
+          # slice counts bytes, truncate characters. A character cut in half by slice
+          # becomes U+FFFD. A traceback has its error at the end.
+          message = string(.message) ?? ""
+          if length(message) > 32768 {
+            if contains(message, "Traceback (most recent call last):") {
+              message = "..." + slice!(message, -32768)
+            } else {
+              message = slice!(message, 0, 32768) + "..."
+            }
+          }
+          # normalize takes NULs out of values, not out of keys. log_body is the whole
+          # science log, which the sidecar adds to the record of a failed file.
+          extra = null
+          if is_object(.extra) {
+            extra = map_keys(object!(.extra), recursive: true) -> |key| { replace(key, r'\x00', "") }
+            if length(encode_json(extra)) > 32768 {
+              log_body = string(extra.log_body) ?? ""
+              if length(log_body) > 16384 {
+                extra.log_body = "..." + slice!(log_body, -16384)
+              }
+            }
+            if length(encode_json(extra)) > 32768 {
+              extra = null
+            }
+          }
+          # dataset_id stays null: the diagnosis agent puts a dataset's log records in
+          # its prompt.
+          . = {
+            "timestamp": format_timestamp!(time, format: "%+"),
+            "level": level,
+            "logger": truncate(string(.logger) ?? "", 255),
+            "instance": "{{ .Release.Name }}",
+            "component": component,
+            "message": message,
+            "request_id": request_id,
+            "dataset_id": null,
+            "extra": extra
+          }
       normalize:
         type: remap
-        inputs: [app_logs, forwarded_logs]
+        inputs: [app_logs, forwarded_logs, pilot_events]
         source: |
           # Postgres refuses a NUL in text, and the sink then drops the whole batch,
           # other requests' records included. Science stdout can hold anything.

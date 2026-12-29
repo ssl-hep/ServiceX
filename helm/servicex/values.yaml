@@ -378,6 +378,7 @@ logging:
     aggregator:
       replicas: 1
       port: 6000              # TCP port: transformer vectors -> aggregator (native protocol)
+      pilotPort: 6001         # the same, for pilots outside the cluster, whose records aren't trusted
       apiPort: 8686           # vector's own API, used only by the health probes
       # Postgres connections held per replica. Unlike the old per-transformer-pod
       # sidecars, this is a fixed ceiling that does not grow with transform load.

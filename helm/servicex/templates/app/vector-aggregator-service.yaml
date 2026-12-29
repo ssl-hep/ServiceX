@@ -21,6 +21,11 @@ spec:
      targetPort: vector
      name: "vector"
      protocol: TCP
+   # Pilots outside the cluster. The aggregator checks these records field by field.
+   - port: {{ .Values.logging.vector.aggregator.pilotPort }}
+     targetPort: pilot
+     name: "pilot"
+     protocol: TCP
   selector:
     app: {{ include "servicex.vector.aggregatorHost" . }}
   type: ClusterIP

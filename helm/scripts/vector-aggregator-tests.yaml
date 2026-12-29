@@ -1,0 +1,432 @@
+# `vector test` cases for the aggregator's transforms. Run by test-vector-config.sh, which
+# renders the chart with the release name "vectortest".
+tests:
+  # --- What the pilots really send
+  - name: a sidecar record goes through
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {
+            "timestamp": "2026-01-02T03:04:05.678Z", "level": "WARNING", "logger": "pilot",
+            "instance": "servicex", "component": "transformer_sidecar", "message": "hello",
+            "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "extra": {"file_id": 7, "place": {"pod": "p", "host": "h"}}
+          }
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-01-02T03:04:05.678+00:00")
+              assert_eq!(.level, "WARNING")
+              assert_eq!(.level_no, 30)
+              assert_eq!(.logger, "pilot")
+              assert_eq!(.instance, "vectortest")
+              assert_eq!(.component, "transformer_sidecar")
+              assert_eq!(.message, "hello")
+              assert_eq!(.request_id, "0f8fad5b-d9cb-469f-a165-70867728950e")
+              assert_eq!(.dataset_id, null)
+              assert_eq!(.extra, {"file_id": 7, "place": {"pod": "p", "host": "h"}})
+              assert_eq!(length(string!(.id)), 36)
+
+  - name: a science record goes through
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {
+            "level": "ERROR", "component": "science", "logger": "science",
+            "message": "Traceback (most recent call last):\n  File x\nKeyError: 'a'",
+            "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+          }
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.component, "science")
+              assert_eq!(.level_no, 40)
+              assert_eq!(.message, "Traceback (most recent call last):\n  File x\nKeyError: 'a'")
+              assert_eq!(.extra, null)
+
+  - name: a record of the HTCondor wrapper goes through
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"level": "INFO", "component": "condor_pilot", "message": "m",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.component, "condor_pilot")
+              assert_eq!(.level_no, 20)
+              assert_eq!(.logger, "")
+
+  # --- Dropped
+  - name: no request_id
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "m"}
+    no_outputs_from: [pilot_events]
+
+  - name: a request_id that is not a UUID
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "m", "request_id": "not-a-uuid"}
+    no_outputs_from: [pilot_events]
+
+  - name: a request_id that is not a string
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "m", "request_id": {"a": 1}}
+    no_outputs_from: [pilot_events]
+
+  - name: a UUID with text before it
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "m",
+               "request_id": "x0f8fad5b-d9cb-469f-a165-70867728950e"}
+    no_outputs_from: [pilot_events]
+
+  - name: a UUID with a line after it
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "m",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e\n"}
+    no_outputs_from: [pilot_events]
+
+  - name: no component
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"message": "m", "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    no_outputs_from: [pilot_events]
+
+  - name: another component of ServiceX
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "servicex_app", "message": "m",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    no_outputs_from: [pilot_events]
+
+  - name: a component longer than its column
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"message": "m", "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+               "component": "science-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789"}
+    no_outputs_from: [pilot_events]
+
+  - name: a metric
+    inputs:
+      - insert_at: pilot_events
+        type: metric
+        metric:
+          name: forged
+          kind: absolute
+          counter: {value: 1}
+          tags: {request_id: 0f8fad5b-d9cb-469f-a165-70867728950e, component: science}
+    no_outputs_from: [pilot_events]
+
+  # --- level
+  - name: a level in lower case
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "level": "critical",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.level, "CRITICAL")
+              assert_eq!(.level_no, 50)
+
+  - name: an unknown level, longer than its column
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "level": "a level that is far too long",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.level, "INFO")
+              assert_eq!(.level_no, 20)
+
+  - name: a level that is not a string
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "level": ["ERROR"],
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: assert_eq!(.level, "INFO")
+
+  # --- timestamp. Each of these gets the time of arrival
+  - name: no timestamp
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: &arrival_time
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              age = to_unix_timestamp(now()) - to_unix_timestamp(parse_timestamp!(.timestamp, "%+"))
+              assert!(age >= 0 && age < 60, "not the time of arrival")
+
+  - name: a timestamp that does not parse
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": "yesterday",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: *arrival_time
+
+  - name: a timestamp that is not a string
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": {"a": 1},
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: *arrival_time
+
+  - name: a year before 1 BC
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": "-0005-01-01T00:00:00Z",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: *arrival_time
+
+  - name: a year with five digits
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": "+12345-01-01T00:00:00Z",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: *arrival_time
+
+  - name: a timestamp in the far future
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": "9999-01-01T00:00:00Z",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs: *arrival_time
+
+  - name: a native timestamp, which the vector protocol can carry
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "timestamp": t'2026-01-02T03:04:05Z',
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: assert_eq!(.timestamp, "2026-01-02T03:04:05+00:00")
+
+  # --- Fields that the sender doesn't get to set
+  - name: forged and unknown fields
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "level": "DEBUG", "level_no": 99, "id": "x",
+               "dataset_id": 42, "instance": "other", "surprise": "s",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.level_no, 10)
+              assert!(.id != "x", "kept the sender's id")
+              assert_eq!(.dataset_id, null)
+              assert_eq!(.instance, "vectortest")
+              assert!(!exists(.surprise), "kept an unknown field")
+
+  # --- Sizes. Each big string is made by doubling
+  - name: a logger longer than its column, in two-byte characters
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          s = "éééééééééé"
+          s = s + s + s + s + s + s
+          s = s + s + s + s + s
+          . = {"component": "science", "logger": s,
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: assert_eq!(strlen(string!(.logger)), 255)
+
+  - name: a long message keeps its start
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          s = "0123456789abcde\n"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"component": "science", "message": "first" + s + "last",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(length(string!(.message)), 32771)
+              assert!(starts_with(string!(.message), "first"), "lost its start")
+              assert!(ends_with(string!(.message), "..."), "doesn't show the cut")
+
+  - name: a long traceback keeps its end
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          s = "  File \"x.py\"\n\n"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"component": "science", "level": "ERROR",
+               "message": "Traceback (most recent call last):\n" + s + "ValueError: the error",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(length(string!(.message)), 32771)
+              assert!(starts_with(string!(.message), "..."), "doesn't show the cut")
+              assert!(ends_with(string!(.message), "ValueError: the error"), "lost the error")
+
+  # --- extra
+  - name: extra that is not an object
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "extra": "text",
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: assert_eq!(.extra, null)
+
+  - name: a failed file's long log keeps its end, and the rest of extra
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          s = "0123456789abcde\n"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"component": "transformer_sidecar", "message": "Hard Failure: x",
+               "extra": {"file_id": 7, "log_body": s + "the error"},
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.extra.file_id, 7)
+              assert_eq!(length(string!(.extra.log_body)), 16387)
+              assert!(ends_with(string!(.extra.log_body), "the error"), "lost the error")
+
+  - name: extra that is too big without a log is dropped, and the record kept
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          s = "0123456789abcde\n"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"component": "science", "message": "m", "extra": {"a": s},
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "m")
+              assert_eq!(.extra, null)
+
+  - name: NULs in the message, and in the keys and values of extra
+    inputs:
+      - insert_at: pilot_events
+        type: vrl
+        source: |
+          . = {"component": "science", "message": "a\0b", "extra": {"k\0": {"l\0": "v\0"}},
+               "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "ab")
+              assert_eq!(.extra, {"k": {"l": "v"}})
+
+  # --- The trusted sources skip pilot_events
+  - name: a DID finder's record keeps its dataset_id and instance
+    inputs:
+      - insert_at: normalize
+        type: vrl
+        source: |
+          . = {"component": "did_finder", "level": "INFO", "message": "m", "dataset_id": 42,
+               "instance": "servicex"}
+    outputs:
+      - extract_from: normalize
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.dataset_id, 42)
+              assert_eq!(.instance, "servicex")
+              assert_eq!(.level_no, 20)
