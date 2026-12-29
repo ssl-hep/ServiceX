@@ -438,7 +438,8 @@ def test_vector_is_a_native_sidecar():
     assert env["VECTOR_THREADS"] == "2"
     mounts = _mounts(vector)
     assert set(mounts) == {"sidecar-volume", "vector-config", "vector-data"}
-    assert mounts["sidecar-volume"]["readOnly"] is True
+    # Vector deletes the science log chunks it has read
+    assert not mounts["sidecar-volume"].get("readOnly")
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["vector-config"]["configMap"] == {
         "name": "servicex-transformer-vector-config"

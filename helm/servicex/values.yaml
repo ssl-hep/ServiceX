@@ -415,8 +415,10 @@ logging:
       # the thread count, so on a many-core node vector blows through its memory
       # limit and is OOMKilled at startup. One transform's logs need very little.
       threads: 2
-      # Seconds Vector waits before deleting a science log chunk it has fully read.
-      scienceLogRemoveAfterSecs: 300
+      # Seconds without new output before Vector deletes a science log chunk it has fully
+      # read. It can't tell a finished chunk from one whose transform is silent, and loses
+      # what a transform prints after that, so keep it longer than any such silence.
+      scienceLogRemoveAfterSecs: 3600
 minio:
   apiIngress:
     annotations:

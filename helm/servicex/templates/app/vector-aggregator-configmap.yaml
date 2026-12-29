@@ -37,6 +37,11 @@ data:
         type: remap
         inputs: [app_logs, forwarded_logs]
         source: |
+          # Postgres refuses a NUL in text, and the sink then drops the whole batch,
+          # other requests' records included. Science stdout can hold anything.
+          . = map_values(., recursive: true) -> |value| {
+            if is_string(value) { replace(string!(value), r'\x00', "") } else { value }
+          }
           .id = uuid_v4()
           # Severity as a number, so the web log grid's "this level and above"
           # filter is one `level_no >= n` instead of an IN over an ordered list

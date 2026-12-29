@@ -327,6 +327,8 @@ rather than a socket. The orchestrator gives each pilot pod a `vector` container
   Vector drops. Vector tells files apart by a checksum of their first line, and runs of the
   same science image often start with the same output, so without the header Vector would
   confuse two chunks and silently skip the start of the newer one.
+  Each line is a row, except that a Python traceback, with the exceptions chained to it, is
+  one row.
 
 That container's only sink is the aggregator, over Vector's native protocol. It never talks
 to Postgres, which is what keeps database credentials out of pods that also run
@@ -356,6 +358,10 @@ and their timestamp is Vector's ingest time rather than the science program's.
 And `watch.sh`'s own `echo` output is not tee'd — only the transform command's output is —
 so those lines stay in `kubectl logs` only; the sidecar separately logs hard failures with
 the captured output in `extra.log_body`.
+
+A traceback's row ends at the next line that looks like a log record (Athena, ROOT or dated),
+or after 3 seconds without output, so other output that follows it closely ends up in the same
+row, and its timestamp can be a few seconds late. ROOT and C++ crash dumps are still a row per line.
 
 The Postgres connection count is now fixed at `aggregator.replicas x aggregator.poolSize`
 rather than growing with `maxWorkers x concurrent transforms`. Because the aggregator is a

@@ -253,9 +253,8 @@ def _vector_container(
             _field_env("HOST_NAME", "spec.nodeName"),
         ],
         volume_mounts=[
-            client.V1VolumeMount(
-                name="sidecar-volume", mount_path=cfg.output_dir, read_only=True
-            ),
+            # Writable: Vector deletes the science log chunks it has read
+            client.V1VolumeMount(name="sidecar-volume", mount_path=cfg.output_dir),
             client.V1VolumeMount(
                 name="vector-config", mount_path="/etc/vector", read_only=True
             ),

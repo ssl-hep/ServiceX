@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`*-generated-source`) are not swept; delete them by hand.
 - The requests table's `generated_code_cm` column is now `generated_code_dir`. The API still
   reports it as `generated-code-cm`.
+- A Python traceback from the science container, with the exceptions chained to it, is now one
+  `ERROR` row in `log_messages` and the request's log grid, instead of a row per line.
 
 ### Fixed
 - A request that is canceled while one of its activities runs is cleaned up. It could end without
@@ -66,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Transformers outside the cluster can upload results over 1 MiB through the Minio ingress. The chart
   now removes the ingress-nginx limit on upload size (`minio.apiIngress.annotations`), which made
   them fail with `413 Request Entity Too Large`.
+- Vector deletes the science log chunks it has read. Their volume was mounted read-only, so they
+  stayed until the pod ended. It now waits until a chunk has had no new output for an hour
+  (`logging.vector.transformer.scienceLogRemoveAfterSecs`, was 5 minutes), because a transform
+  that is silent for longer than that loses the rest of its log.
+- A NUL character in a log message no longer loses every log record in the same batch, which could
+  include other requests'.
 
 ### Removed
 - RabbitMQ and Celery: the `rabbitmq` subchart, the app's Celery worker, the sidecar's Celery
