@@ -1,7 +1,14 @@
 import json
 import logging
+import os
 import queue
+import shutil
+import socket
+import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 
 import logstash
 import pytest
@@ -160,12 +167,14 @@ def no_vector_listener():
 def vector_env(monkeypatch, mocker, no_vector_listener):
     monkeypatch.setenv("VECTOR_HOST", "127.0.0.1")
     monkeypatch.setenv("VECTOR_PORT", "9000")
+    monkeypatch.delenv("VECTOR_SOCKET", raising=False)
     # Don't open a real socket to a vector that isn't there.
     mocker.patch("logstash.TCPLogstashHandler.emit")
 
 
 def test_initialize_logging_without_vector_env(monkeypatch, no_vector_listener):
     monkeypatch.delenv("VECTOR_HOST", raising=False)
+    monkeypatch.delenv("VECTOR_SOCKET", raising=False)
     monkeypatch.delenv("VECTOR_PORT", raising=False)
 
     log = initialize_logging(logging.getLogger("test-no-vector"))
@@ -301,6 +310,148 @@ def test_vector_listener_receives_traceback_and_request_id(vector_env, monkeypat
 
 
 @pytest.fixture
+def socket_path():
+    # Unix socket paths are limited to ~100 characters: too few for tmp_path on macOS
+    directory = Path(tempfile.mkdtemp(prefix="sx-", dir="/tmp"))
+    yield directory / "vector.sock"
+    shutil.rmtree(directory)
+
+
+def _listen(address):
+    """A stand-in for Vector, on a Unix socket's path or a TCP (host, port)."""
+    family = socket.AF_INET if isinstance(address, tuple) else socket.AF_UNIX
+    server = socket.socket(family, socket.SOCK_STREAM)
+    server.bind(address)
+    server.listen()
+    server.settimeout(10)
+    return server
+
+
+def _read_events(server, count=None):
+    """The events of one connection: `count` of them, or all until it is closed."""
+    connection, _ = server.accept()
+    connection.settimeout(10)
+    with connection, connection.makefile("rb") as lines:
+        if count is None:
+            return [json.loads(line) for line in lines]
+        return [json.loads(lines.readline()) for _ in range(count)]
+
+
+def test_vector_socket_receives_records(monkeypatch, no_vector_listener, socket_path):
+    """The socket wins over host and port, which aren't even looked at."""
+    monkeypatch.setenv("VECTOR_SOCKET", str(socket_path))
+    monkeypatch.setenv("VECTOR_HOST", "127.0.0.1")
+    monkeypatch.setenv("VECTOR_PORT", "not-a-port")
+    monkeypatch.setattr(transformer_logging, "request_id", "abc-123")
+    log = logging.getLogger("test-vector-socket")
+    log.handlers.clear()
+
+    with _listen(str(socket_path)) as server:
+        initialize_logging(log)
+        log.info("Transformed", extra={"file_id": 7})
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            log.exception("Transform failed")
+        first, second = _read_events(server, count=2)
+
+    assert set(first) == LOG_MESSAGE_COLUMNS
+    assert (first["message"], first["level"]) == ("Transformed", "INFO")
+    assert first["request_id"] == "abc-123"
+    assert first["extra"]["file_id"] == 7
+    assert (second["message"], second["level"]) == ("Transform failed", "ERROR")
+    assert "RuntimeError: boom" in second["extra"]["stack_trace"]
+
+
+def test_empty_vector_socket_is_unset(vector_env, monkeypatch):
+    monkeypatch.setenv("VECTOR_SOCKET", "")
+    log = logging.getLogger("test-empty-vector-socket")
+    log.handlers.clear()
+
+    initialize_logging(log)
+
+    vector_handler = transformer_logging._vector_listener.handlers[0]
+    assert vector_handler.address == ("127.0.0.1", 9000)
+
+
+def _start_process_that_logs_and_exits(records, exit_code, **env):
+    """Its last act is to log. The flush is an exit hook, so it needs a process."""
+    script = (
+        "import sys\n"
+        "from transformer_sidecar.transformer_logging import initialize_logging\n"
+        "log = initialize_logging()\n"
+        f"for i in range({records}):\n"
+        "    log.info('record %d', i)\n"
+        f"sys.exit({exit_code})\n"
+    )
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("VECTOR_", "LOGSTASH_"))
+    }
+    source = str(Path(transformer_logging.__file__).parents[2])
+    return subprocess.Popen(
+        [sys.executable, "-c", script],
+        env={**inherited, "PYTHONPATH": source, **env},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.parametrize("transport", ["socket", "tcp"])
+def test_records_logged_right_before_exit_arrive(socket_path, transport):
+    address = str(socket_path) if transport == "socket" else ("127.0.0.1", 0)
+    with _listen(address) as server:
+        if transport == "socket":
+            env = {"VECTOR_SOCKET": address}
+        else:
+            env = {
+                "VECTOR_HOST": "127.0.0.1",
+                "VECTOR_PORT": str(server.getsockname()[1]),
+            }
+        with _start_process_that_logs_and_exits(500, 3, **env) as process:
+            events = _read_events(server)
+
+    assert [event["message"] for event in events] == [f"record {i}" for i in range(500)]
+    assert process.returncode == 3
+
+
+def test_a_missing_vector_does_not_change_the_exit(socket_path):
+    with _start_process_that_logs_and_exits(
+        50, 3, VECTOR_SOCKET=str(socket_path)
+    ) as process:
+        assert process.wait(timeout=20) == 3
+
+
+def test_stop_has_a_time_limit(monkeypatch, no_vector_listener, socket_path):
+    """A Vector that accepts the connection but never reads can't hold up the exit."""
+    monkeypatch.setenv("VECTOR_SOCKET", str(socket_path))
+    monkeypatch.setattr(transformer_logging, "VECTOR_FLUSH_SECONDS", 0.2)
+    log = logging.getLogger("test-vector-stalled")
+    log.handlers.clear()
+    log.propagate = False
+
+    with _listen(str(socket_path)):
+        initialize_logging(log)
+        log.handlers = _queue_handlers(log)  # don't print it all as well
+        listener = transformer_logging._vector_listener
+        vector_handler = listener.handlers[0]
+        # More than a socket buffer each, so every send runs into its 1 s timeout
+        for _ in range(10):
+            log.info("x" * 5_000_000)
+
+        started = time.monotonic()
+        listener.stop()
+        assert time.monotonic() - started < 1
+
+        # What logging.shutdown() does next: it needs the handler's lock
+        vector_handler.close()
+        assert time.monotonic() - started < 3
+
+        listener.stop()  # again, as at exit: does nothing
+
+
+@pytest.fixture
 def restore_root_logger():
     """initialize_logging() with no logger reconfigures the root logger."""
     root = logging.getLogger()
@@ -315,6 +466,7 @@ def test_initialize_logging_defaults_to_root_logger(
 ):
     monkeypatch.delenv("LOGSTASH_HOST", raising=False)
     monkeypatch.delenv("VECTOR_HOST", raising=False)
+    monkeypatch.delenv("VECTOR_SOCKET", raising=False)
 
     log = initialize_logging()
 
@@ -333,6 +485,7 @@ def test_initialize_logging_adds_logstash_handler(
     else:
         monkeypatch.setenv("LOGSTASH_PORT", port)
     monkeypatch.delenv("VECTOR_HOST", raising=False)
+    monkeypatch.delenv("VECTOR_SOCKET", raising=False)
     mocker.patch("logstash.TCPLogstashHandler.emit")
     log = logging.getLogger("test-logstash")
     log.handlers.clear()

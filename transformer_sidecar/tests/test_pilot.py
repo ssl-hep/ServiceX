@@ -703,6 +703,7 @@ def test_init_logging_prints_each_line_once(monkeypatch):
     import logging
 
     monkeypatch.delenv("VECTOR_HOST", raising=False)
+    monkeypatch.delenv("VECTOR_SOCKET", raising=False)
     monkeypatch.delenv("LOGSTASH_HOST", raising=False)
     root = logging.getLogger()
     saved = list(root.handlers)

@@ -38,13 +38,19 @@ protocol below, and:
   a client certificate, and with `TEMPORAL_TLS_CA` it checks the server against that CA instead of
   the system roots. With none of them it connects in plaintext. A certificate the other side
   refuses is logged as an unreachable frontend, and retried.
+- **It can send its logs to Vector,** as one JSON object per line: to the Unix socket whose path is
+  in `VECTOR_SOCKET`, or else over TCP to `VECTOR_HOST` and `VECTOR_PORT`. The socket wins if all are
+  set. With neither, the logs only go to the console. A background thread sends them, so a
+  missing or stuck Vector never blocks a transform or changes the exit code. Records logged while
+  Vector can't be reached are lost. At exit the pilot waits up to 3 s for Vector to take the last ones.
 
 Its settings come from the environment the orchestrator's `KubernetesJobBackend` sets (the
 "pilot contract" in [the orchestrator README](../servicex_orchestrator/README.md)):
 `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, `REQUEST_ID`,
 `RESULT_DESTINATION`, `RESULT_FORMAT`, `SHARED_DIR`, `OUTPUT_DIR`, `WORKER_IDLE_TIMEOUT_SECONDS`,
-`WORKER_MAX_LIFETIME_SECONDS`, `WORKER_GRACEFUL_SHUTDOWN_SECONDS`, the `TEMPORAL_TLS_*` files and
-the `MINIO_*` settings.
+`WORKER_MAX_LIFETIME_SECONDS`, `WORKER_GRACEFUL_SHUTDOWN_SECONDS`, the `TEMPORAL_TLS_*` files,
+`VECTOR_HOST` and `VECTOR_PORT`, and the `MINIO_*` settings. No backend sets `VECTOR_SOCKET` yet: it is
+for HTCondor pilots.
 
 The code is split so the transform itself has no Temporal in it:
 
