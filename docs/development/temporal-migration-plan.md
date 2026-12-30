@@ -413,7 +413,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
   must keep the client key out of the science container's binds in the same way.
 - **The object store.** Usually already exposed for users to download results.
 - **The Vector aggregator,** for the pilots' logs. It has an Ingress on the same host
-  (`logging.vector.aggregator.ingress`), but the pilots don't use it yet; see §4.6.
+  (`logging.vector.aggregator.ingress`), which the jobs use with
+  `orchestrator.htcondor.vector.enabled`; see §4.6.
 
 #### X509 proxy
 
@@ -449,7 +450,8 @@ submitting to the schedd. Off-cluster pilots need to reach:
   (`science.*.log`) pile up in scratch. Either run Vector as a third Apptainer process
   pointed at an exposed aggregator, or add a setting to stop writing chunks and rely on
   the job's stdout plus the log tail failed files already return in their `FileResult`.
-  The second is what was built (`SCIENCE_LOG_CHUNKS=0`); §4.6 plans the first.
+  The second is what was built first (`SCIENCE_LOG_CHUNKS=0`), and is still the default. §4.6 has the
+  first.
 
 #### Order of work
 
@@ -484,9 +486,8 @@ Left for later:
 - The xAOD, TopCP and CMS AOD science images. Each has its own home and working directory, and the
   xAOD code compiles into the image, so it needs a writable one.
 - The worker count on the transformation page, which shows 0.
-- The pilots' logs in the request's log grid. It has only what became of each pilot. The logs
-  themselves can go to a directory that the worker nodes share (`orchestrator.htcondor.logsDir`).
-  §4.6 has the design.
+- The pilots' logs in the request's log grid. **Done** since, with Vector in the jobs (§4.6). By
+  default the grid still has only what became of each pilot.
 - Object-store credentials per request. Each job carries the shared ones.
 
 Steps 1 to 3 also help the Kubernetes path, so they can land before the backend.
@@ -508,12 +509,13 @@ missing is a backend that launches them there, a sibling of `HTCondorBackend`:
 - **Running both at once:** a deployment has one `WORKER_BACKEND`, so splitting pilots
   between clusters needs a way to choose.
 
-### 4.6 HTCondor pilots' logs through Vector (design)
+### 4.6 HTCondor pilots' logs through Vector
 
-> Status: steps 1 to 3 of the order of work, the aggregator, its Ingress and the sidecar's
-> `VECTOR_SOCKET`, are built. The rest isn't. The Vector settings marked *tested* below were tried
-> with Vector 0.48.0 (the chart's version) and nginx 1.27 in Docker, and those of the sink and the
-> Ingress also with ingress-nginx in kind. Nothing was tried with Apptainer or a real pool.
+> Status: steps 1 to 4 of the order of work are built: the aggregator, its Ingress, the sidecar's
+> `VECTOR_SOCKET` and the Vector in each job. Off by default (`orchestrator.htcondor.vector.enabled`).
+> The Vector settings marked *tested* below were tried with Vector 0.48.0 (the chart's version) and
+> nginx 1.27 in Docker, and those of the sink and the Ingress also with ingress-nginx in kind. The job
+> was tried with real Apptainer in a throwaway pool, but not yet on a real site's worker nodes.
 
 The request's log grid shows what became of each HTCondor pilot, but not what the pilot or the
 user's code printed. Those logs are in the job's output and, if it is set, `logsDir`. This puts
@@ -563,20 +565,38 @@ The alternatives:
 - **The wrapper's own lines** also go to `condor_pilot.log`, which Vector tails, with
   `component: condor_pilot`.
 - **What each container sees.** Vector gets the client certificate, its config, and an environment
-  with only `REQUEST_ID`, `POD_NAME` and `HOST_NAME`. It doesn't get the object store's credentials or
-  the grid proxy. The science container gets neither Vector's config nor the certificate.
+  with only `REQUEST_ID`, `POD_NAME`, `HOST_NAME` and its log level. It doesn't get the object
+  store's credentials or the grid proxy. The science container gets neither Vector's config nor the
+  certificate.
+- **The certificate is gone before the user's code starts.** Vector opens whatever `science.*.log`
+  matches, and follows links. *Tested:* with a link to `/etc/temporal-tls/tls.key` in the shared
+  directory, the client key came out in the log grid. So Vector gets a copy of the files, which the
+  wrapper deletes before it starts the sidecar. Vector has read them once it has its socket. *Tested:*
+  it still reconnects, and sent all 70 records across a 10 s outage of nginx.
 - **An outage must not reach the pilot.** The sink has a disk buffer with
   `when_full: drop_newest`, so that Vector goes on reading, and deleting, chunks when the aggregator is
-  away. `request.retry_attempts` is limited, because by default a batch that is refused is retried
-  forever and blocks all later ones (*tested*, with a 413).
-- **Stopping.** Vector stops last. The wrapper waits 6 s after the sidecar has exited, then sends
-  SIGTERM. Vector may sleep 2 s between two reads of a file, and holds a traceback for 3 s in case
-  more of it follows. *Tested* with a traceback as the last output: it was always lost with no wait,
-  lost in 5 of 54 runs with 2 to 4 s, and in none of 51 with 5 s or more. With the aggregator away
-  Vector takes its whole shutdown limit, 60 s by default, so it runs with
-  `--graceful-shutdown-limit-secs 5`. That is 11 s in all, out of the 30 s that
-  `SHUTDOWN_MARGIN_SECONDS` leaves after the sidecar's grace period. The wrapper may already need 15 s
-  of it for a stuck sidecar and 9 s for a stuck science container, so raise it to 40 s for HTCondor.
+  away. `request.retry_attempts` is 45, about 10 minutes by the formula of its waits, because by
+  default a batch that is refused is retried forever and blocks all later ones (*tested*, with a 413).
+- **A long `log_body` is cut in the job,** by the aggregator's own rule. A failed file's record has the
+  whole science log, and the Ingress refuses more than 16 MB. *Tested* with a random log of 26 MB: the
+  record is alone in its batch, but none of the 81 records after it arrived before the job ended. With
+  5 retries they were up to 20 s late. With the cut, everything arrived.
+- **Stopping.** Vector stops last. The wrapper waits 13 s after the sidecar has exited, then sends
+  SIGTERM. That long, because Vector tries a file that has been quiet for 10 s only every 10 s, and
+  sleeps up to 2 s between two rounds (`should_read` in its `file_watcher`). *Tested* with a traceback
+  as the last output after 11 to 23 s of silence: lost in 5 of 12 runs with a wait of 6 s, in 2 of 16
+  with 9 s, and in none of 96 with 10 to 16 s. A container that prints all the time needs only 5 s.
+  With the aggregator away Vector takes its whole shutdown limit, 60 s by default, so it runs with
+  `--graceful-shutdown-limit-secs 5`. If it is still there 2 s after that, it gets a SIGKILL.
+- **The shutdown margin** is 40 s with Vector (`VECTOR_SHUTDOWN_MARGIN_SECONDS`), as the 30 s of
+  `SHUTDOWN_MARGIN_SECONDS` don't cover those 20 s and a stuck container. A job without Vector keeps
+  the 30 s. After the sidecar's grace period, a stuck sidecar takes up to 15 s and a stuck science
+  container 9 s. Vector has its 13 s after either. After both it gets less, but at least 7 s: the
+  wrapper sends the SIGTERM by second 31 (`VECTOR_STOP_BY_SECONDS`).
+- **Limits on Vector's start.** The wrapper gives up on the pull after 5 minutes, and on the socket
+  30 s after Vector's start. Vector comes first, so a slow registry would otherwise hold up the pilot.
+- **Every way out stops Vector,** through one EXIT trap. Only a machine without Apptainer can't send
+  its last line, as it has no Vector either. The orchestrator logs why such a job is on hold.
 
 The sink, with the settings that the test needed:
 
@@ -623,7 +643,7 @@ socket and TCP gave the same results, except where noted:
 | Vector up 1.6, 9.7 and 39.7 s after the first record, 10 records a second | First arrival at 3, 15 and 61 s. All records before that were lost, about 30, 150 and 600, and none after |
 | Vector killed and started again on the socket | Without the old socket file, 11 of 138 records lost. With it, Vector didn't start |
 
-What the job's wrapper must do because of this:
+What the job's wrapper does because of this:
 
 - **Wait for the socket file, with a limit, before it starts the sidecar.** After each failed attempt
   the sidecar waits twice as long, up to 30 s, and drops what is logged meanwhile.
@@ -719,9 +739,39 @@ credential per request.
   `orchestrator/validate.yaml`.
 - The image is `logging.vector.image` and `tag`, through `imageTemplate`. A site with converted
   images needs one more `.sif`.
-- The chart renders the job's `vector.yaml` into a ConfigMap that the orchestrator mounts and spools
-  with each job. The `science_logs` source, with its traceback grouping, and the `science_events`
-  transform move to named templates, so that both kinds of pilot share one copy.
+- The chart renders the job's `vector.yaml` (`orchestrator/_condor-vector.tpl`) into the ConfigMap that
+  the orchestrator already mounts for its pilot settings, and the orchestrator spools it with each job.
+  The `science_logs` source, with its traceback grouping, and the `science_events` transform are named
+  templates (`app/_transformer-vector.tpl`), so that both kinds of pilot share one copy.
+- `helm/scripts/test-vector-config.sh` checks this config too.
+
+#### What the tests of the job showed
+
+With Vector 0.48.0 and Apptainer 1.6.1, on an ARM Mac:
+
+| Check | Result |
+|---|---|
+| Vector under `--containall`, as an ordinary user, all four image variants | The socket is there after 0.3 s, and the disk buffer is written. SIGTERM ends it in 15 ms, or in 5.0 s with the aggregator away. A Vector that is stopped (SIGSTOP) dies with the SIGKILL |
+| A public CA (`tlsCaKey: null`) | Uses the image's system roots |
+| Memory | 40 MB. At worst 156 MB, with two records of over 20 MB. The default `memory: 4GB` stays |
+| Disk | 178 MB at the peak of the pull, which leaves an image of 51 MB, then a buffer of at most 256 MiB or a little over. The default `disk: 20GB` stays. The science log's chunks come on top, for the hour that Vector keeps them |
+
+*Tested* in the pool of `condor-e2e-test.sh`, with the chart's configs for the job and the aggregator,
+an nginx that requires a client certificate, and Postgres 14:
+
+| Check | Result |
+|---|---|
+| Two pilots on one node, with a chained traceback as the last output before the exit | Lines of all three components, to the last one. Each traceback is one `ERROR` row |
+| A failed file with 60,000 lines (19 MB) of output | Every line arrived, and the `ERROR` record with the last 16 KB of `log_body` |
+| A science image that doesn't exist, with Vector pulled from Docker Hub | `could not pull ...` is an `ERROR` row |
+| User code that is quiet for 11 to 20 s before a chained traceback and its exit, 8 jobs | Each traceback is one `ERROR` row, and the wrapper's last line is there |
+| `condor_rm` during a file, 8 jobs | All rows to `the sidecar exited with 0`. Gone 30 to 31 s after the removal, of 50 |
+| No image for Vector, or an aggregator that can't be reached | The file was transformed, exit code 0 |
+| User code that links to the key, the certificate and `/proc/self/environ` | None of them in the grid |
+| `condor-e2e-test.sh` as it was, without Vector | Passed |
+
+Not tested: a real site's worker nodes, x86-64 machines, and a scratch directory on a network file
+system.
 
 #### Order of work
 
@@ -729,20 +779,45 @@ credential per request.
    the table (`helm/scripts/test-vector-config.sh`, run by hand).
 2. **The Ingress (done),** tested in kind with a Vector outside the cluster.
 3. **The sidecar (done):** `VECTOR_SOCKET`, and a flush of the last log lines at exit.
-4. **The job:** the wrapper, the files that `htcondor.py` spools, and the values.
+4. **The job (done):** the wrapper, the files that `htcondor.py` spools, and the values.
 5. **`condor-e2e-test.sh`:** an aggregator behind its nginx. Check that lines of all three components
    arrive, that a traceback with a chained exception is one `ERROR` row, that two pilots on one node
    don't collide, that a traceback printed right before the exit arrives whole, and that a file still
-   gets transformed with the aggregator down and with no Vector image.
-6. **The docs,** then a trial at the UChicago AF.
+   gets transformed with the aggregator down and with no Vector image. From step 4:
+   - The driver's request IDs must be UUIDs, or the aggregator drops the records.
+   - The last rows arrive some 10 s after the job is gone: both Vectors batch for 5 s. Wait until the
+     number of rows stays the same, and don't read them at once.
+   - Take the config from the chart (`helm template`), with `orchestrator.htcondor.vector.address` set
+     to the test's nginx. In that nginx only Vector's path gets the limit of 16 MB.
+   - For a traceback right before the exit, print it from `atexit` in the transform, with an idle
+     timeout of 1 s. Let the transform be quiet for more than 10 s before it, in a few jobs with
+     different times: only then does it show whether Vector gets long enough at the end.
+   - With `imageTemplate: /images/{slug}.sif`, Vector needs a `.sif` too, or a template of its own.
+6. **The docs,** then a trial at the UChicago AF. The production guide still says that the HTCondor jobs
+   don't run Vector. It should also say that with `docker://` each pilot pulls a third image, which
+   counts towards Docker Hub's rate limit, so a site with many pilots should use `.sif` files.
 
-Steps 1 to 3 don't change what HTCondor pilots do. Step 2 also gives Kubernetes pilots on another
-cluster (§4.5) a way to send their logs.
+Steps 1 to 3 don't change what HTCondor pilots do, and step 4 only with Vector on. Step 2 also gives
+Kubernetes pilots on another cluster (§4.5) a way to send their logs.
+
+#### Decided: the image
+
+Alpine, for the aggregator and both kinds of pilot, so that there is one tag. By default every HTCondor
+pilot pulls it.
+
+| Variant of 0.48.0 | Download, amd64 | In Docker | As `.sif` |
+|---|---|---|---|
+| debian | 88 MB | 251 MB | 84 MB |
+| distroless-libc | 62 MB | 159 MB | 57 MB |
+| alpine | 54 MB | 129 MB | 51 MB |
+| distroless-static | 50 MB | 121 MB | 47 MB |
+
+All four work under Apptainer. Alpine has a shell, for a look around on a worker node. *Tested* as the
+aggregator and as the Kubernetes pilots' Vector, against Debian, with the chart's configs and 105,001
+records: the same rows, and 82 MiB of memory in the pilot against 76, of a limit of 128.
 
 #### Still to decide
 
-- **The image.** The Debian one is 251 MB in Docker, and by default every pilot pulls it. Is a smaller
-  variant good enough, or a static binary on CVMFS?
 - **How much log is too much?** Nothing limits what a request may write to `log_messages`, on
   Kubernetes either. More pilots make it matter more. Vector has a `throttle` transform.
 

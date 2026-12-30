@@ -21,7 +21,10 @@ from servicex_orchestrator.backends.condor_client import (
     SUBMIT_TIMEOUT_SECONDS,
     CondorError,
 )
-from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
+from servicex_orchestrator.backends.condor_config import (
+    CondorVectorConfig,
+    HTCondorPilotConfig,
+)
 from servicex_orchestrator.backends.htcondor import (
     HTCondorBackend,
     build_submit,
@@ -233,9 +236,24 @@ def test_config_from_file(tmp_path):
     assert cfg.log_level == "DEBUG"
     assert cfg.cache_vps is None  # no site
     assert cfg.max_lifetime_seconds is None  # 0 is no limit
+    assert cfg.vector is None
     assert cfg.idle_timeout_seconds == 90
     assert cfg.object_store.secret_key == ENV["MINIO_SECRET_KEY"]
     assert ENV["MINIO_SECRET_KEY"] not in repr(cfg)
+
+
+def test_vector_config():
+    vector = {
+        "image": "timberio/vector:0.48.0-alpine",
+        "config_file": "/etc/servicex-orchestrator/vector.yaml",
+        "log_level": "info",
+        "threads": 3,
+    }
+    cfg = HTCondorPilotConfig.from_dict({**FULL_CONFIG, "vector": vector}, ENV)
+    assert cfg.vector == CondorVectorConfig(**vector)
+    vector.update(log_level=None, threads=None)
+    cfg = HTCondorPilotConfig.from_dict({**FULL_CONFIG, "vector": vector}, ENV)
+    assert (cfg.vector.log_level, cfg.vector.threads) == ("warn", 2)
 
 
 def test_config_defaults():
@@ -442,6 +460,71 @@ async def test_the_science_container_gets_no_credentials(backend, condor, tmp_pa
     assert _bash(
         condor.files, "science.env", tmp_path, "SCIENCE_LOG_CHUNKS", "LOG_LEVEL"
     ) == ["0", "DEBUG"]
+
+
+async def test_without_vector_the_job_has_nothing_of_it(backend, condor):
+    await backend.launch_pilots(_spec(), 1, 1)
+    for name in condor.files.keys() - {"condor_pilot.sh"}:
+        assert b"VECTOR" not in condor.files[name], name
+        assert "vector" not in name
+
+
+async def test_vector_in_the_job(cfg, condor, tmp_path):
+    config = tmp_path / "vector.yaml"
+    config.write_text("sinks: {}")
+    vector = CondorVectorConfig("timberio/vector:1", str(config), "info", 3)
+    backend = HTCondorBackend(
+        dataclasses.replace(cfg, vector=vector), condor, settle_seconds=0
+    )
+    await backend.launch_pilots(_spec(), 1, 1)
+    files = condor.files
+    [(description, _)] = condor.submits
+    sent = description["transfer_input_files"].split(", ")
+    assert {"vector.yaml", "vector.env"} <= set(sent)
+    assert files["vector.yaml"] == b"sinks: {}"
+    # All of it: no credentials
+    assert files["vector.env"].decode() == f"REQUEST_ID={REQUEST_ID}\nVECTOR_LOG=info\n"
+
+    socket = "/run/servicex-vector/vector.sock"
+    assert _bash(
+        files,
+        "pilot.env",
+        tmp_path,
+        "VECTOR_SOCKET",
+        "SCIENCE_LOG_CHUNKS",
+        "WORKER_GRACEFUL_SHUTDOWN_SECONDS",
+    ) == [socket, "", "160"]
+    science = files["science.env"].decode()
+    assert "VECTOR" not in science and "SCIENCE_LOG_CHUNKS" not in science
+    assert _bash(
+        files,
+        "job.conf",
+        tmp_path,
+        "VECTOR_IMAGE",
+        "VECTOR_COMMAND[*]",
+        "SHUTDOWN_GRACE",
+    ) == [
+        "/images/timberio_vector_1.sif",
+        "vector --config /etc/vector/vector.yaml --threads 3 "
+        "--graceful-shutdown-limit-secs 5",
+        "160",
+    ]
+
+
+def test_vector_has_time_to_read_the_last_lines():
+    # It tries a quiet file every 10 s, and sleeps up to 2.048 s between two rounds
+    assert htcondor.VECTOR_DRAIN_SECONDS > 10 + 2.048
+    # condor_pilot.sh gives up on a stuck sidecar after 15 s, and on a stuck science
+    # container after 9 s. Either leaves Vector all its time, and both leave some.
+    left = htcondor.VECTOR_STOP_BY_SECONDS - 15
+    assert left >= htcondor.VECTOR_DRAIN_SECONDS
+    assert left - 9 > 5
+
+
+def test_the_shutdown_margin_covers_stopping_vector():
+    slowest = htcondor.VECTOR_STOP_BY_SECONDS + htcondor.VECTOR_KILL_SECONDS
+    assert slowest < htcondor.VECTOR_SHUTDOWN_MARGIN_SECONDS == 40
+    assert htcondor.SHUTDOWN_MARGIN_SECONDS == 30  # shared with Kubernetes
 
 
 def test_results_directory(cfg, tmp_path):

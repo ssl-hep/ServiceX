@@ -90,6 +90,14 @@ With workerBackend: htcondor, the settings of HTCondorBackend's jobs instead
     "finished_seconds" $c.finishedSeconds
     "termination_grace_period_seconds" $c.terminationGracePeriodSeconds)
 }}
+{{- if $c.vector.enabled }}
+{{- $v := .Values.logging.vector }}
+{{- $_ := set $cfg "vector" (dict
+  "image" (printf "%s:%v" $v.image $v.tag)
+  "config_file" "/etc/servicex-orchestrator/vector.yaml"
+  "log_level" $v.logLevel
+  "threads" $v.transformer.threads) }}
+{{- end }}
 {{- if .Values.objectStore.enabled }}
 {{- /* From outside the cluster, as the clients do */ -}}
 {{- $_ := set $cfg "object_store" (dict
@@ -130,3 +138,8 @@ metadata:
 data:
   transformer.json: |
 {{ toPrettyJson $cfg | indent 4 }}
+{{- if and (eq .Values.orchestrator.workerBackend "htcondor") .Values.orchestrator.htcondor.vector.enabled }}
+  # For the Vector in each job. The orchestrator only passes it on.
+  vector.yaml: |
+    {{- include "servicex.condor.vectorConfig" . | nindent 4 }}
+{{- end }}

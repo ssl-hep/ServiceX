@@ -27,4 +27,12 @@ Install-time checks for the orchestrator. Renders nothing.
 {{- else if not $condor.resultsDir }}
 {{- fail "orchestrator.workerBackend: htcondor needs somewhere for the pilots to write: an object store, or orchestrator.htcondor.resultsDir" }}
 {{- end }}
+{{- if $condor.vector.enabled }}
+{{- if not .Values.logging.vector.enabled }}
+{{- fail "orchestrator.htcondor.vector needs logging.vector.enabled=true: there is no aggregator to send the logs to" }}
+{{- end }}
+{{- if not (or $condor.vector.address .Values.logging.vector.aggregator.ingress.enabled) }}
+{{- fail "orchestrator.htcondor.vector needs a way to the aggregator from the worker nodes: set logging.vector.aggregator.ingress.enabled=true, or orchestrator.htcondor.vector.address" }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -49,6 +49,7 @@ from servicex_orchestrator.backends.generated_code import (
     delete_request_code,
 )
 from servicex_orchestrator.backends.pilot_contract import (
+    SHUTDOWN_MARGIN_SECONDS,
     VOLUME_DEST,
     cache_env,
     graceful_shutdown_seconds,
@@ -66,6 +67,30 @@ WRAPPER = Path(__file__).with_name("condor_pilot.sh")
 CODE_ZIP = "generated.zip"
 PROXY_FILE = "x509up"
 TLS_FILES = ("tls.crt", "tls.key")
+
+VECTOR_CONFIG = "vector.yaml"
+# The job's Vector, seen from the containers. The first is in the chart's config of it too
+# (orchestrator/_condor-vector.tpl), and condor_pilot.sh binds the directories.
+VECTOR_SOCKET = "/run/servicex-vector/vector.sock"
+VECTOR_CONFIG_MOUNT = "/etc/vector/vector.yaml"
+# How long Vector may hold up the pilot before it goes on without: Vector is pulled and
+# started first
+VECTOR_PULL_SECONDS = 5 * 60
+VECTOR_START_SECONDS = 30
+# Vector stops last. After the sidecar's exit it gets this long to read what is left. It
+# tries a file that has been quiet for 10 s only every 10 s, and sleeps up to 2 s between
+# two rounds, so with less it misses what a quiet container says at its end.
+VECTOR_DRAIN_SECONDS = 13
+# Then, on SIGTERM, this long to send it. The kill comes 2 s later.
+VECTOR_SHUTDOWN_SECONDS = 5
+VECTOR_KILL_SECONDS = VECTOR_SHUTDOWN_SECONDS + 2
+# More than SHUTDOWN_MARGIN_SECONDS: with Vector the wrapper needs up to 15 s for a stuck
+# sidecar, 9 s for a stuck science container and 20 s for Vector. That is 4 s over, but
+# the first two hardly ever come together. If they do, Vector gets less time to read.
+VECTOR_SHUTDOWN_MARGIN_SECONDS = 40
+# On condor_rm it is told to stop at most this long after the sidecar's grace period, so
+# that 2 s are left for the copy of the log
+VECTOR_STOP_BY_SECONDS = VECTOR_SHUTDOWN_MARGIN_SECONDS - VECTOR_KILL_SECONDS - 2
 
 LIVE_STATUSES = frozenset({IDLE, RUNNING, HELD, TRANSFERRING_OUTPUT, SUSPENDED})
 # A job whose input files are still being spooled is removed after this long, in case no
@@ -220,8 +245,11 @@ def write_job_files(
         for name in tls_files:
             add(name, Path(cfg.temporal_tls_dir, name).read_bytes())
 
-    # No per-job Vector to read, and delete, the science log's chunks
-    shared = {**shared_env(cfg), **cache_env(cache_prefix), "SCIENCE_LOG_CHUNKS": "0"}
+    margin = VECTOR_SHUTDOWN_MARGIN_SECONDS if cfg.vector else SHUTDOWN_MARGIN_SECONDS
+    shared = {**shared_env(cfg), **cache_env(cache_prefix)}
+    if not cfg.vector:
+        # Nothing reads, and deletes, the science log's chunks
+        shared["SCIENCE_LOG_CHUNKS"] = "0"
     add("science.env", _assignments(shared).encode())
     pilot = {
         **shared,
@@ -233,7 +261,9 @@ def write_job_files(
             tls_ca_key=cfg.temporal_tls_ca_key,
             # The directory outlives the request, so requests must not share it
             output_subdir=spec.request_id,
+            shutdown_margin=margin,
         ),
+        **({"VECTOR_SOCKET": VECTOR_SOCKET} if cfg.vector else {}),
     }
     add("pilot.env", _assignments(pilot).encode())
     settings = {
@@ -256,8 +286,30 @@ def write_job_files(
         "MAX_LIFETIME": cfg.max_lifetime_seconds,
         "PROXY_EXPIRES": proxy_expires,
         "PROXY_MARGIN": PROXY_MARGIN_SECONDS,
-        "SHUTDOWN_GRACE": graceful_shutdown_seconds(cfg),
+        "SHUTDOWN_GRACE": graceful_shutdown_seconds(cfg, margin),
     }
+    if cfg.vector:
+        add(VECTOR_CONFIG, Path(cfg.vector.config_file).read_bytes())
+        # No credentials: Vector reads files that the user's code can write
+        vector_env = {"REQUEST_ID": spec.request_id, "VECTOR_LOG": cfg.vector.log_level}
+        add("vector.env", _assignments(vector_env).encode())
+        settings |= {
+            "VECTOR_IMAGE": cfg.image_source(cfg.vector.image),
+            "VECTOR_COMMAND": (
+                "vector",
+                "--config",
+                VECTOR_CONFIG_MOUNT,
+                "--threads",
+                cfg.vector.threads,
+                "--graceful-shutdown-limit-secs",
+                VECTOR_SHUTDOWN_SECONDS,
+            ),
+            "VECTOR_PULL_SECONDS": VECTOR_PULL_SECONDS,
+            "VECTOR_START_SECONDS": VECTOR_START_SECONDS,
+            "VECTOR_DRAIN_SECONDS": VECTOR_DRAIN_SECONDS,
+            "VECTOR_STOP_BY": VECTOR_STOP_BY_SECONDS,
+            "VECTOR_KILL_SECONDS": VECTOR_KILL_SECONDS,
+        }
     add("job.conf", _assignments(settings).encode())
 
     shutil.copyfile(WRAPPER, job_dir / WRAPPER.name)

@@ -1,4 +1,4 @@
-"""condor_pilot.sh with a stand-in for Apptainer that plays both containers."""
+"""condor_pilot.sh with a stand-in for Apptainer that plays the containers."""
 
 import json
 import os
@@ -13,7 +13,7 @@ from servicex_orchestrator.backends.htcondor import WRAPPER, _assignments
 
 # Writes its arguments to a file, then acts as the container it was asked for
 APPTAINER = r"""#!/usr/bin/env python3
-import json, os, signal, subprocess, sys, time
+import atexit, json, os, signal, socket, subprocess, sys, time
 args = sys.argv[1:]
 here = os.environ["_CONDOR_SCRATCH_DIR"]
 image = next(a for a in args if a.endswith(".sif"))
@@ -23,12 +23,41 @@ if args[0] == "pull":
     name = "pull-" + name
 with open(os.path.join(here, "calls-" + name), "w") as f:
     json.dump(args, f)
-if args[0] == "pull":
-    sys.exit(0)
 if name == "unzip":
     sys.exit(subprocess.call([sys.executable, *args[args.index("python") + 1:]]))
 behavior = json.load(open(os.path.join(here, "behavior"))).get(name, "")
-if name == "sidecar" and behavior != "dies":
+if args[0] == "pull":
+    if behavior == "hangs":
+        time.sleep(60)
+    sys.exit(1 if behavior == "fails" else 0)
+if name == "vector":
+    SOCKET = "vector/run/vector.sock"
+    def term(*_):
+        if behavior == "ignores SIGTERM":
+            return
+        open("term-vector", "w").write(str(time.time()))
+        open("vector-saw", "w").write(open("vector/log/condor_pilot.log").read())
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, term)
+    if behavior == "dies":
+        sys.exit(0)
+    if behavior != "no socket":
+        # Fails if the file is there, as Vector does
+        socket.socket(socket.AF_UNIX).bind(SOCKET)
+    if behavior == "dies later":
+        while not os.path.exists("calls-science"):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        sys.exit(0)
+    while True:
+        time.sleep(0.05)
+# What this container could find of Vector's when it started
+if os.path.isdir("vector"):
+    with open("found-by-" + name, "w") as f:
+        found = [os.path.exists("vector/run/vector.sock"), os.listdir("vector/tls")]
+        json.dump(found, f)
+atexit.register(lambda: open(os.path.join(here, "end-" + name), "w").write(str(time.time())))
+if name == "sidecar" and behavior not in ("dies", "is never ready"):
     os.makedirs("shared/scripts", exist_ok=True)
     for script in ("watch.sh", "proxy-exporter.sh"):
         open("shared/scripts/" + script, "w").write("#")
@@ -41,8 +70,8 @@ def term(*_):
 signal.signal(signal.SIGTERM, term)
 if behavior == "dies":
     sys.exit(3)
-if behavior == "ends":
-    time.sleep(1)
+if behavior in ("ends", "ends late"):
+    time.sleep(1 if behavior == "ends" else 4)
     open("sidecar-done", "w").close()
     sys.exit(0)
 if behavior == "pilot fails":
@@ -69,6 +98,16 @@ CONF = {
     "PROXY_MARGIN": 3600,
     "SHUTDOWN_GRACE": 0,
 }
+# With Vector, and time limits that suit a test
+VECTOR = {
+    "VECTOR_IMAGE": "docker://timberio/vector:1",
+    "VECTOR_COMMAND": ("vector", "--config", "/etc/vector/vector.yaml"),
+    "VECTOR_PULL_SECONDS": 2,
+    "VECTOR_START_SECONDS": 2,
+    "VECTOR_DRAIN_SECONDS": 1,
+    "VECTOR_STOP_BY": 31,
+    "VECTOR_KILL_SECONDS": 1,
+}
 
 
 @pytest.fixture
@@ -82,12 +121,15 @@ def job(tmp_path):
     (bin_dir / "apptainer").chmod(0o755)
     with zipfile.ZipFile(scratch / "generated.zip", "w") as z:
         z.writestr("transform_single_file.py", "code")
-    for name in ("pilot.env", "science.env"):
+    for name in ("pilot.env", "science.env", "vector.env"):
         (scratch / name).write_text("LOG_LEVEL=INFO\n")
+    for name in CONF["TLS_FILES"]:
+        (scratch / name).write_text("PEM")
     processes = []
 
     def start(conf=None, **behavior):
         (scratch / "job.conf").write_text(_assignments({**CONF, **(conf or {})}))
+        behavior = {name.replace("_", "-"): how for name, how in behavior.items()}
         (scratch / "behavior").write_text(json.dumps(behavior))
         process = subprocess.Popen(
             ["bash", str(WRAPPER), "pilot-1"],
@@ -263,3 +305,219 @@ def test_sigterm_reaches_the_sidecar_then_the_science_container(job):
     science = float((job.scratch / "term-science").read_text())
     # SHUTDOWN_GRACE is 0 here, and the science container gets 5 s more
     assert 3 < science - sidecar < 9
+
+
+# ----- Vector -----------------------------------------------------------------------
+
+
+def _binds(job, name) -> set[str]:
+    args = _calls(job, name)
+    binds = [args[i + 1] for i, arg in enumerate(args) if arg == "--bind"]
+    return {bind.replace(f"{job.scratch}/", "") for bind in binds}
+
+
+def _time(job, name) -> float:
+    return float((job.scratch / name).read_text())
+
+
+def _last_line_vector_saw(job) -> str:
+    return (job.scratch / "vector-saw").read_text().splitlines()[-1]
+
+
+def test_without_vector_there_is_no_trace_of_it(job):
+    process = job(sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0
+    assert "Vector" not in log
+    assert not (job.scratch / "vector").exists()
+    assert not [bind for bind in _binds(job, "sidecar") if "vector" in bind]
+
+
+def test_vector_gets_less_time_when_htcondor_is_about_to_kill_the_job(job):
+    process = job({**VECTOR, "VECTOR_DRAIN_SECONDS": 12, "VECTOR_STOP_BY": 2})
+    _wait_for(job.scratch / "calls-science")
+    time.sleep(0.5)
+    told_to_stop = time.time()
+    process.send_signal(signal.SIGTERM)
+    log, _ = process.communicate(timeout=30)
+    assert process.returncode == 0, log
+    # SHUTDOWN_GRACE is 0 here
+    assert 1 < _time(job, "term-vector") - told_to_stop < 10
+    assert _last_line_vector_saw(job).endswith(" INFO the sidecar exited with 0")
+
+
+def test_vector_starts_first_and_stops_last(job):
+    process = job(VECTOR, sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    calls = ("pull-vector", "vector", "pull-sidecar", "sidecar", "science")
+    times = [(job.scratch / f"calls-{name}").stat().st_mtime for name in calls]
+    assert times == sorted(times)
+    stopped = _time(job, "term-vector")
+    assert stopped - _time(job, "end-sidecar") >= VECTOR["VECTOR_DRAIN_SECONDS"]
+    assert stopped > _time(job, "end-science")
+
+    # Its copy of the log is the wrapper's lines, all of them, with a level
+    seen = (job.scratch / "vector-saw").read_text().splitlines()
+    assert "INFO pilot-1 on " in seen[0]
+    assert seen[-1].endswith(" INFO the sidecar exited with 0")
+    lines = [line for line in log.splitlines() if line.startswith("[condor_pilot ")]
+    assert len(seen) == len(lines)
+
+
+def test_what_each_container_gets_of_vector(job):
+    (job.scratch / "x509up").write_text("proxy")
+    process = job(VECTOR, sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    vector = _calls(job, "vector")
+    assert vector[-3:] == ["vector", "--config", "/etc/vector/vector.yaml"]
+    assert vector[vector.index("--env-file") + 1] == "vector.env"
+    assert "--containall" in vector
+    assert "POD_NAME=pilot-1" in (job.scratch / "vector.env").read_text()
+    # Neither the grid proxy nor pilot.env, which has the credentials
+    assert _binds(job, "vector") == {
+        "vector.yaml:/etc/vector/vector.yaml:ro",
+        "vector/tls:/etc/temporal-tls:ro",
+        "vector/log:/var/log/servicex:ro",
+        "vector/run:/run/servicex-vector",
+        "vector/data:/vector-data-dir",
+        "shared:/servicex/output",
+    }
+    sidecar = [bind for bind in _binds(job, "sidecar") if "vector" in bind]
+    assert sidecar == ["vector/run:/run/servicex-vector"]
+    assert _binds(job, "science") == {
+        "shared:/servicex/output",
+        "tmp-science:/tmp",
+        "generated:/generated:ro",
+        "x509up:/etc/grid-security-ro/x509up:ro",
+        "/cvmfs:/cvmfs:ro",
+    }
+    # The user's code can link to what Vector sees, so the key must be gone by then
+    for name in ("sidecar", "science"):
+        found = json.loads((job.scratch / f"found-by-{name}").read_text())
+        assert found == [True, []], name
+    # The sidecar's own is still there
+    assert (job.scratch / "tls.key").exists()
+
+
+def test_an_old_socket_file_is_deleted(job):
+    (job.scratch / "vector" / "run").mkdir(parents=True)
+    (job.scratch / "vector" / "run" / "vector.sock").touch()
+    process = job(VECTOR, sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    assert "Vector ended" not in log
+    assert (job.scratch / "term-vector").exists()
+
+
+@pytest.mark.parametrize(
+    "vector, says, sidecar, code",
+    [
+        ({"pull_vector": "fails"}, "going on without Vector", "dies", 3),
+        ({"pull_vector": "hangs"}, "giving up after 2s", "pilot fails", 1),
+        ({"vector": "no socket"}, "no socket after 2s", "dies", 3),
+        ({"vector": "dies"}, "Vector ended with 0", "ends", 0),
+        ({"vector": "dies later"}, "Vector ended with 0", "ends late", 0),
+        ({"vector": "ignores SIGTERM"}, "the sidecar exited with", "pilot fails", 1),
+    ],
+)
+def test_vector_never_changes_what_becomes_of_the_pilot(
+    job, vector, says, sidecar, code
+):
+    process = job(VECTOR, sidecar=sidecar, **vector)
+    log, _ = process.communicate(timeout=30)
+    assert process.returncode == code, log
+    assert says in log
+    assert (job.scratch / "calls-sidecar").exists()
+    # Also when Vector never got as far as reading it
+    assert not (job.scratch / "vector" / "tls" / "tls.key").exists()
+
+
+def test_a_missing_vector_image_is_not_fatal(job):
+    process = job({**VECTOR, "VECTOR_IMAGE": "/images/none.sif"}, sidecar="ends")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    assert "no image at /images/none.sif" in log
+
+
+@pytest.mark.parametrize(
+    "conf, behavior, code, last_line",
+    [
+        ({}, {"pull_sidecar": "fails"}, 1, "ERROR could not pull docker://sslhep/s"),
+        ({}, {"pull_science": "fails"}, 1, "ERROR could not pull docker://sslhep/s"),
+        ({"SCIENCE_IMAGE": "/none.sif"}, {}, 1, "ERROR no image at /none.sif"),
+        ({"PROXY_EXPIRES": 1}, {}, 0, "INFO the grid proxy is about to expire"),
+        ({"bad zip": True}, {}, 1, "ERROR could not unzip the code"),
+        ({"RESULTS_DIR": "/dev/null/x"}, {}, 1, "ERROR can't write to /dev/null/x"),
+        ({}, {"sidecar": "dies"}, 3, "ERROR the sidecar exited with 3 before"),
+        ({}, {"sidecar": "pilot fails"}, 1, "ERROR the sidecar exited with 1"),
+    ],
+)
+def test_every_way_out_sends_its_last_line(job, conf, behavior, code, last_line):
+    if conf.pop("bad zip", None):
+        (job.scratch / "generated.zip").write_text("not a zip")
+    process = job({**VECTOR, **conf}, **behavior)
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == code, log
+    assert last_line in _last_line_vector_saw(job)
+
+
+@pytest.mark.parametrize(
+    "stage, behavior",
+    [
+        ("calls-pull-vector", {"pull_vector": "hangs"}),
+        ("calls-pull-sidecar", {"pull_sidecar": "hangs"}),
+        ("calls-pull-science", {"pull_science": "hangs"}),
+        ("generated/transform_single_file.py", {"vector": "no socket"}),
+        ("calls-sidecar", {"sidecar": "is never ready"}),
+        ("calls-science", {}),
+    ],
+)
+def test_sigterm_at_each_stage(job, stage, behavior):
+    slow = {"VECTOR_PULL_SECONDS": 60, "VECTOR_START_SECONDS": 60}
+    process = job({**VECTOR, **slow}, **behavior)
+    _wait_for(job.scratch / stage)
+    time.sleep(0.5)
+    process.send_signal(signal.SIGTERM)
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 0, log
+    assert "told to stop" in log
+    if stage == "calls-pull-vector":
+        assert not (job.scratch / "calls-vector").exists()
+        return
+    seen = (job.scratch / "vector-saw").read_text()
+    assert " INFO told to stop" in seen
+    last = "exited with 0" if stage.startswith("calls-s") else "stopped before"
+    assert last in seen.splitlines()[-1]
+
+
+def _chunks(job) -> list[str]:
+    return sorted(p.name for p in (job.scratch / "shared" / "r1").iterdir())
+
+
+@pytest.mark.parametrize("vector", ["dies later", ""])
+def test_science_log_chunks_that_vector_does_not_delete(job, tmp_path, vector):
+    chunks = [f"science.{n}.log" for n in (100, 200, 300)]
+    for directory in (job.scratch / "shared" / "r1", tmp_path / "elsewhere"):
+        directory.mkdir(parents=True)
+        for name in (*chunks, "abc.log"):
+            (directory / name).touch()
+    # The user's code could make this one
+    (job.scratch / "shared" / "a").symlink_to(tmp_path / "elsewhere")
+    process = job(VECTOR, vector=vector)
+    _wait_for(job.scratch / "calls-science")
+    time.sleep(3)
+    left = _chunks(job)
+    process.send_signal(signal.SIGTERM)
+    process.communicate(timeout=20)
+    assert left == ["abc.log", *(chunks if vector == "" else chunks[-1:])]
+    assert len(list((tmp_path / "elsewhere").iterdir())) == 4
+
+
+def test_the_log_copy_has_the_end_of_vectors_output(job, tmp_path):
+    process = job({**VECTOR, "LOGS_DIR": str(tmp_path / "logs")}, sidecar="dies")
+    log, _ = process.communicate(timeout=20)
+    assert process.returncode == 3  # neither tee's nor Vector's
+    assert (tmp_path / "logs" / "pilot-1.log").read_text() == log
+    assert (job.scratch / "term-vector").exists()

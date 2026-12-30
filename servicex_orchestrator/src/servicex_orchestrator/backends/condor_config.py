@@ -40,6 +40,27 @@ RESERVED_SUBMIT_COMMANDS = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class CondorVectorConfig:
+    """The Vector that each job runs, to send the pilot's logs to the aggregator."""
+
+    image: str
+    # Its config, as the orchestrator sees it. The chart renders all of it.
+    config_file: str
+    log_level: str = "warn"
+    # Vector starts a thread for each core of the machine otherwise
+    threads: int = 2
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CondorVectorConfig":
+        return cls(
+            image=data["image"],
+            config_file=data["config_file"],
+            log_level=data.get("log_level") or cls.log_level,
+            threads=int(data.get("threads") or cls.threads),
+        )
+
+
 @dataclass(frozen=True, kw_only=True)
 class HTCondorPilotConfig(PilotSettings):
     collector: str
@@ -65,6 +86,8 @@ class HTCondorPilotConfig(PilotSettings):
     # A directory the worker nodes can write to, for a copy of each pilot's log:
     # <logs_dir>/<request id>/<pilot name>.log. None: only the job's own output.
     logs_dir: Optional[str] = None
+    # None: the pilots' logs don't go to the request's log grid
+    vector: Optional[CondorVectorConfig] = None
     cpus: str = "1"
     memory: str = "4GB"
     disk: str = "20GB"
@@ -122,6 +145,11 @@ class HTCondorPilotConfig(PilotSettings):
             requirements=condor.get("requirements") or None,
             results_dir=condor.get("results_dir") or None,
             logs_dir=condor.get("logs_dir") or None,
+            vector=(
+                CondorVectorConfig.from_dict(data["vector"])
+                if data.get("vector")
+                else None
+            ),
             x509_proxy_file=data.get("x509_proxy_file") or None,
             **given(
                 condor,

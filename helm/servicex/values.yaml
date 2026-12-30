@@ -368,7 +368,9 @@ logging:
   vector:
     enabled: false
     image: timberio/vector
-    tag: 0.48.0-debian        # must be >= 0.44.0 (postgres sink)
+    # Must be >= 0.44.0 (postgres sink). Alpine is the smaller download, which matters for
+    # HTCondor pilots: by default each of them pulls it (orchestrator.htcondor.vector).
+    tag: 0.48.0-alpine
     port: 9000                # TCP port: app -> aggregator (newline-delimited JSON)
     logLevel: warn            # vector's own internal log level
     batch:
@@ -746,8 +748,21 @@ orchestrator:
     # gone once its request completes: <logsDir>/<request id>/<pilot name>.log.
     # ServiceX never deletes them.
     logsDir: null
-    # What each pilot asks for, both containers together. The disk holds the images too,
-    # when they are pulled.
+    # Run Vector in each job too, to send the pilot's logs to the request's log grid while
+    # it runs. The logs are optional: a pilot whose Vector doesn't work carries on. Needs
+    # logging.vector.enabled, and a way to its aggregator from the worker nodes. The image
+    # is logging.vector's, through imageTemplate, so a site with .sif files needs one more.
+    # The threads and scienceLogRemoveAfterSecs are those of logging.vector.transformer,
+    # whose `enabled` is for Kubernetes pilots only.
+    vector:
+      enabled: false
+      # <host>:443 of an mTLS proxy in front of the aggregator's pilotPort, which takes the
+      # certificate in pilot.temporal.tlsSecret. Leave null for the Ingress of
+      # logging.vector.aggregator.ingress, which must then be enabled.
+      address: null
+    # What each pilot asks for, all containers together. The disk holds the images too,
+    # when they are pulled. Vector takes about 40 MB of the memory, 160 MB at worst, and
+    # up to 0.4 GB of the disk.
     cpus: 1
     memory: 4GB
     disk: 20GB
@@ -770,7 +785,8 @@ orchestrator:
     # files, which include the object store's credentials.
     finishedSeconds: 600
     # On condor_rm or eviction, the time a pilot gets to finish its file, or give it
-    # back. The pool may allow less.
+    # back. The pool may allow less. The file gets 30 s less than this, or 40 s with Vector,
+    # which stops last.
     terminationGracePeriodSeconds: 300
   # The orchestrator reads and writes the ServiceX Postgres directly, so it needs
   # postgres.enabled=true. It connects as its own restricted role, which the app
