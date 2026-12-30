@@ -11,12 +11,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from fakes import FakeDatabase
-from servicex_orchestrator.activities import (
-    PoolActivities,
-    StubActivities,
-    StubPoolBackend,
-    ping,
-)
+from servicex_orchestrator.activities import PoolActivities, ping, start_dataset_lookup
 from servicex_orchestrator.config import did_finder_task_queue
 from servicex_orchestrator.log_config import (
     COMPONENT,
@@ -28,6 +23,7 @@ from servicex_orchestrator.log_config import (
 )
 from servicex_orchestrator.models import TransformRequestInput, TransformRequestTuning
 from servicex_orchestrator.workflows import WORKFLOWS, TransformRequestWorkflow
+from stubs import StubActivities, StubPoolBackend
 
 REQUEST_ID = "e13936e7-8a21-433e-8ff3-03c034335528"
 
@@ -237,7 +233,7 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
                 activities=[
                     ping,
                     *FakeDatabase().all(),
-                    *stubs.all(),
+                    start_dataset_lookup,
                     *PoolActivities(StubPoolBackend(stubs)).all(),
                 ],
             ),

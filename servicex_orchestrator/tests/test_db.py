@@ -3,7 +3,7 @@ from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, Text
 from sqlalchemy.dialects.postgresql import ENUM
 
 from servicex_orchestrator import models
-from servicex_orchestrator.activities.stubs import lookup_workflow_id
+from servicex_orchestrator.activities.lookup import lookup_workflow_id
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.db import (
     DatabaseUnavailable,

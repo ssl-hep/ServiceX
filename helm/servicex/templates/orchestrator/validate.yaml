@@ -4,8 +4,8 @@ Install-time checks for the orchestrator. Renders nothing.
 {{- if not .Values.postgres.enabled }}
 {{- fail "ServiceX needs postgres.enabled=true: the orchestrator writes to the ServiceX Postgres directly and can't use SQLite" }}
 {{- end }}
-{{- if not (has .Values.orchestrator.workerBackend (list "stub" "kubernetes" "htcondor")) }}
-{{- fail (printf "orchestrator.workerBackend must be stub, kubernetes or htcondor, not %q" (toString .Values.orchestrator.workerBackend)) }}
+{{- if not (has .Values.orchestrator.workerBackend (list "kubernetes" "htcondor")) }}
+{{- fail (printf "orchestrator.workerBackend must be kubernetes or htcondor, not %q" (toString .Values.orchestrator.workerBackend)) }}
 {{- end }}
 {{- if eq .Values.orchestrator.workerBackend "htcondor" }}
 {{- $condor := .Values.orchestrator.htcondor }}

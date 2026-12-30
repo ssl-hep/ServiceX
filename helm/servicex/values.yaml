@@ -649,19 +649,14 @@ orchestrator:
     address: null
     namespace: servicex
     taskQueue: servicex-orchestrator
-  # DID schemes (e.g. [rucio]) whose did-finder-<scheme> queue the orchestrator
-  # serves with a stub lookup, for deployments without that DID finder.
-  stubDidFinderSchemes: []
-  # What runs transformer pilots. `stub` only logs what it would launch.
+  # What runs transformer pilots.
   # `kubernetes` creates one Job per pilot in the release namespace, built from the
   # `transformer` values and mounting the request's code from the generatedCode
-  # volume. It
-  # needs Kubernetes 1.29+ when logging.vector.transformer is enabled (Vector runs
+  # volume. It needs Kubernetes 1.29+ when logging.vector.transformer is enabled (Vector runs
   # as a native sidecar), and a sidecar image with transformer_sidecar/pilot.py.
-  # `stub` serves each request's transforms from a stub pilot inside the orchestrator.
   # `htcondor` submits one job per pilot to an HTCondor pool; see the htcondor block
   # below and docs/deployment/production.md.
-  workerBackend: stub
+  workerBackend: kubernetes
   pilot:
     # A pilot exits after this long with no file to transform
     idleTimeoutSeconds: 120

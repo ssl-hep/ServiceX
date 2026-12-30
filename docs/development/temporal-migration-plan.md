@@ -87,9 +87,9 @@ plus the activities that touch Postgres, Kubernetes and MinIO. The Flask app onl
 cancels, signals and queries workflows; it no longer drives any work itself.
 
 > Implemented so far: `servicex_orchestrator/` is its own Poetry project (it doesn't import
-> `servicex_app`) with all four workflows below. Every side-effect activity is a logging
-> stub. The app starts `TransformRequestWorkflow` by name with a JSON input when
-> `ORCHESTRATOR = 'temporal'` (`servicex_app/temporal_adaptor.py`).
+> `servicex_app`) with all four workflows below and their activities. The app starts
+> `TransformRequestWorkflow` by name with a JSON input when `ORCHESTRATOR = 'temporal'`
+> (`servicex_app/temporal_adaptor.py`).
 
 ### Task queues
 
@@ -194,11 +194,11 @@ and history warnings around 10k events / 10 MB, with a hard cap of 50k events / 
 ### 4.4 `PoolManagerWorkflow` (child; id `pool-<request_id>`)
 
 > Status: `KubernetesJobBackend` is implemented (`servicex_orchestrator/backends/`),
-> along with a real `cleanup_request`, behind `WORKER_BACKEND=kubernetes`
+> along with `cleanup_request`, and is the default `WORKER_BACKEND`
 > (`orchestrator.workerBackend`). It defines the pilot's environment contract (see the
 > orchestrator README), which the sidecar's `pilot.py` implements (§5.2).
-> `FileBatchWorkflow` schedules `transform_file` on `transform-<request_id>`; with the
-> default `stub` backend an in-process stub pilot serves that queue.
+> `FileBatchWorkflow` schedules `transform_file` on `transform-<request_id>`, which the
+> request's pilots serve. In the tests, a pilot in the same process does (`tests/stubs.py`).
 
 Workers are **pilots**. Each one is a single-pod Kubernetes Job. It polls
 `transform-<request_id>`, processes files one at a time, and exits 0 once the queue has

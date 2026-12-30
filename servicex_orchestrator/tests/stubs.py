@@ -1,27 +1,21 @@
-"""Stand-ins for the activities with a side effect that aren't real yet.
+"""A stand-in DID finder and transformer pilots, for tests that run whole requests.
 
-The dataset and request bookkeeping activities are real (`datasets.py`,
-`request_status.py`, `files.py`). Each stub here
-logs what the real activity would do and returns plausible fake data, so the workflows
-can run end to end before the Kubernetes, object-store, DID-finder and
-transform-worker pieces exist. Replace them one by one; keep the names and
-signatures, since the workflows call them by name. `StubPoolBackend` stands in for
-the WorkerBackend when WORKER_BACKEND=stub: in place of pilot Jobs it runs a stub pilot
-in this process, which serves the stub `transform_file` on the request's
-`transform-<request_id>` queue, where FileBatchWorkflow schedules it.
+Each logs what the real one would do and returns plausible fake data. `StubActivities`
+has the two activities that other programs serve: `lookup_dataset` (the DID finders) and
+`transform_file` (the transformer sidecar). `StubPoolBackend` is a WorkerBackend: in place
+of pilot Jobs it runs a pilot in this process, which serves the stub `transform_file` on
+the request's `transform-<request_id>` queue.
 
 The fake dataset has `stub_files` files with ids 1..stub_files, whatever the DID.
 """
 
 import asyncio
-import hashlib
 import logging
 import time
 from datetime import timedelta
 from typing import Optional
 
 from temporalio import activity
-from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.worker import Worker
 
 from servicex_orchestrator.backends.base import pilot_job_name
@@ -32,11 +26,9 @@ from servicex_orchestrator.models import (
     LookupInput,
     LookupSummary,
     PoolSpec,
-    StartLookupInput,
     TransformFileInput,
 )
 
-LOOKUP_WORKFLOW_TYPE = "DatasetLookupWorkflow"
 LOOKUP_CHUNK = 10
 # What the stub transform_file reports for every file
 STUB_FILE_EVENTS = 10_000
@@ -45,55 +37,10 @@ STUB_FILE_BYTES = 1_000_000
 logger = logging.getLogger(__name__)
 
 
-def lookup_workflow_id(dataset_id: int) -> str:
-    """One lookup per dataset row, not per DID: a request for a DID whose old row went
-    stale gets a new row, and must not join the old row's lookup."""
-    return f"dataset-{dataset_id}"
-
-
-def output_object_name(file_key: str, result_format: str) -> str:
-    """Output names come from the file's identity, not the replica (plan §6.2)."""
-    suffix = ".parquet" if result_format == "parquet" else ".root"
-    return hashlib.sha256(file_key.encode()).hexdigest()[:40] + suffix
-
-
 class StubActivities:
     def __init__(self, stub_files: int = 25, stub_delay: float = 0.5):
         self.stub_files = stub_files
         self.stub_delay = stub_delay
-
-    # ----- dataset lookup -------------------------------------------------------
-
-    @activity.defn
-    async def start_dataset_lookup(self, input: StartLookupInput) -> None:
-        """Start the shared lookup, or join the one already running, and subscribe.
-
-        Not a stub: signal-with-start on a deterministic workflow id is what makes N
-        concurrent requests for one DID share a single lookup (plan §4.1 step 3).
-        """
-        workflow_id = lookup_workflow_id(input.lookup.dataset_id)
-        activity.logger.info(
-            "Subscribing %s to dataset lookup %s",
-            input.subscriber_workflow_id,
-            workflow_id,
-        )
-        client = activity.client()
-        try:
-            await client.start_workflow(
-                LOOKUP_WORKFLOW_TYPE,
-                input.lookup,
-                id=workflow_id,
-                task_queue=activity.info().task_queue,
-                start_signal="subscribe",
-                start_signal_args=[input.subscriber_workflow_id],
-            )
-        except WorkflowAlreadyStartedError:
-            # A real server signals the running lookup instead of raising this, but
-            # the time-skipping test server raises it. If the lookup closes before
-            # this signal lands, the signal fails and the activity retry starts over.
-            await client.get_workflow_handle(workflow_id).signal(
-                "subscribe", input.subscriber_workflow_id
-            )
 
     # ----- DID finder ------------------------------------------------------------
 
@@ -127,8 +74,6 @@ class StubActivities:
         )
 
     # ----- transform worker ------------------------------------------------------
-    # Served by StubPoolBackend's in-process pilot on `transform-<request_id>`, as
-    # the transformer sidecar serves the real one.
 
     @activity.defn
     async def transform_file(self, input: TransformFileInput) -> FileResult:
@@ -136,7 +81,7 @@ class StubActivities:
         started = time.monotonic()
         activity.heartbeat()
         await asyncio.sleep(self.stub_delay)
-        object_name = output_object_name(input.file.file_key, input.spec.result_format)
+        object_name = f"{input.file.file_id}.{input.spec.result_format}"
         activity.logger.info(
             "STUB transform_file: would transform %s for request %s and write "
             "%s to %s",
@@ -155,24 +100,20 @@ class StubActivities:
             transform_seconds=time.monotonic() - started,
         )
 
-    def all(self) -> list:
-        """The activities the orchestrator's own queue serves."""
-        return [self.start_dataset_lookup]
-
     def did_finder(self) -> list:
-        """What a stub DID-finder worker on `did-finder-<scheme>` serves."""
+        """What a DID finder's worker on `did-finder-<scheme>` serves."""
         return [self.lookup_dataset]
 
 
 class StubPoolBackend:
-    """A WorkerBackend for setups without real pilots.
+    """A WorkerBackend without real pilots.
 
     In place of the pilot Jobs, the first launch for a request starts one stub pilot
     in this process: a Temporal worker on `transform-<request_id>` serving the stub
     `transform_file` of `stubs`. delete_pool and cleanup_request shut it down.
 
-    It counts the pilots it "launched" per request in process memory, so
-    count_live_pilots has something to report: fine with one orchestrator replica.
+    It counts the pilots it "launched" per request, so count_live_pilots has something
+    to report.
     Stub pilots never exit by themselves, so the pool tops up once and then holds.
     """
 
@@ -227,7 +168,7 @@ class StubPoolBackend:
         await self._stop_pilot(request_id)
 
     async def close(self) -> None:
-        """Stop every stub pilot, when the orchestrator shuts down."""
+        """Stop every stub pilot."""
         await asyncio.gather(*(self._stop_pilot(r) for r in list(self._pilots)))
 
     def _start_pilot(self, request_id: str) -> None:
@@ -239,7 +180,7 @@ class StubPoolBackend:
             graceful_shutdown_timeout=timedelta(seconds=5),
         )
         self._pilots[request_id] = worker
-        # Outlives this activity: it runs on the orchestrator's event loop until
+        # Outlives this activity: it runs on the test's event loop until
         # delete_pool, cleanup_request or close stops it.
         task = asyncio.create_task(worker.run(), name=f"stub-pilot-{request_id}")
         task.add_done_callback(_log_pilot_exit)

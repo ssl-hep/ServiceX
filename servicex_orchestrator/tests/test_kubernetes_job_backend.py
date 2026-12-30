@@ -6,7 +6,7 @@ import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from servicex_orchestrator.activities import StubPoolBackend, build_backend
+from servicex_orchestrator.activities import build_backend
 from servicex_orchestrator.backends.kubernetes_job import (
     KubernetesJobBackend,
     build_pilot_job,
@@ -623,16 +623,12 @@ def _settings(**changes) -> Settings:
 
 
 def test_worker_backend_settings():
-    assert Settings.from_env({}).worker_backend == "stub"
+    assert Settings.from_env({}).worker_backend == "kubernetes"
     settings = Settings.from_env(
-        {"WORKER_BACKEND": " Kubernetes ", "TRANSFORMER_CONFIG_FILE": "/etc/t.json"}
+        {"WORKER_BACKEND": " HTCondor ", "TRANSFORMER_CONFIG_FILE": "/etc/t.json"}
     )
-    assert settings.worker_backend == "kubernetes"
+    assert settings.worker_backend == "htcondor"
     assert settings.transformer_config_file == "/etc/t.json"
-
-
-def test_build_backend_stub():
-    assert isinstance(build_backend(_settings()), StubPoolBackend)
 
 
 def test_build_backend_kubernetes(tmp_path, monkeypatch):
@@ -655,4 +651,4 @@ def test_build_backend_rejects_bad_settings():
     with pytest.raises(ValueError, match="TRANSFORMER_CONFIG_FILE"):
         build_backend(_settings(worker_backend="kubernetes"))
     with pytest.raises(ValueError, match="Unknown WORKER_BACKEND"):
-        build_backend(_settings(worker_backend="condor"))
+        build_backend(_settings(worker_backend="stub"))

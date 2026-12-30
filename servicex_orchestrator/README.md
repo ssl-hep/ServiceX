@@ -57,33 +57,23 @@ The diagnosis agent runs in its own deployment and has no database access, so it
 call `read_turn_context` and `record_reply` (`activities/diagnosis.py`) on this queue. The
 app starts those turns; none of the workflows above knows about them.
 
-**The rest are stubs for now** (`activities/stubs.py`). Each one logs what it would
-do (`STUB launch_pilots: would create Jobs [...]`) and returns fake data: the stub DID
-lookup "finds" `STUB_DATASET_FILES` files (it writes no `files` rows, so its dataset
-ends `complete` with 0 files, and its requests complete with nothing to transform),
-and every transform succeeds. `start_dataset_lookup` is real: it starts or joins the lookup
-workflow.
+`start_dataset_lookup` (`activities/lookup.py`) starts the dataset's lookup workflow, or joins
+the one that is running.
 
 `FileBatchWorkflow` schedules `transform_file` on the request's own
 `transform-<request_id>` queue, which only that request's pilots poll.
 
 The worker-pool activities (`count_live_pilots`, `launch_pilots`, `delete_pool`,
 `cleanup_request`, in `activities/pool.py`) run on a **`WorkerBackend`**
-(`backends/base.py`), chosen by `WORKER_BACKEND`. `stub` (the default) logs the Jobs
-it would launch and, in their place, starts one stub pilot per request inside the
-orchestrator process: a Temporal worker on `transform-<request_id>` serving the stub
-`transform_file`. `delete_pool` and `cleanup_request` stop it. Its bookkeeping is in
-process memory, so it is meant for one orchestrator replica. `kubernetes` and `htcondor` are
-real; see [Transformer pilots](#transformer-pilots) and
-[HTCondor pilots](#htcondor-pilots).
+(`backends/base.py`), chosen by `WORKER_BACKEND`: `kubernetes` (see
+[Transformer pilots](#transformer-pilots)) or `htcondor` (see
+[HTCondor pilots](#htcondor-pilots)).
 
 `DatasetLookupWorkflow` schedules `lookup_dataset` on `did-finder-<scheme>`
 (`did-finder-rucio`, `did-finder-cernopendata`, `did-finder-atlasopenmagic`,
 `did-finder-xrootd`, `did-finder-servicex`), where the DID finder for that scheme
-runs as a Temporal worker. For a deployment that disables a scheme's finder, list
-the scheme in `STUB_DID_FINDER_SCHEMES`: the worker then also polls
-`did-finder-<scheme>` with the stub lookup. Without
-either, a lookup times out after 15 minutes waiting to be picked up.
+runs as a Temporal worker. If none does, a lookup times out after 15 minutes waiting to be
+picked up.
 
 ## Configuration
 
@@ -95,13 +85,10 @@ either, a lookup times out after 15 minutes waiting to be picked up.
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `VECTOR_HOST`, `VECTOR_PORT` | unset | The release's Vector aggregator. When set, logs are also shipped there as `log_messages` rows (`component` = `servicex_orchestrator`). The chart sets them when `logging.vector.enabled` |
 | `INSTANCE_NAME` | `Unknown` | Release name, written to each log row's `instance` |
-| `STUB_DATASET_FILES` | `25` | Files every stub DID lookup "finds" |
-| `STUB_ACTIVITY_DELAY_SECONDS` | `0.5` | How long each stub lookup chunk and stub transform takes |
-| `STUB_DID_FINDER_SCHEMES` | empty | Comma-separated DID schemes (e.g. `rucio,cernopendata`) whose `did-finder-<scheme>` queue this worker serves with the stub lookup. Leave a scheme out once its real DID finder runs. The chart sets it from `orchestrator.stubDidFinderSchemes` |
 | `DATABASE_URL` | required | The ServiceX Postgres, as the orchestrator's own role (`postgresql://` or `postgresql+asyncpg://`). The worker exits if it is unset. The chart builds it from `orchestrator.database` |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | `5`, `5` | Connection pool per replica |
-| `WORKER_BACKEND` | `stub` | What runs transformer pilots: `stub`, `kubernetes` or `htcondor`. The chart sets it from `orchestrator.workerBackend` |
-| `TRANSFORMER_CONFIG_FILE` | unset | The pilots' settings (JSON). Required with `WORKER_BACKEND=kubernetes` or `htcondor`; the chart mounts its `<release>-orchestrator-transformer` ConfigMap there |
+| `WORKER_BACKEND` | `kubernetes` | What runs transformer pilots: `kubernetes` or `htcondor`. The chart sets it from `orchestrator.workerBackend` |
+| `TRANSFORMER_CONFIG_FILE` | required | The pilots' settings (JSON). The chart mounts its `<release>-orchestrator-transformer` ConfigMap there |
 | `MAX_TOTAL_WORKERS` | `0` | Most pilots across all requests (see [Cluster-wide worker cap](#cluster-wide-worker-cap)). `0` for none. The chart sets it from `transformer.maxTotalWorkers` |
 | `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` | unset | Object-store credentials, passed on to the pilots |
 
@@ -422,31 +409,20 @@ scripts/lookup-e2e-test.sh        # also needs the DID finder lib's poetry env
 scripts/condor-e2e-test.sh        # needs docker, and about 6 GB of disk
 ```
 
-To run against a local dev server:
+To run against a local dev server, with the pilots' settings from an installed release's
+ConfigMap (`<release>-orchestrator-transformer`) in `transformer.json`. With the `kubernetes`
+backend, it launches pilots with your current kube context:
 
 ```bash
 temporal server start-dev
 DATABASE_URL=postgresql://servicex_orchestrator:<password>@localhost:5432/servicex \
-  STUB_DID_FINDER_SCHEMES=rucio poetry run servicex-orchestrator
+  TRANSFORMER_CONFIG_FILE=transformer.json poetry run servicex-orchestrator
 temporal workflow execute --type PingWorkflow --task-queue servicex-orchestrator --input '"hello"'
 ```
 
-And a stubbed transform request (watch the worker's log and the UI at
-http://localhost:8233):
-
-```bash
-temporal workflow execute --type TransformRequestWorkflow --task-queue servicex-orchestrator \
-  --workflow-id transform-test-1 \
-  --input '{"request_id": "test-1", "did": "mc23:some.dataset", "did_scheme": "rucio",
-            "dataset_id": 1, "image": "sslhep/servicex_func_adl_xaod_transformer:develop",
-            "generated_code_dir": "test-1", "transformer_language": "python",
-            "transformer_command": "transform_single_file.py",
-            "result_destination": "object-store", "result_format": "parquet",
-            "max_workers": 5}'
-```
-
 `tests/test_workflows.py` runs most scenarios on the time-skipping test server, with
-the DB activities replaced by an in-memory fake (`tests/fakes.py`).
+the DB activities replaced by an in-memory fake (`tests/fakes.py`), and the DID finder and the
+pilots by stubs (`tests/stubs.py`).
 Signal-with-start and cancel-during-timer tests use a real dev server
 (`WorkflowEnvironment.start_local`), because the test server mishandles both.
 

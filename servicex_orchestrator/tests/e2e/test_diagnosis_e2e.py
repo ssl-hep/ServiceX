@@ -36,6 +36,7 @@ from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.models import LookupInput, TransformRequestInput
 from servicex_orchestrator.worker import build_worker
 from servicex_orchestrator.workflows import TransformRequestWorkflow
+from stubs import StubPoolBackend
 
 APP_DIR = os.environ.get("E2E_APP_DIR")
 AGENT_DIR = os.environ.get("E2E_AGENT_DIR")
@@ -216,7 +217,8 @@ async def orchestrator(temporal):
         log_level="INFO",
     )
     async with (
-        build_worker(temporal.client, settings, database),
+        # The lookup fails, so there is nothing for its pilots to transform
+        build_worker(temporal.client, settings, database, backend=StubPoolBackend()),
         Worker(
             temporal.client,
             task_queue=did_finder_task_queue("rucio"),

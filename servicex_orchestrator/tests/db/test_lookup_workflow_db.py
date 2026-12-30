@@ -3,7 +3,7 @@ dataset and request activities on a real Postgres.
 
 The DID finder is a fake `lookup_dataset` that writes files the way the app's PUT
 endpoint does (an upsert on file_key) and signals progress like DIDFinderWorker.
-Transforms are still the stubs; claiming files, recording their results and
+Transforms are the stubs of tests/stubs.py; claiming files, recording their results and
 finishing the request are real.
 """
 
@@ -19,12 +19,10 @@ from temporalio.worker import Worker
 from pg_seed import NEEDS_DB
 from servicex_orchestrator.activities import (
     PoolActivities,
-    StubActivities,
-    StubPoolBackend,
     build_db_activities,
     ping,
+    start_dataset_lookup,
 )
-from servicex_orchestrator.activities.stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS
 from servicex_orchestrator.config import did_finder_task_queue
 from servicex_orchestrator.models import (
     AUTH_FAILED,
@@ -43,6 +41,7 @@ from servicex_orchestrator.models import (
     TransformRequestTuning,
 )
 from servicex_orchestrator.workflows import WORKFLOWS, TransformRequestWorkflow
+from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubActivities, StubPoolBackend
 
 pytestmark = NEEDS_DB
 
@@ -102,7 +101,7 @@ async def env():
 @contextlib.asynccontextmanager
 async def _workers(env, orchestrator, finder):
     task_queue = f"test-{uuid.uuid4()}"
-    stubs = StubActivities(stub_files=0, stub_delay=0.0)
+    backend = StubPoolBackend(StubActivities(stub_delay=0.0))
     workers = [
         Worker(
             env.client,
@@ -111,8 +110,8 @@ async def _workers(env, orchestrator, finder):
             activities=[
                 ping,
                 *build_db_activities(orchestrator),
-                *stubs.all(),
-                *PoolActivities(StubPoolBackend(stubs)).all(),
+                start_dataset_lookup,
+                *PoolActivities(backend).all(),
             ],
         ),
         Worker(
