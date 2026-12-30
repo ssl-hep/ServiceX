@@ -166,12 +166,13 @@ The sidecar container runs `transformer_sidecar/pilot.py` (or
 | `OUTPUT_DIR` | Volume destination only: where to write the output files |
 | `WORKER_IDLE_TIMEOUT_SECONDS` | Exit after this long with no file (`orchestrator.pilot.idleTimeoutSeconds`) |
 | `WORKER_MAX_LIFETIME_SECONDS` | Only with `orchestrator.pilot.maxLifetimeSeconds`: at this age take no more files, finish the one in hand and exit |
-| `WORKER_GRACEFUL_SHUTDOWN_SECONDS` | How long the file in hand gets after SIGTERM: the pod's grace period (300 s) less 30 s |
+| `WORKER_GRACEFUL_SHUTDOWN_SECONDS` | How long the file in hand gets after SIGTERM: the pilot's grace period (300 s) less 30 s, or less 40 s in an HTCondor job with Vector |
 | `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `TEMPORAL_TLS_CA` | Only with `orchestrator.pilot.temporal.tlsSecret`: paths of the client certificate, its key and the server's CA. Without the CA the pilot uses the system roots |
+| `VECTOR_SOCKET` | Only in an HTCondor job with `orchestrator.htcondor.vector.enabled`: the Unix socket of the job's Vector, for the sidecar's logs. The science container doesn't get it |
 
 The sidecar and science containers also share `LOG_LEVEL`, `INSTANCE_NAME`,
-`POD_NAME`, `HOST_NAME`, `CACHE_PREFIX`, the `MINIO_*` settings and, with Vector,
-`VECTOR_HOST`/`VECTOR_PORT`, as today. The pilot (`transformer_sidecar/pilot.py`) serves
+`POD_NAME`, `HOST_NAME`, `CACHE_PREFIX` and, on Kubernetes only, the `MINIO_*` settings and, with
+Vector, `VECTOR_HOST`/`VECTOR_PORT`. The pilot (`transformer_sidecar/pilot.py`) serves
 `transform_file` one file at a time, reports each result as the activity's return value
 (or a typed `ApplicationError`: non-retryable `FileFailed`, retryable `TransientIO`), and
 exits 0 once idle for `WORKER_IDLE_TIMEOUT_SECONDS` or past its maximum lifetime; see the
@@ -220,6 +221,15 @@ set it up.
 - **What became of the pilots** is logged by `backends/condor_watch.py`, with the request's id, so
   that it shows up in the request's log grid. It uses the poll that counts the live pilots, plus a
   last look before `delete_pool` removes them. With `logsDir`, the wrapper also copies its log there.
+- **What the pilots print** goes to the log grid with `orchestrator.htcondor.vector.enabled`. The job
+  then runs a Vector of its own, which takes the sidecar's logs over `VECTOR_SOCKET`, tails the
+  science log and the wrapper's lines, and sends them to the release's aggregator over mTLS. The
+  chart renders its config. The wrapper starts it first and stops it last, on every way out, some
+  13 s after the sidecar: Vector looks at a quiet file only every 10 s or so. If it can't be pulled,
+  doesn't start or dies, the pilot carries on and its exit code stays the same.
+- **Vector's copy of the client certificate** is deleted before the user's code starts. Vector reads
+  every `science.*.log` in the shared directory and follows links, so with the key still there, a link
+  to it would put the key in the log grid.
 
 `scripts/condor-e2e-test.sh` runs the backend against a throwaway HTCondor pool in Docker.
 

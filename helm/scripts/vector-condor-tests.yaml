@@ -1,0 +1,102 @@
+# `vector test` cases for the Vector in each HTCondor job. Run by test-vector-config.sh,
+# with the release name "vectortest", REQUEST_ID=r, POD_NAME=p and HOST_NAME=h.
+tests:
+  - name: a line of the wrapper keeps its time and level
+    inputs:
+      - insert_at: wrapper_events
+        type: log
+        log_fields:
+          message: "2026-01-02T03:04:05Z ERROR could not pull docker://a/b:1"
+    outputs:
+      - extract_from: wrapper_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {
+                "timestamp": "2026-01-02T03:04:05Z", "level": "ERROR",
+                "logger": "condor_pilot", "instance": "vectortest",
+                "component": "condor_pilot", "message": "could not pull docker://a/b:1",
+                "request_id": "r", "extra": {"place": {"pod": "p", "host": "h"}}
+              })
+
+  - name: a line of another form is kept whole
+    inputs:
+      - insert_at: wrapper_events
+        type: log
+        log_fields:
+          message: "something else"
+    outputs:
+      - extract_from: wrapper_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "something else")
+              assert_eq!(.level, "INFO")
+              assert!(is_timestamp(parse_timestamp!(.timestamp, "%+")))
+
+  - name: a long log_body keeps its end, and the rest of extra
+    inputs:
+      - insert_at: sidecar_events
+        type: vrl
+        source: |
+          s = "0123456789abcdef"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"message": "m",
+               "extra": {"file_id": 7, "log_body": s + s + s + s + "the end"}}
+    outputs:
+      - extract_from: sidecar_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(length(string!(.extra.log_body)), 16387)
+              assert!(starts_with(string!(.extra.log_body), "..."))
+              assert!(ends_with(string!(.extra.log_body), "fthe end"))
+              assert_eq!(.extra.file_id, 7)
+              assert_eq!(.message, "m")
+
+  - name: a short log_body is not touched
+    inputs:
+      - insert_at: sidecar_events
+        type: vrl
+        source: |
+          s = "0123456789abcdef"
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          s = s + s + s + s + s + s + s + s
+          . = {"message": "m", "extra": {"log_body": s + s + s}}
+    outputs:
+      - extract_from: sidecar_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(length(string!(.extra.log_body)), 24576)
+
+  - name: a record without extra goes through
+    inputs:
+      - insert_at: sidecar_events
+        type: vrl
+        source: |
+          . = {"message": "m", "level": "INFO"}
+    outputs:
+      - extract_from: sidecar_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"message": "m", "level": "INFO"})
+
+  - name: a science traceback is an error
+    inputs:
+      - insert_at: science_events
+        type: log
+        log_fields:
+          message: "Traceback (most recent call last):\n  File x\nKeyError: 'a'"
+    outputs:
+      - extract_from: science_events
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.level, "ERROR")
+              assert_eq!(.component, "science")
+              assert_eq!(.request_id, "r")

@@ -44,13 +44,13 @@ protocol below, and:
   missing or stuck Vector never blocks a transform or changes the exit code. Records logged while
   Vector can't be reached are lost. At exit the pilot waits up to 3 s for Vector to take the last ones.
 
-Its settings come from the environment the orchestrator's `KubernetesJobBackend` sets (the
+Its settings come from the environment that the orchestrator's backend sets (the
 "pilot contract" in [the orchestrator README](../servicex_orchestrator/README.md)):
 `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, `REQUEST_ID`,
 `RESULT_DESTINATION`, `RESULT_FORMAT`, `SHARED_DIR`, `OUTPUT_DIR`, `WORKER_IDLE_TIMEOUT_SECONDS`,
 `WORKER_MAX_LIFETIME_SECONDS`, `WORKER_GRACEFUL_SHUTDOWN_SECONDS`, the `TEMPORAL_TLS_*` files,
-`VECTOR_HOST` and `VECTOR_PORT`, and the `MINIO_*` settings. No backend sets `VECTOR_SOCKET` yet: it is
-for HTCondor pilots.
+`VECTOR_HOST` and `VECTOR_PORT` on Kubernetes or `VECTOR_SOCKET` in an HTCondor job, and the `MINIO_*`
+settings.
 
 The code is split so the transform itself has no Temporal in it:
 
@@ -101,7 +101,7 @@ the socket.
 The script writes the log output of the transformation script execution to `abc.log` in the
 directory given by the `$3` argument, and to its stdout. It also writes each file's output to a
 `science.*.log` chunk there, which the pod's Vector reads and deletes. `SCIENCE_LOG_CHUNKS=0` turns
-the chunks off, for a pilot without a Vector, as on HTCondor.
+the chunks off, for a pilot without a Vector, as on HTCondor by default.
 
 
 ### Sidecar Container

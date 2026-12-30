@@ -7,7 +7,9 @@ The pilot contract: the sidecar gets TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE,
 TEMPORAL_TASK_QUEUE, REQUEST_ID, RESULT_DESTINATION, RESULT_FORMAT, SHARED_DIR,
 WORKER_IDLE_TIMEOUT_SECONDS, WORKER_GRACEFUL_SHUTDOWN_SECONDS and, when they apply,
 WORKER_MAX_LIFETIME_SECONDS, OUTPUT_DIR (the volume destination) and TEMPORAL_TLS_CERT,
-TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths, for a frontend behind mTLS).
+TEMPORAL_TLS_KEY and TEMPORAL_TLS_CA (file paths, for a frontend behind mTLS). With a
+Vector beside it, the backend adds where that listens: VECTOR_HOST and VECTOR_PORT on
+Kubernetes, VECTOR_SOCKET on HTCondor.
 
 The object-store credentials have a function of their own: Kubernetes gives them to
 both containers, HTCondor to the sidecar only.
@@ -80,9 +82,11 @@ def object_store_env(spec: PoolSpec, store: Optional[ObjectStore]) -> dict[str, 
     return env
 
 
-def graceful_shutdown_seconds(cfg: PilotConfig) -> int:
+def graceful_shutdown_seconds(
+    cfg: PilotConfig, margin: int = SHUTDOWN_MARGIN_SECONDS
+) -> int:
     """How long the file in hand gets to finish after SIGTERM."""
-    return max(cfg.termination_grace_period_seconds - SHUTDOWN_MARGIN_SECONDS, 0)
+    return max(cfg.termination_grace_period_seconds - margin, 0)
 
 
 def pilot_env(
@@ -92,6 +96,7 @@ def pilot_env(
     tls: bool,
     tls_ca_key: Optional[str],
     output_subdir: str,
+    shutdown_margin: int = SHUTDOWN_MARGIN_SECONDS,
 ) -> dict[str, str]:
     """The sidecar's pilot contract.
 
@@ -107,7 +112,9 @@ def pilot_env(
         "RESULT_FORMAT": spec.result_format,
         "SHARED_DIR": cfg.output_dir,
         "WORKER_IDLE_TIMEOUT_SECONDS": str(cfg.idle_timeout_seconds),
-        "WORKER_GRACEFUL_SHUTDOWN_SECONDS": str(graceful_shutdown_seconds(cfg)),
+        "WORKER_GRACEFUL_SHUTDOWN_SECONDS": str(
+            graceful_shutdown_seconds(cfg, shutdown_margin)
+        ),
     }
     if cfg.max_lifetime_seconds is not None:
         env["WORKER_MAX_LIFETIME_SECONDS"] = str(cfg.max_lifetime_seconds)

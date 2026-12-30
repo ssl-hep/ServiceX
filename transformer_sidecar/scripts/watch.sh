@@ -90,7 +90,7 @@ while [[ $nc_PID ]] ; do
     # explicitly instead.
     #
     # SCIENCE_LOG_CHUNKS=0 writes no chunks, for a pilot with no Vector to read and
-    # delete them (HTCondor's).
+    # delete them (HTCondor's, unless orchestrator.htcondor.vector is on).
     logs=("$path/abc.log")
     chunk=
     if [ "${SCIENCE_LOG_CHUNKS:-1}" != 0 ]; then
