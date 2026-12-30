@@ -87,10 +87,6 @@ data:
     {{- if .Values.agent.enabled }}
     # Offer a diagnosis of failed requests, by servicex-agent
     AGENT_ENABLED = True
-    {{- if .Values.agent.stub.enabled }}
-    # Its answers are canned, and the page says so
-    AGENT_STUB = True
-    {{- end }}
     {{- with .Values.agent.llm }}
     {{- if .baseUrl }}
     # For the page to say where the text goes

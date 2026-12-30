@@ -11,7 +11,7 @@ from servicex_agent.config import Settings
 def as_in_main():
     """What worker.main does first. Without it, the Agents SDK would upload its traces."""
     configure_logging("DEBUG")
-    start_tracing(Settings(stub=True))
+    start_tracing(Settings())
 
 
 @pytest.fixture

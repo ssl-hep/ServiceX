@@ -156,7 +156,6 @@ def running_agent(temporal, llm, log, **settings):
         # Whatever the developer's shell has set
         "MLFLOW_TRACKING_URI": "",
         "AGENT_MCP_SERVERS": "",
-        "AGENT_STUB": "",
         "AGENT_LLM_SEND": "minimal",
         **settings,
     }

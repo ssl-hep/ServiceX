@@ -129,7 +129,7 @@ after it was cut (`servicex.result_characters`, `servicex.result_characters_show
 | `AGENT_LLM_CALLS_PER_TURN` | `12` | Including attempts that fail |
 | `AGENT_TOKENS_PER_TURN` | `100000` | Input and output of all calls |
 | `AGENT_SECONDS_PER_TURN` | `300` | From 30 to 720 |
-| `AGENT_MCP_SERVERS` | | MCP servers for lookups, see above. Not with `AGENT_STUB` |
+| `AGENT_MCP_SERVERS` | | MCP servers for lookups, see above |
 | `AGENT_TOOL_RESULT_CHARS` | `20000` | What the model gets of one result, from 1000 to 100000 |
 | `MLFLOW_TRACKING_URI` | | MLflow for the prompt and the traces. Empty for neither |
 | `MLFLOW_EXPERIMENT_ID` | `0` | Gets the traces |
@@ -137,13 +137,10 @@ after it was cut (`servicex.result_characters`, `servicex.result_characters_show
 | `AGENT_PROMPT_NAME` | `servicex-diagnosis` | The prompt with tools. The other one is `<this>-no-tools` |
 | `AGENT_PROMPT_ALIAS` | `production` | |
 | `AGENT_VERSION` | | Goes into the traces |
-| `AGENT_STUB` | `false` | Instead of a language model, answer with canned text (`src/servicex_agent/stub.py`), for tests and for work on the page |
-| `AGENT_STUB_DELAY_SECONDS` | `2` | How long the stub takes to answer |
-| `AGENT_STUB_FAIL_ATTEMPTS` | `0` | How many attempts at each diagnosis fail before one works |
 
-It doesn't start without either a language model or the stub, or with both.
-
-In the stub's chat, `!slow` in a message adds 20 seconds, and `!fail` makes its first attempt fail.
+It doesn't start without a language model. To work on the page without a real one, run
+`poetry run python tests/scripted_llm.py <port> <log file>` and set `LLM_BASE_URL` to
+`http://127.0.0.1:<port>/v1`. `!fail` in a message makes its first attempt fail.
 
 ## Development
 

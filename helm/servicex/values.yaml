@@ -572,7 +572,7 @@ agent:
   pullPolicy: Always
   replicas: 1
   logLevel: INFO
-  # The language model. agent.enabled needs this, or the stub below.
+  # The language model. agent.enabled needs this.
   llm:
     # A Chat Completions endpoint, up to the "/v1". Without a login in it.
     baseUrl: null
@@ -629,13 +629,6 @@ agent:
     # Diagnoses that one user can start per hour, together with retries of failed answers.
     # With app.auth off, all users share these.
     diagnosesPerUserPerHour: 20
-  # Canned answers instead of a language model, to try out the page
-  stub:
-    enabled: false
-    # These make it slow, or make it fail
-    delaySeconds: 2
-    # How many attempts at each diagnosis fail before one works
-    failAttempts: 0
   resources: {}
   podAnnotations: {}
   nodeSelector: {}

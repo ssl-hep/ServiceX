@@ -190,16 +190,7 @@ class CheckedProvider(ModelProvider):
         return CheckedModel(self._provider.get_model(model_name))
 
 
-class NoModel(ModelProvider):
-    """For the stub. Without a provider, the plugin would call api.openai.com."""
-
-    def get_model(self, model_name: str | None) -> Model:
-        raise RuntimeError("No language model is configured")
-
-
 def _provider(settings: Settings) -> ModelProvider:
-    if settings.stub:
-        return NoModel()
     client = AsyncOpenAI(
         base_url=settings.llm_base_url,
         # `openai` insists on one. An endpoint without a key ignores it.
