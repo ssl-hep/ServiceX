@@ -36,7 +36,9 @@ def async_url(database_url: str) -> URL:
 def create_engine(settings: Settings) -> AsyncEngine:
     """One small pool per orchestrator replica (DB_POOL_SIZE + DB_MAX_OVERFLOW)."""
     if not settings.database_url:
-        raise ValueError("DATABASE_URL is not set")
+        raise DatabaseUnavailable(
+            "DATABASE_URL is not set; the orchestrator needs the ServiceX Postgres"
+        )
     return create_async_engine(
         async_url(settings.database_url),
         pool_size=settings.db_pool_size,

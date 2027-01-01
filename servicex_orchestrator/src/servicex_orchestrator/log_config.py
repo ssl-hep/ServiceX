@@ -10,7 +10,6 @@ Temporal context the SDK attaches to `workflow.logger` / `activity.logger` recor
 
 import json
 import logging
-import os
 import queue
 import re
 import traceback
@@ -23,10 +22,13 @@ from temporalio import activity, workflow
 COMPONENT = "servicex_orchestrator"
 
 # transform-<request_id>, transform-<request_id>-batch-<n>, pool-<request_id>.
-# dataset-<dataset_id> is shared by every request for the dataset, so it has none.
 _REQUEST_WORKFLOW_ID = re.compile(
     r"^(?:transform|pool)-(?P<request_id>.+?)(?:-batch-\d+)?$"
 )
+
+# The lookup, which every request for the dataset shares, so it has no request id. Its
+# records are keyed on the dataset, like the DID finders' own logs.
+_DATASET_WORKFLOW_ID = re.compile(r"^dataset-(?P<dataset_id>\d+)$")
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` (or
 # from a filter) and goes into the `extra` JSON column.
@@ -43,6 +45,11 @@ def request_id_from_workflow_id(workflow_id: Optional[str]) -> Optional[str]:
         return None
     match = _REQUEST_WORKFLOW_ID.match(workflow_id)
     return match.group("request_id") if match else None
+
+
+def dataset_id_from_workflow_id(workflow_id: Optional[str]) -> Optional[int]:
+    match = _DATASET_WORKFLOW_ID.match(workflow_id or "")
+    return int(match.group("dataset_id")) if match else None
 
 
 class RequestContextFilter(logging.Filter):
@@ -67,8 +74,8 @@ class RequestContextFilter(logging.Filter):
         record.workflow_id = workflow_id
         if not getattr(record, "request_id", None):
             record.request_id = request_id_from_workflow_id(workflow_id)
-        if not hasattr(record, "dataset_id"):
-            record.dataset_id = None
+        if getattr(record, "dataset_id", None) is None:
+            record.dataset_id = dataset_id_from_workflow_id(workflow_id)
         record.context = f" [{workflow_id}]" if workflow_id else ""
         return True
 
@@ -132,7 +139,7 @@ def configure_logging(
     level: str,
     vector_host: Optional[str] = None,
     vector_port: Optional[int] = None,
-    instance: Optional[str] = None,
+    instance: str = "Unknown",
 ) -> Optional[QueueListener]:
     """Set up stdout logging and, if a Vector address is given, shipping to Vector.
 
@@ -161,9 +168,7 @@ def configure_logging(
         return None
 
     vector = JsonLinesSocketHandler(vector_host, int(vector_port))
-    vector.setFormatter(
-        VectorFormatter(instance or os.environ.get("INSTANCE_NAME", "Unknown"))
-    )
+    vector.setFormatter(VectorFormatter(instance))
 
     # The socket write happens on the listener's thread, so logging never blocks
     # the worker's event loop (or a workflow task) on the network.

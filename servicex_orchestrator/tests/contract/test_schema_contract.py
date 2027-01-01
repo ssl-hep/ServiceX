@@ -10,7 +10,6 @@ these. Skipped otherwise.
 - Everything else is refused: writes to app-owned columns, DELETE, DDL.
 """
 
-import os
 import uuid
 from datetime import datetime
 
@@ -18,10 +17,8 @@ import pytest
 from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
-from servicex_orchestrator.db.engine import async_url
+from pg_seed import HAS_DB
 from servicex_orchestrator.db.schema_check import check_schema, schema_revision
 from servicex_orchestrator.db.tables import (
     datasets,
@@ -30,86 +27,21 @@ from servicex_orchestrator.db.tables import (
     transform_result,
 )
 
-ADMIN_URL = os.environ.get("CONTRACT_ADMIN_URL")
-ORCHESTRATOR_URL = os.environ.get("CONTRACT_ORCHESTRATOR_URL")
-
-pytestmark = [
-    pytest.mark.contract,
-    pytest.mark.skipif(
-        not (ADMIN_URL and ORCHESTRATOR_URL),
-        reason="needs CONTRACT_ADMIN_URL and CONTRACT_ORCHESTRATOR_URL "
-        "(run scripts/schema-contract-test.sh)",
-    ),
-]
+pytestmark = [pytest.mark.contract, HAS_DB]
 
 INSUFFICIENT_PRIVILEGE = "42501"
 
 
-def _engine(url):
-    return create_async_engine(async_url(url), poolclass=NullPool)
-
-
 @pytest.fixture
-async def admin():
-    engine = _engine(ADMIN_URL)
-    yield engine
-    await engine.dispose()
-
-
-@pytest.fixture
-async def orchestrator():
-    engine = _engine(ORCHESTRATOR_URL)
-    yield engine
-    await engine.dispose()
-
-
-@pytest.fixture
-async def seeded(admin):
+async def seeded(seed):
     """A dataset with two files and a request on it, made the way the app makes them."""
-    request_id = str(uuid.uuid4())
-    async with admin.begin() as conn:
-        dataset_id = await conn.scalar(
-            text(
-                "INSERT INTO datasets (name, last_used, last_updated, did_finder, "
-                "lookup_status, stale, n_files) VALUES (:n, now(), now(), 'rucio', "
-                "'looking', false, 0) RETURNING id"
-            ),
-            {"n": f"rucio://contract:{request_id}"},
-        )
-        file_ids = [
-            await conn.scalar(
-                text(
-                    "INSERT INTO files (dataset_id, paths, file_key) "
-                    "VALUES (:d, :p, :k) RETURNING id"
-                ),
-                {"d": dataset_id, "p": f"root://se//f{i}.root", "k": f"contract:f{i}"},
-            )
-            for i in range(2)
-        ]
-        await conn.execute(
-            text(
-                "INSERT INTO requests (request_id, submit_time, did, did_id, "
-                "result_destination, result_format, files, files_completed, "
-                "files_failed, status, title) VALUES (:r, now(), :did, :d, "
-                "'object-store', 'parquet', 2, 0, 0, 'submitted', 'contract')"
-            ),
-            {"r": request_id, "did": f"rucio://contract:{request_id}", "d": dataset_id},
-        )
-    yield {"request_id": request_id, "dataset_id": dataset_id, "file_ids": file_ids}
-    async with admin.begin() as conn:
-        await conn.execute(
-            text("DELETE FROM transform_result WHERE request_id = :r"),
-            {"r": request_id},
-        )
-        await conn.execute(
-            text("DELETE FROM requests WHERE request_id = :r"), {"r": request_id}
-        )
-        await conn.execute(
-            text("DELETE FROM files WHERE dataset_id = :d"), {"d": dataset_id}
-        )
-        await conn.execute(
-            text("DELETE FROM datasets WHERE id = :d"), {"d": dataset_id}
-        )
+    dataset_id = await seed.dataset()
+    file_ids = await seed.files(dataset_id, ["contract:f0", "contract:f1"])
+    return {
+        "request_id": await seed.request(dataset_id, status="submitted"),
+        "dataset_id": dataset_id,
+        "file_ids": file_ids,
+    }
 
 
 async def _rolled_back(engine, statements):

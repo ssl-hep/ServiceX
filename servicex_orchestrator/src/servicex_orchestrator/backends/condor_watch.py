@@ -23,6 +23,8 @@ RUNNING = 2
 REMOVED = 3
 COMPLETED = 4
 HELD = 5
+TRANSFERRING_OUTPUT = 6
+SUSPENDED = 7
 # HoldReasonCode of a job whose input files are still being spooled
 SPOOLING_HOLD_CODE = 16
 

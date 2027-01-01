@@ -14,9 +14,7 @@ from fakes import FakeDatabase
 
 from servicex_orchestrator import db, worker
 from servicex_orchestrator.activities import StubPoolBackend, build_stubs
-from servicex_orchestrator.backends.condor_client import CondorError
-from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
-from servicex_orchestrator.backends.htcondor import HTCondorBackend
+from servicex_orchestrator.backends.base import BackendUnavailable
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import REQUEST_COMPLETE, TransformRequestInput
 from servicex_orchestrator.worker import build_worker, build_workers, connect, running
@@ -288,6 +286,9 @@ async def test_shutdown_while_waiting_for_temporal(monkeypatch, caplog):
 class _KubernetesLikeBackend:
     """Any backend but the stub one: _run leaves closing it to its owner."""
 
+    async def check_access(self):
+        pass
+
     def __getattr__(self, name):
         async def unused(*args, **kwargs):
             pytest.fail(f"{name} should not run")
@@ -401,25 +402,23 @@ def test_main_exits_1_on_a_database_check_failure(monkeypatch, caplog, error):
     assert "Orchestrator database check failed" in caplog.text
 
 
-def test_main_exits_1_when_the_schedd_refuses_us(monkeypatch, caplog):
+def test_main_exits_1_when_the_backend_refuses_us(monkeypatch, caplog):
     async def run(settings):
-        raise CondorError("denied")
+        raise BackendUnavailable("denied")
 
     _patch_main(monkeypatch, None, run)
     with pytest.raises(SystemExit) as exit_:
         worker.main()
     assert exit_.value.code == 1
-    assert "Orchestrator HTCondor check failed: denied" in caplog.text
+    assert "Orchestrator worker backend check failed: denied" in caplog.text
 
 
-async def test_the_schedd_is_checked_before_polling(monkeypatch):
+async def test_the_backend_is_checked_before_polling(monkeypatch):
     """A bad token ends the worker at start-up, not at its first launch."""
-    backend = HTCondorBackend(
-        HTCondorPilotConfig("cm", "schedd", "/token", "sidecar:1", "t:443", "servicex")
-    )
+    backend = StubPoolBackend()
 
     async def refuse():
-        raise CondorError("denied")
+        raise BackendUnavailable("denied")
 
     async def connect(settings):
         return None
@@ -431,7 +430,7 @@ async def test_the_schedd_is_checked_before_polling(monkeypatch):
     monkeypatch.setattr(worker, "connect", connect)
     monkeypatch.setattr(worker, "build_backend", lambda settings: backend)
     monkeypatch.setattr(worker, "build_workers", build_workers)
-    with pytest.raises(CondorError):
+    with pytest.raises(BackendUnavailable):
         await worker._run(Settings.from_env({}), None)
 
 

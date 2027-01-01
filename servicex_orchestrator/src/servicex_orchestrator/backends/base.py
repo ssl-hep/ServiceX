@@ -1,4 +1,4 @@
-"""The interface between the pool manager and whatever runs transformer pilots.
+"""The interface between the orchestrator and whatever runs transformer pilots.
 
 PoolManagerWorkflow only ever asks three things of a backend: how many of a
 request's pilots are still alive, to start some more, and to remove them all. The
@@ -6,7 +6,8 @@ request workflow also asks it to clean up what the request left behind. Kubernet
 Jobs (`kubernetes_job.py`) and HTCondor jobs (`htcondor.py`) implement it, with the same
 workflows (plan §4.4, §4.5).
 
-Every method must be idempotent: the activities that call them are retried.
+Those methods must be idempotent: the activities that call them are retried. The worker
+calls `check_access` once, before it takes any work.
 """
 
 from typing import Protocol
@@ -19,7 +20,16 @@ def pilot_job_name(request_id: str, generation: int, index: int) -> str:
     return f"transformer-{request_id}-{generation}-{index}"
 
 
+class BackendUnavailable(RuntimeError):
+    """What runs the pilots can't be reached, or refuses us."""
+
+
 class WorkerBackend(Protocol):
+    async def check_access(self) -> None:
+        """Raise BackendUnavailable if no pilot could be launched, so that a bad
+        credential ends the orchestrator at start-up and not at its first request."""
+        ...
+
     async def count_live_pilots(self, request_id: str) -> int:
         """Pilots of the request that haven't finished, pending ones included."""
         ...

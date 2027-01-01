@@ -23,6 +23,7 @@ from servicex_orchestrator.log_config import (
     RequestContextFilter,
     VectorFormatter,
     configure_logging,
+    dataset_id_from_workflow_id,
     request_id_from_workflow_id,
 )
 from servicex_orchestrator.models import TransformRequestInput, TransformRequestTuning
@@ -44,6 +45,19 @@ REQUEST_ID = "e13936e7-8a21-433e-8ff3-03c034335528"
 )
 def test_request_id_from_workflow_id(workflow_id, expected):
     assert request_id_from_workflow_id(workflow_id) == expected
+
+
+@pytest.mark.parametrize(
+    "workflow_id, expected",
+    [
+        ("dataset-42", 42),
+        ("dataset-03abbf65", None),
+        (f"transform-{REQUEST_ID}", None),
+        (None, None),
+    ],
+)
+def test_dataset_id_from_workflow_id(workflow_id, expected):
+    assert dataset_id_from_workflow_id(workflow_id) == expected
 
 
 def _record(**extra) -> logging.LogRecord:
@@ -267,7 +281,7 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
     # The shared lookup is keyed on the dataset, like the DID finders' logs.
     assert lookup
     assert {r.request_id for r in lookup} == {None}
-    assert {r.dataset_id for r in lookup if r.getMessage().startswith("STUB")} == {42}
+    assert {r.dataset_id for r in lookup} == {42}
     messages = [r.getMessage() for r in request]
     assert any(m.startswith("STUB cleanup_request") for m in messages)
     assert any(m.startswith("STUB transform_file") for m in messages)

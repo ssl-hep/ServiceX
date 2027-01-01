@@ -1,23 +1,15 @@
-"""Settings for transformer pilots on an HTCondor pool, read from a JSON file.
-
-Like `pod_config.py`: Helm renders the file (`<release>-orchestrator-transformer`
-ConfigMap) and the orchestrator reads it at start-up (`TRANSFORMER_CONFIG_FILE`).
-What depends on the pool is in the `htcondor` block, from `orchestrator.htcondor` in
-the values. The object-store credentials come from the orchestrator's environment.
+"""Settings for transformer pilots on an HTCondor pool: `pilot_settings.py`, plus what
+only HTCondor has. That is mostly in the file's `htcondor` block, from
+`orchestrator.htcondor` in the values.
 """
 
-import json
 import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from servicex_orchestrator.backends.pod_config import (
-    DEFAULT_SIDECAR_COMMAND,
-    ObjectStoreConfig,
-)
-from servicex_orchestrator.backends.xcache import VPSConfig
+from servicex_orchestrator.backends.pilot_settings import PilotSettings, given
 
 # The submit commands the backend sets itself, which `submit` must not override
 RESERVED_SUBMIT_COMMANDS = frozenset(
@@ -48,23 +40,16 @@ RESERVED_SUBMIT_COMMANDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class HTCondorPilotConfig:
+@dataclass(frozen=True, kw_only=True)
+class HTCondorPilotConfig(PilotSettings):
     collector: str
     schedd: str
     # The IDTOKEN, with READ and WRITE on the schedd. Read again for every call, so a
     # renewed one is picked up.
     token_file: str
-    sidecar_image: str
-    # Where the pilots reach Temporal from the worker nodes
-    temporal_address: str
-    temporal_namespace: str
     # Directory with the pilots' client certificate for an mTLS frontend (`tls.crt`,
-    # `tls.key`), and the file in it of the CA that signed the server's certificate.
-    # None: plaintext, and the system roots.
+    # `tls.key`, and the CA as `temporal_tls_ca_key`). None: plaintext.
     temporal_tls_dir: Optional[str] = None
-    temporal_tls_ca_key: Optional[str] = None
-    sidecar_command: tuple[str, ...] = DEFAULT_SIDECAR_COMMAND
     # Turns an image's name into what Apptainer runs. {image} is the name itself, and
     # {slug} the name with every `/`, `:` and `@` made `_`, for a file name.
     image_template: str = "docker://{image}"
@@ -96,24 +81,10 @@ class HTCondorPilotConfig:
     # How long a finished pilot stays in the queue. Its spool directory holds the
     # object store's credentials until then, so keep it short.
     finished_seconds: int = 600
-    # Time the pilot gets on condor_rm or eviction to finish the file in hand
-    termination_grace_period_seconds: int = 5 * 60
-    output_dir: str = "/servicex/output"
-    instance_name: str = "Unknown"
-    log_level: str = "INFO"
     # The grid proxy, as the orchestrator sees it. None for none.
     x509_proxy_file: Optional[str] = None
-    # Where the orchestrator mounts the volume of generated code
-    # (backends/generated_code.py)
+    # Always set: the orchestrator sends the code with the jobs
     generated_code_root: str = "/servicex/generated-code"
-    cache_prefix: Optional[str] = None
-    cache_vps: Optional[VPSConfig] = None
-    object_store: Optional[ObjectStoreConfig] = None
-    idle_timeout_seconds: int = 120
-    # None for no limit but the proxy's
-    max_lifetime_seconds: Optional[int] = None
-    # Backstop on how long a pilot runs
-    active_deadline_seconds: int = 24 * 60 * 60
 
     def __post_init__(self) -> None:
         if not re.search(r"\{(image|slug)\}", self.image_template):
@@ -142,38 +113,16 @@ class HTCondorPilotConfig:
         cls, data: Mapping[str, Any], env: Mapping[str, str] = os.environ
     ) -> "HTCondorPilotConfig":
         condor = data["htcondor"]
-        temporal = data["temporal"]
-        sidecar = data["sidecar"]
-        pilot = data.get("pilot") or {}
-        generated_code = data.get("generated_code") or {}
-
-        def given(source: Mapping[str, Any], **names: Any) -> dict[str, Any]:
-            """The settings the file has, converted; the rest keep their default."""
-            return {
-                name: convert(source[name])
-                for name, convert in names.items()
-                if source.get(name) is not None
-            }
-
         return cls(
+            **cls.shared_settings(data, env),
             collector=condor["collector"],
             schedd=condor["schedd"],
             token_file=condor["token_file"],
-            sidecar_image=sidecar["image"],
-            sidecar_command=tuple(sidecar.get("command") or DEFAULT_SIDECAR_COMMAND),
-            temporal_address=temporal["address"],
-            temporal_namespace=temporal["namespace"],
-            temporal_tls_dir=temporal.get("tls_dir") or None,
-            temporal_tls_ca_key=temporal.get("tls_ca_key") or None,
+            temporal_tls_dir=data["temporal"].get("tls_dir") or None,
             requirements=condor.get("requirements") or None,
             results_dir=condor.get("results_dir") or None,
             logs_dir=condor.get("logs_dir") or None,
             x509_proxy_file=data.get("x509_proxy_file") or None,
-            cache_prefix=data.get("cache_prefix") or None,
-            cache_vps=VPSConfig.from_dict(data.get("cache_vps")),
-            object_store=ObjectStoreConfig.from_dict(data.get("object_store"), env),
-            max_lifetime_seconds=int(pilot.get("max_lifetime_seconds") or 0) or None,
-            log_level=str(data.get("log_level") or "INFO").upper(),
             **given(
                 condor,
                 image_template=str,
@@ -190,18 +139,4 @@ class HTCondorPilotConfig:
                 finished_seconds=int,
                 termination_grace_period_seconds=int,
             ),
-            **given(data, output_dir=str, instance_name=str),
-            **given(pilot, idle_timeout_seconds=int, active_deadline_seconds=int),
-            **(
-                {"generated_code_root": generated_code["root"]}
-                if generated_code.get("root")
-                else {}
-            ),
         )
-
-    @classmethod
-    def from_file(
-        cls, path: str, env: Mapping[str, str] = os.environ
-    ) -> "HTCondorPilotConfig":
-        with open(path) as f:
-            return cls.from_dict(json.load(f), env)

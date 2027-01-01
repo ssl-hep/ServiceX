@@ -181,6 +181,9 @@ class StubPoolBackend:
         self._live_pilots: dict[str, int] = {}
         self._pilots: dict[str, Worker] = {}
 
+    async def check_access(self) -> None:
+        """Nothing to check: the stub pilots run in this process."""
+
     async def count_live_pilots(self, request_id: str) -> int:
         live = self._live_pilots.get(request_id, 0)
         activity.logger.info(

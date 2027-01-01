@@ -1,6 +1,6 @@
-"""Fixtures for tests that run the orchestrator's DB activities on a real Postgres.
-Without CONTRACT_ADMIN_URL and CONTRACT_ORCHESTRATOR_URL every test here is skipped
-(see pg_seed.NEEDS_DB)."""
+"""Fixtures for tests on a real Postgres (tests/db, tests/contract). Without
+CONTRACT_ADMIN_URL and CONTRACT_ORCHESTRATOR_URL those are skipped (see
+pg_seed.HAS_DB)."""
 
 import pytest
 

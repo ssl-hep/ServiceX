@@ -14,7 +14,6 @@ from servicex_orchestrator.db import (
 )
 from servicex_orchestrator.db.engine import async_url
 from servicex_orchestrator.db.schema_check import DbColumn, compare
-from servicex_orchestrator.worker import open_database
 
 
 def test_database_settings():
@@ -188,8 +187,3 @@ async def test_startup_check_reports_unreachable_database():
         await engine.dispose()
     assert "orch@127.0.0.1:1/servicex" in str(err.value)
     assert "hunter2" not in str(err.value)
-
-
-async def test_open_database_requires_url():
-    with pytest.raises(DatabaseUnavailable, match="DATABASE_URL is not set"):
-        await open_database(Settings.from_env({}))

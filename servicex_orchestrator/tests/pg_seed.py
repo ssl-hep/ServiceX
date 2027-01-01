@@ -1,5 +1,5 @@
 """Seeding a Postgres migrated by the app, for the tests that need one (tests/db,
-tests/e2e). They need the database scripts/schema-contract-test.sh (or
+tests/contract, tests/e2e). They need the database scripts/schema-contract-test.sh (or
 lookup-e2e-test.sh) sets up, with the orchestrator role, named by CONTRACT_ADMIN_URL
 and CONTRACT_ORCHESTRATOR_URL.
 """
@@ -18,16 +18,13 @@ from servicex_orchestrator.db.engine import async_url
 ADMIN_URL = os.environ.get("CONTRACT_ADMIN_URL")
 ORCHESTRATOR_URL = os.environ.get("CONTRACT_ORCHESTRATOR_URL")
 
-
-# Test modules that need the database start with `pytestmark = NEEDS_DB`.
-NEEDS_DB = [
-    pytest.mark.db,
-    pytest.mark.skipif(
-        not (ADMIN_URL and ORCHESTRATOR_URL),
-        reason="needs CONTRACT_ADMIN_URL and CONTRACT_ORCHESTRATOR_URL "
-        "(run scripts/schema-contract-test.sh)",
-    ),
-]
+HAS_DB = pytest.mark.skipif(
+    not (ADMIN_URL and ORCHESTRATOR_URL),
+    reason="needs CONTRACT_ADMIN_URL and CONTRACT_ORCHESTRATOR_URL "
+    "(run scripts/schema-contract-test.sh)",
+)
+# Test modules in tests/db start with `pytestmark = NEEDS_DB`.
+NEEDS_DB = [pytest.mark.db, HAS_DB]
 
 
 # The app's upsert of DID-finder files (PUT .../<dataset_id>/files), in SQL.

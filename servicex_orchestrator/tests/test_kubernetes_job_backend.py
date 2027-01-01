@@ -12,10 +12,8 @@ from servicex_orchestrator.backends.kubernetes_job import (
     build_pilot_job,
     is_live,
 )
-from servicex_orchestrator.backends.pod_config import (
-    DEFAULT_SIDECAR_COMMAND,
-    TransformerPodConfig,
-)
+from servicex_orchestrator.backends.pilot_settings import DEFAULT_SIDECAR_COMMAND
+from servicex_orchestrator.backends.pod_config import TransformerPodConfig
 from servicex_orchestrator.backends.xcache import (
     DEFAULT_LIVENESS_URL,
     CachePrefixSource,
@@ -457,16 +455,13 @@ def test_custom_sidecar_command():
 # ----- backend --------------------------------------------------------------------
 
 
-def _job_with(*conditions: tuple[str, str]) -> client.V1Job:
-    return client.V1Job(
-        status=client.V1JobStatus(
-            conditions=[client.V1JobCondition(type=t, status=s) for t, s in conditions]
-        )
-    )
+def _job_with(*conditions: tuple[str, str]) -> dict:
+    return {"status": {"conditions": [{"type": t, "status": s} for t, s in conditions]}}
 
 
 def test_is_live():
-    assert is_live(client.V1Job())
+    assert is_live({})
+    assert is_live({"status": {}})
     assert is_live(_job_with())
     assert is_live(_job_with(("Suspended", "True")))
     assert is_live(_job_with(("Complete", "False")))
@@ -488,9 +483,10 @@ class FakeBatch:
         self.created.append((namespace, body.metadata.name))
         self.bodies.append(body)
 
-    def list_namespaced_job(self, namespace, label_selector):
+    def list_namespaced_job(self, namespace, label_selector, _preload_content):
+        assert not _preload_content
         self.calls.append(("list", namespace, label_selector))
-        return SimpleNamespace(items=self.jobs)
+        return SimpleNamespace(data=json.dumps({"items": self.jobs}).encode())
 
     def delete_collection_namespaced_job(
         self, namespace, label_selector, propagation_policy
@@ -570,7 +566,7 @@ async def test_count_live_pilots_skips_finished_jobs():
             _job_with(),
             _job_with(("Complete", "True")),
             _job_with(("Failed", "True")),
-            client.V1Job(),
+            {"status": {}},
         ]
     )
     backend = KubernetesJobBackend(_config(), batch)

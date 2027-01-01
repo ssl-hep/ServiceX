@@ -168,10 +168,12 @@ class FileActivities:
             transform_result.c.file_id == r.file_id,
             transform_result.c.request_id == input.request_id,
         )
+        # Reads the old row and writes the new one in one round trip, since results
+        # queue on the lock meanwhile: a query doesn't see what its own CTEs write.
+        replace = previous.add_cte(upsert.cte("written"))
         async with self.engine.begin() as conn:
             request_status = (await conn.execute(lock)).scalar_one_or_none()
-            before = (await conn.execute(previous)).one_or_none()
-            await conn.execute(upsert)
+            before = (await conn.execute(replace)).one_or_none()
             if request_status in NOT_FINISHED:
                 await self._count(conn, input.request_id, before, r)
 

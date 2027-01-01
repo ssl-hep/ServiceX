@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 from datetime import timedelta
 
 from temporalio import workflow
@@ -82,15 +83,7 @@ class PoolManagerWorkflow:
             raise
 
         await workflow.wait_condition(workflow.all_handlers_finished)
-        workflow.continue_as_new(
-            PoolInput(
-                spec=input.spec,
-                max_workers=input.max_workers,
-                reconcile_seconds=input.reconcile_seconds,
-                max_iterations=input.max_iterations,
-                state=PoolState(self._outstanding, self._generation, self._backlog_seq),
-            )
-        )
+        workflow.continue_as_new(dataclasses.replace(input, state=self.state()))
 
     async def _reconcile(self, input: PoolInput) -> None:
         # Pending pilots count as live, so a full cluster doesn't make us pile on Jobs.

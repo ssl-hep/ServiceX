@@ -10,7 +10,6 @@ from servicex_orchestrator.activities.request_status import RequestActivities
 from servicex_orchestrator.activities.stubs import StubActivities, StubPoolBackend
 from servicex_orchestrator.backends.base import WorkerBackend
 from servicex_orchestrator.config import (
-    HTCONDOR_BACKEND,
     KUBERNETES_BACKEND,
     STUB_BACKEND,
     WORKER_BACKENDS,
@@ -30,13 +29,18 @@ def build_backend(settings: Settings) -> WorkerBackend:
     so a misconfigured orchestrator fails at start-up, not on its first request."""
     if settings.worker_backend == STUB_BACKEND:
         return StubPoolBackend(build_stubs(settings))
+    if settings.worker_backend not in WORKER_BACKENDS:
+        raise ValueError(
+            f"Unknown WORKER_BACKEND {settings.worker_backend!r}; "
+            f"expected one of {', '.join(WORKER_BACKENDS)}"
+        )
+    if not settings.transformer_config_file:
+        raise ValueError(
+            f"WORKER_BACKEND={settings.worker_backend} needs TRANSFORMER_CONFIG_FILE, "
+            "the pilots' settings"
+        )
+    # Each is imported only when it is used: neither needs the other's client
     if settings.worker_backend == KUBERNETES_BACKEND:
-        if not settings.transformer_config_file:
-            raise ValueError(
-                "WORKER_BACKEND=kubernetes needs TRANSFORMER_CONFIG_FILE, the "
-                "transformer pod settings"
-            )
-        # Imported here so the stub setup never needs a kube config
         from servicex_orchestrator.backends.kubernetes_job import (
             KubernetesJobBackend,
             load_kube_config,
@@ -46,21 +50,12 @@ def build_backend(settings: Settings) -> WorkerBackend:
         cfg = TransformerPodConfig.from_file(settings.transformer_config_file)
         load_kube_config()
         return KubernetesJobBackend(cfg)
-    if settings.worker_backend == HTCONDOR_BACKEND:
-        if not settings.transformer_config_file:
-            raise ValueError(
-                "WORKER_BACKEND=htcondor needs TRANSFORMER_CONFIG_FILE, the pool and "
-                "pilot settings"
-            )
-        from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
-        from servicex_orchestrator.backends.htcondor import HTCondorBackend
 
-        return HTCondorBackend(
-            HTCondorPilotConfig.from_file(settings.transformer_config_file)
-        )
-    raise ValueError(
-        f"Unknown WORKER_BACKEND {settings.worker_backend!r}; "
-        f"expected one of {', '.join(WORKER_BACKENDS)}"
+    from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
+    from servicex_orchestrator.backends.htcondor import HTCondorBackend
+
+    return HTCondorBackend(
+        HTCondorPilotConfig.from_file(settings.transformer_config_file)
     )
 
 
