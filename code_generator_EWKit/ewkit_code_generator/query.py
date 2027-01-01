@@ -65,8 +65,10 @@ class EWKitQuery:
 
     def _check(self) -> None:
         def require(name: str, *types: type) -> None:
-            # Not isinstance: True is an int
-            if type(getattr(self, name)) not in types:
+            value = getattr(self, name)
+            # True is an int too
+            is_bool = isinstance(value, bool) and bool not in types
+            if is_bool or not isinstance(value, types):
                 expected = " or ".join(
                     "null" if t is type(None) else t.__name__ for t in types
                 )
