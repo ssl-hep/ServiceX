@@ -242,6 +242,27 @@ codeGen:
     affinity: {}
     podAnnotations: {}
 
+  # EWKit, CP Algorithms ntuples for EW SUSY. Off, because there is no public science image:
+  # build one and set its name here, or have each request name its own
+  ewkit:
+    enabled: false
+    image: sslhep/servicex_code_gen_ewkit
+    pullPolicy: Always
+    tag: develop
+    defaultScienceContainerImage: sslhep/ewkit
+    defaultScienceContainerTag: develop
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    podAnnotations: {}
+
 didFinder:
   CERNOpenData:
     enabled: true

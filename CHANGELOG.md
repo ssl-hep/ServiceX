@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Unreleased
 
 ### Added
+- A code generator for EWKit, which makes ntuples for EW SUSY analyses with the ATLAS CP Algorithms
+  (`codeGen.ewkit`, off by default, as it has no public science image). A request sends the
+  analysis's YAML config. It adds the `servicex_code_gen_ewkit` image.
 - Transformer pilots can reach Temporal over mTLS, at their own address
   (`orchestrator.pilot.temporal`), and can retire at a maximum age without losing the file they
   hold (`orchestrator.pilot.maxLifetimeSeconds`, off by default). HTCondor pilots use both.
