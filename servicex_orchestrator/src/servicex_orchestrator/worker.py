@@ -2,7 +2,6 @@ import asyncio
 import logging
 import signal
 from datetime import timedelta
-from typing import Optional
 
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 from temporalio.client import Client
@@ -11,7 +10,13 @@ from temporalio.worker import Worker
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from servicex_orchestrator import db
-from servicex_orchestrator.activities import build_activities, build_backend
+from servicex_orchestrator.activities import (
+    PoolActivities,
+    build_backend,
+    build_db_activities,
+    ping,
+    start_dataset_lookup,
+)
 from servicex_orchestrator.backends.base import BackendUnavailable, WorkerBackend
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.log_config import configure_logging
@@ -66,21 +71,21 @@ GRACEFUL_SHUTDOWN = timedelta(seconds=20)
 def build_worker(
     client: Client,
     settings: Settings,
-    engine: Optional[AsyncEngine] = None,
-    *,
-    db_activities: Optional[list] = None,
-    backend: Optional[WorkerBackend] = None,
+    db_activities: list,
+    backend: WorkerBackend,
 ) -> Worker:
-    """The orchestrator's own worker. `db_activities` replaces the activities built
-    on `engine` (tests pass in-memory fakes); one of the two is needed. The pool
-    activities run on `backend`, or the one the settings name."""
+    """The orchestrator's own worker. `db_activities` are those of
+    `build_db_activities`, or in tests their in-memory fakes."""
     return Worker(
         client,
         task_queue=settings.task_queue,
         workflows=WORKFLOWS,
-        activities=build_activities(
-            settings, engine, db_activities=db_activities, backend=backend
-        ),
+        activities=[
+            ping,
+            *db_activities,
+            start_dataset_lookup,
+            *PoolActivities(backend, settings.max_total_workers).all(),
+        ],
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
     )
 
@@ -136,7 +141,7 @@ async def _run(settings: Settings, engine: AsyncEngine) -> None:
 
     backend = build_backend(settings)
     await backend.check_access()
-    worker = build_worker(client, settings, engine, backend=backend)
+    worker = build_worker(client, settings, build_db_activities(engine), backend)
     logger.info(
         "Polling task queue %r in namespace %r at %s",
         worker.task_queue,

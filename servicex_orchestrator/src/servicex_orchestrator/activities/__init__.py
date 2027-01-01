@@ -1,5 +1,3 @@
-from typing import Optional
-
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from servicex_orchestrator.activities.datasets import DatasetActivities
@@ -60,40 +58,12 @@ def build_db_activities(engine: AsyncEngine) -> list:
     ]
 
 
-def build_activities(
-    settings: Settings,
-    engine: Optional[AsyncEngine] = None,
-    *,
-    db_activities: Optional[list] = None,
-    backend: Optional[WorkerBackend] = None,
-) -> list:
-    """Every activity the orchestrator's own queue serves.
-
-    The DB activities are built on `engine` (the ServiceX Postgres pool) unless
-    `db_activities` is given, as tests do with in-memory fakes. The pool activities
-    run on `backend`, or the one `settings.worker_backend` names.
-    """
-    if db_activities is None:
-        if engine is None:
-            raise ValueError("build_activities needs a database engine")
-        db_activities = build_db_activities(engine)
-    if backend is None:
-        backend = build_backend(settings)
-    return [
-        ping,
-        *db_activities,
-        start_dataset_lookup,
-        *PoolActivities(backend, settings.max_total_workers).all(),
-    ]
-
-
 __all__ = [
     "DatasetActivities",
     "DiagnosisActivities",
     "FileActivities",
     "PoolActivities",
     "RequestActivities",
-    "build_activities",
     "build_backend",
     "build_db_activities",
     "ping",

@@ -60,7 +60,7 @@ async def test_the_worker_serves_a_whole_request():
     """With a DID finder and pilots, it has every activity that a request needs."""
     async with await WorkflowEnvironment.start_time_skipping() as env:
         settings = _settings(env)
-        stubs = StubActivities(stub_files=3, stub_delay=0.0)
+        stubs = StubActivities(stub_files=3)
         request_id = str(uuid.uuid4())
         async with (
             build_worker(

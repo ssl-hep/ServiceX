@@ -18,6 +18,7 @@ from temporalio.testing import WorkflowEnvironment
 
 from pg_seed import ADMIN_URL, ORCHESTRATOR_URL, Seeder, engine
 from processes import native, process, servicex_app, wait_for_log
+from servicex_orchestrator.activities import build_db_activities
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import (
     REQUEST_COMPLETE,
@@ -26,7 +27,7 @@ from servicex_orchestrator.models import (
 )
 from servicex_orchestrator.worker import build_worker
 from servicex_orchestrator.workflows import TransformRequestWorkflow
-from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubActivities, StubPoolBackend
+from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubPoolBackend
 
 APP_DIR = os.environ.get("E2E_APP_DIR")
 LIB_DIR = os.environ.get("DID_FINDER_LIB_DIR")
@@ -88,8 +89,9 @@ async def task_queue(temporal):
         task_queue=f"e2e-{uuid.uuid4()}",
         log_level="INFO",
     )
-    backend = StubPoolBackend(StubActivities(stub_delay=0.0))
-    async with build_worker(temporal.client, settings, orchestrator, backend=backend):
+    async with build_worker(
+        temporal.client, settings, build_db_activities(orchestrator), StubPoolBackend()
+    ):
         yield settings.task_queue
     await orchestrator.dispose()
 

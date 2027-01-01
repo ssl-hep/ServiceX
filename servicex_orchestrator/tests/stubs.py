@@ -1,10 +1,10 @@
 """A stand-in DID finder and transformer pilots, for tests that run whole requests.
 
-Each logs what the real one would do and returns plausible fake data. `StubActivities`
-has the two activities that other programs serve: `lookup_dataset` (the DID finders) and
-`transform_file` (the transformer sidecar). `StubPoolBackend` is a WorkerBackend: in place
-of pilot Jobs it runs a pilot in this process, which serves the stub `transform_file` on
-the request's `transform-<request_id>` queue.
+They return plausible fake data. `StubActivities` has the two activities that other
+programs serve: `lookup_dataset` (the DID finders) and `transform_file` (the transformer
+sidecar). `StubPoolBackend` is a WorkerBackend: in place of pilot Jobs it runs a pilot in
+this process, which serves the stub `transform_file` on the request's
+`transform-<request_id>` queue.
 
 The fake dataset has `stub_files` files with ids 1..stub_files, whatever the DID.
 """
@@ -18,7 +18,6 @@ from typing import Optional
 from temporalio import activity
 from temporalio.worker import Worker
 
-from servicex_orchestrator.backends.base import pilot_job_name
 from servicex_orchestrator.config import transform_task_queue
 from servicex_orchestrator.models import (
     FILE_SUCCESS,
@@ -38,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 class StubActivities:
-    def __init__(self, stub_files: int = 25, stub_delay: float = 0.5):
+    def __init__(self, stub_files: int = 25, stub_delay: float = 0.0):
         self.stub_files = stub_files
         self.stub_delay = stub_delay
 
@@ -61,7 +60,6 @@ class StubActivities:
                 input.did_scheme,
                 input.did,
                 input.dataset_id,
-                extra={"dataset_id": input.dataset_id},
             )
             written += chunk
             activity.heartbeat({"files_written": written})
@@ -69,8 +67,8 @@ class StubActivities:
         return LookupSummary(
             n_files=written,
             max_file_id=written,
-            size_bytes=written * 1_000_000,
-            events=written * 10_000,
+            size_bytes=written * STUB_FILE_BYTES,
+            events=written * STUB_FILE_EVENTS,
         )
 
     # ----- transform worker ------------------------------------------------------
@@ -123,26 +121,12 @@ class StubPoolBackend:
         self._pilots: dict[str, Worker] = {}
 
     async def check_access(self) -> None:
-        """Nothing to check: the stub pilots run in this process."""
+        pass
 
     async def count_live_pilots(self, request_id: str) -> int:
-        live = self._live_pilots.get(request_id, 0)
-        activity.logger.info(
-            "STUB count_live_pilots: would count Jobs labelled "
-            "servicex/request-id=%s that are not Complete/Failed: %d",
-            request_id,
-            live,
-        )
-        return live
+        return self._live_pilots.get(request_id, 0)
 
     async def launch_pilots(self, spec: PoolSpec, count: int, generation: int) -> None:
-        names = [pilot_job_name(spec.request_id, generation, i) for i in range(count)]
-        activity.logger.info(
-            "STUB launch_pilots: would create Jobs %s running %s "
-            "(AlreadyExists counts as success)",
-            names,
-            spec.image,
-        )
         self._live_pilots[spec.request_id] = (
             self._live_pilots.get(spec.request_id, 0) + count
         )
@@ -150,32 +134,20 @@ class StubPoolBackend:
             self._start_pilot(spec.request_id)
 
     async def delete_pool(self, request_id: str) -> None:
-        activity.logger.info(
-            "STUB delete_pool: would delete every Job labelled "
-            "servicex/request-id=%s (propagation Background)",
-            request_id,
-        )
         self._live_pilots.pop(request_id, None)
         await self._stop_pilot(request_id)
 
     async def cleanup_request(self, request_id: str) -> None:
-        activity.logger.info(
-            "STUB cleanup_request: would delete the generated-code directory and "
-            "leftover transformer Jobs of request %s",
-            request_id,
-        )
-        self._live_pilots.pop(request_id, None)
-        await self._stop_pilot(request_id)
+        await self.delete_pool(request_id)
 
     async def close(self) -> None:
         """Stop every stub pilot."""
         await asyncio.gather(*(self._stop_pilot(r) for r in list(self._pilots)))
 
     def _start_pilot(self, request_id: str) -> None:
-        task_queue = transform_task_queue(request_id)
         worker = Worker(
             activity.client(),
-            task_queue=task_queue,
+            task_queue=transform_task_queue(request_id),
             activities=[self.stubs.transform_file],
             graceful_shutdown_timeout=timedelta(seconds=5),
         )
@@ -184,7 +156,6 @@ class StubPoolBackend:
         # delete_pool, cleanup_request or close stops it.
         task = asyncio.create_task(worker.run(), name=f"stub-pilot-{request_id}")
         task.add_done_callback(_log_pilot_exit)
-        activity.logger.info("STUB pilot polling %s in this process", task_queue)
 
     async def _stop_pilot(self, request_id: str) -> None:
         worker = self._pilots.pop(request_id, None)

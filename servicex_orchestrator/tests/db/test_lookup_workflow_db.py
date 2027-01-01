@@ -8,6 +8,7 @@ finishing the request are real.
 """
 
 import contextlib
+import dataclasses
 import uuid
 
 import pytest
@@ -17,13 +18,8 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from pg_seed import NEEDS_DB
-from servicex_orchestrator.activities import (
-    PoolActivities,
-    build_db_activities,
-    ping,
-    start_dataset_lookup,
-)
-from servicex_orchestrator.config import did_finder_task_queue
+from servicex_orchestrator.activities import build_db_activities
+from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.models import (
     AUTH_FAILED,
     BAD_DID,
@@ -40,8 +36,9 @@ from servicex_orchestrator.models import (
     TransformRequestInput,
     TransformRequestTuning,
 )
-from servicex_orchestrator.workflows import WORKFLOWS, TransformRequestWorkflow
-from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubActivities, StubPoolBackend
+from servicex_orchestrator.worker import build_worker
+from servicex_orchestrator.workflows import TransformRequestWorkflow
+from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubPoolBackend
 
 pytestmark = NEEDS_DB
 
@@ -101,18 +98,10 @@ async def env():
 @contextlib.asynccontextmanager
 async def _workers(env, orchestrator, finder):
     task_queue = f"test-{uuid.uuid4()}"
-    backend = StubPoolBackend(StubActivities(stub_delay=0.0))
+    settings = dataclasses.replace(Settings.from_env({}), task_queue=task_queue)
     workers = [
-        Worker(
-            env.client,
-            task_queue=task_queue,
-            workflows=WORKFLOWS,
-            activities=[
-                ping,
-                *build_db_activities(orchestrator),
-                start_dataset_lookup,
-                *PoolActivities(backend).all(),
-            ],
+        build_worker(
+            env.client, settings, build_db_activities(orchestrator), StubPoolBackend()
         ),
         Worker(
             env.client,

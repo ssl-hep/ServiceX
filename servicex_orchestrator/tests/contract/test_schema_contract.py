@@ -36,25 +36,15 @@ INSUFFICIENT_PRIVILEGE = "42501"
 
 @pytest.fixture
 async def seeded(seed):
-    """A dataset with two files and a request on it, made the way the app makes them."""
+    """A dataset with two files, and a request on it with a diagnosis."""
     dataset_id = await seed.dataset()
     file_ids = await seed.files(dataset_id, ["contract:f0", "contract:f1"])
     request_id = await seed.request(dataset_id, status="submitted")
-    async with seed.admin.begin() as conn:
-        # Deleted along with its request
-        diagnosis_id = await conn.scalar(
-            text(
-                "INSERT INTO diagnoses (request_id, issue, context, turn, attempt, "
-                "created_at) VALUES (:r, 'does_not_exist', '{}', 0, 1, now()) "
-                "RETURNING id"
-            ),
-            {"r": request_id},
-        )
     return {
         "request_id": request_id,
         "dataset_id": dataset_id,
         "file_ids": file_ids,
-        "diagnosis_id": diagnosis_id,
+        "diagnosis_id": await seed.diagnosis(request_id),
     }
 
 
@@ -214,7 +204,7 @@ async def test_reads_a_diagnosis_and_saves_its_reply(orchestrator, seeded):
             ),
         ],
     )
-    assert results[0].one().context == {}
+    assert results[0].one().context == {"error": "no such dataset"}
     [message] = results[-1].all()
     assert (message.attempt, message.status, message.content) == (
         2,

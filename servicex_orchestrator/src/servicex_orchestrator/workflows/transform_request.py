@@ -321,8 +321,7 @@ class TransformRequestWorkflow:
                 s.files_failed += result.files_failed
                 s.total_events += result.events
                 s.total_bytes += result.bytes
-                # TODO: fail fast (plan §7) when code errors pile up. The stubs
-                # never fail.
+                # TODO: fail fast on the first code error (plan §7.2)
             except ChildWorkflowError as err:
                 # Should not happen: the batch records every file. Count the batch
                 # as failed so the request still finishes.

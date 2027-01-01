@@ -32,6 +32,7 @@ from temporalio.worker import Worker
 
 from pg_seed import ADMIN_URL, ORCHESTRATOR_URL, Seeder, engine
 from processes import free_port, process, servicex_app, wait_for_log, wait_for_port
+from servicex_orchestrator.activities import build_db_activities
 from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.models import LookupInput, TransformRequestInput
 from servicex_orchestrator.worker import build_worker
@@ -218,7 +219,9 @@ async def orchestrator(temporal):
     )
     async with (
         # The lookup fails, so there is nothing for its pilots to transform
-        build_worker(temporal.client, settings, database, backend=StubPoolBackend()),
+        build_worker(
+            temporal.client, settings, build_db_activities(database), StubPoolBackend()
+        ),
         Worker(
             temporal.client,
             task_queue=did_finder_task_queue("rucio"),
