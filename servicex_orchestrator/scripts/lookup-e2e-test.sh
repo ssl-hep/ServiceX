@@ -2,7 +2,7 @@
 # Dataset lookup end to end on a throwaway Postgres: the real app (Temporal mode,
 # `flask run`), the real orchestrator worker and the real DIDFinderWorker from a
 # ServiceX_DID_Finder_lib checkout, driven by tests/e2e against a local Temporal dev
-# server. Transforms are still stubs.
+# server. Transforms are the stubs of tests/stubs.py.
 #
 #  1. Starts a throwaway Postgres 14 in docker, migrates it, creates the role.
 #  2. Runs `pytest -m e2e tests/e2e`, which starts Temporal, the app and the finder.

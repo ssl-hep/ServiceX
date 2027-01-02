@@ -66,10 +66,6 @@ spec:
             value: {{ .Values.orchestrator.database.poolSize | quote }}
           - name: DB_MAX_OVERFLOW
             value: {{ .Values.orchestrator.database.maxOverflow | quote }}
-          {{- with .Values.orchestrator.stubDidFinderSchemes }}
-          - name: STUB_DID_FINDER_SCHEMES
-            value: {{ join "," . | quote }}
-          {{- end }}
           {{- include "servicex.vector.env" . | trim | nindent 10 }}
           # What runs transformer pilots, and the pod settings for the kubernetes one
           - name: WORKER_BACKEND

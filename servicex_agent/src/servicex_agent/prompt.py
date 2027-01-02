@@ -61,7 +61,6 @@ class TurnSetup:
     """What the workflow needs of the settings. It ends up in Temporal's history, so no
     keys and no addresses."""
 
-    stub: bool = False
     model: str = ""
     send: str = MINIMAL
     limits: TurnLimits = field(default_factory=TurnLimits)
@@ -84,8 +83,6 @@ class Preparation:
     def prepare_turn(self, pinned: str | None) -> TurnSetup:
         """`pinned` is the prompt that the first answer of this chat used."""
         settings = self.settings
-        if settings.stub:
-            return TurnSetup(stub=True)
         setup = TurnSetup(
             model=settings.llm_model,
             send=settings.llm_send,

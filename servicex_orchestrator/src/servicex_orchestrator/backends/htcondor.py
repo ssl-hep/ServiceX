@@ -33,7 +33,14 @@ from servicex_orchestrator.backends.condor_client import CondorClient, CondorErr
 from servicex_orchestrator.backends.condor_config import HTCondorPilotConfig
 from servicex_orchestrator.backends.condor_watch import (
     ATTRIBUTES,
+    COMPLETED,
+    HELD,
+    IDLE,
+    REMOVED,
+    RUNNING,
     SPOOLING_HOLD_CODE,
+    SUSPENDED,
+    TRANSFERRING_OUTPUT,
     PilotWatcher,
     pilot_name,
 )
@@ -85,8 +92,7 @@ VECTOR_SHUTDOWN_MARGIN_SECONDS = 40
 # that 2 s are left for the copy of the log
 VECTOR_STOP_BY_SECONDS = VECTOR_SHUTDOWN_MARGIN_SECONDS - VECTOR_KILL_SECONDS - 2
 
-# Idle, running, held, transferring output, suspended
-LIVE_STATUSES = frozenset({1, 2, 5, 6, 7})
+LIVE_STATUSES = frozenset({IDLE, RUNNING, HELD, TRANSFERRING_OUTPUT, SUSPENDED})
 # A job whose input files are still being spooled is removed after this long, in case no
 # retried launch gets to it. Longer than a launch may take.
 SPOOLING_HOLD_SECONDS = 15 * 60
@@ -141,15 +147,15 @@ def build_submit(
 
     in_status = "(time() - EnteredCurrentStatus)"
     remove_when = [
-        f"JobStatus == 5 && {in_status} > ifThenElse("
+        f"JobStatus == {HELD} && {in_status} > ifThenElse("
         f"HoldReasonCode =?= {SPOOLING_HOLD_CODE}, "
         f"{SPOOLING_HOLD_SECONDS}, {cfg.hold_seconds})",
-        f"JobStatus == 2 && {in_status} > {cfg.active_deadline_seconds}",
+        f"JobStatus == {RUNNING} && {in_status} > {cfg.active_deadline_seconds}",
     ]
     if proxy_expires is not None:
         # Waited so long that it would retire as soon as it started
         retire_at = proxy_expires - PROXY_MARGIN_SECONDS
-        remove_when.append(f"JobStatus == 1 && time() > {retire_at}")
+        remove_when.append(f"JobStatus == {IDLE} && time() > {retire_at}")
 
     return {
         **{str(key): str(value) for key, value in cfg.submit.items()},
@@ -179,7 +185,8 @@ def build_submit(
         # Finished jobs stay for a while, so that a retried launch still finds them.
         # Always set: a spooled job otherwise stays for 10 days.
         "leave_in_queue": (
-            f"JobStatus == 4 && (time() - CompletionDate) < {cfg.finished_seconds}"
+            f"JobStatus == {COMPLETED} && "
+            f"(time() - CompletionDate) < {cfg.finished_seconds}"
         ),
         "+ServiceXRequestId": f'"{spec.request_id}"',
         "+ServiceXGeneration": str(int(generation)),
@@ -230,13 +237,13 @@ def write_job_files(
         proxy = Path(cfg.x509_proxy_file).read_bytes()
         proxy_expires = proxy_expiry(proxy)
         add(PROXY_FILE, proxy)
+    tls_files = []
     if cfg.temporal_tls_dir:
-        ca = [cfg.temporal_tls_ca_key] if cfg.temporal_tls_ca_key else []
-        for name in (*TLS_FILES, *ca):
+        tls_files += TLS_FILES
+        if cfg.temporal_tls_ca_key:
+            tls_files.append(cfg.temporal_tls_ca_key)
+        for name in tls_files:
             add(name, Path(cfg.temporal_tls_dir, name).read_bytes())
-        tls_files = [*TLS_FILES, *ca]
-    else:
-        tls_files = []
 
     margin = VECTOR_SHUTDOWN_MARGIN_SECONDS if cfg.vector else SHUTDOWN_MARGIN_SECONDS
     shared = {**shared_env(cfg), **cache_env(cache_prefix)}
@@ -347,6 +354,7 @@ class HTCondorBackend:
                 f"{self.cfg.schedd} can be reached, and that the token is valid there "
                 "and has READ and WRITE"
             ) from err
+        logger.info("Launching pilots on HTCondor schedd %s", self.cfg.schedd)
 
     async def count_live_pilots(self, request_id: str) -> int:
         jobs = await self.condor.query(request_constraint(request_id), ATTRIBUTES)
@@ -376,7 +384,9 @@ class HTCondorBackend:
         on hold without their files: remove them.
         """
         # Not the ones being removed
-        launched = request_constraint(request_id, generation) + " && JobStatus != 3"
+        launched = (
+            f"{request_constraint(request_id, generation)} && JobStatus != {REMOVED}"
+        )
         give_up = time.monotonic() + self.settle_seconds
         while True:
             jobs = await self.condor.query(launched, ["ClusterId", "StageInFinish"])

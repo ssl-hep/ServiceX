@@ -16,7 +16,11 @@ from cryptography.x509.oid import NameOID
 
 from servicex_orchestrator.activities import build_backend
 from servicex_orchestrator.backends import htcondor
-from servicex_orchestrator.backends.condor_client import CondorError
+from servicex_orchestrator.backends.condor_client import (
+    CALL_TIMEOUT_SECONDS,
+    SUBMIT_TIMEOUT_SECONDS,
+    CondorError,
+)
 from servicex_orchestrator.backends.condor_config import (
     CondorVectorConfig,
     HTCondorPilotConfig,
@@ -31,6 +35,7 @@ from servicex_orchestrator.backends.htcondor import (
 from servicex_orchestrator.backends.xcache import VPSConfig
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import PoolSpec
+from servicex_orchestrator.workflows import common
 
 REQUEST_ID = "0b2ad0c8-4e0e-4b5e-9d0c-6f4d8f3a1e2b"
 SCIENCE_IMAGE = "sslhep/servicex_science_image_combined_root:5.7.4-6.38.04"
@@ -680,3 +685,11 @@ async def test_check_access_uses_a_call_that_needs_write(backend, condor):
     with pytest.raises(CondorError):
         await backend.check_access()
     assert condor.queries == 0
+
+
+def test_the_deadlines_fit_in_the_activity_timeouts():
+    """An attempt is over, its client process killed, before Temporal starts the next."""
+    launch = common.LAUNCH_TIMEOUT.total_seconds()
+    assert SUBMIT_TIMEOUT_SECONDS < htcondor.LAUNCH_DEADLINE_SECONDS < launch
+    delete_pool = htcondor.LAST_LOOK_SECONDS + CALL_TIMEOUT_SECONDS
+    assert delete_pool < common.ORCHESTRATOR_TIMEOUT.total_seconds()

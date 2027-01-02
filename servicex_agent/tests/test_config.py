@@ -4,45 +4,32 @@ import pytest
 
 from servicex_agent.config import McpServer, Settings, SettingsError, TurnLimits
 
-STUB = {"AGENT_STUB": "true"}
+LLM = {"LLM_BASE_URL": "https://llm.example.com/v1", "LLM_MODEL": "glm"}
 
 
 def test_defaults():
-    assert Settings.from_env(STUB) == Settings(stub=True)
+    expected = Settings(llm_base_url=LLM["LLM_BASE_URL"], llm_model="glm")
+    assert Settings.from_env(LLM) == expected
     # A chart value that is left empty
-    assert Settings.from_env({**STUB, "AGENT_STUB_FAIL_ATTEMPTS": ""}) == Settings(
-        stub=True
-    )
+    assert Settings.from_env({**LLM, "AGENT_SECONDS_PER_TURN": ""}) == expected
 
 
 def test_from_env():
     settings = Settings.from_env(
         {
+            **LLM,
             "TEMPORAL_ADDRESS": "temporal:7233",
             "TEMPORAL_NAMESPACE": "servicex",
             "LOG_LEVEL": "debug",
-            "AGENT_STUB": "true",
-            "AGENT_STUB_DELAY_SECONDS": "0",
-            "AGENT_STUB_FAIL_ATTEMPTS": "2",
         }
     )
     assert settings == Settings(
         temporal_address="temporal:7233",
         temporal_namespace="servicex",
         log_level="DEBUG",
-        stub=True,
-        stub_delay_seconds=0.0,
-        stub_fail_attempts=2,
+        llm_base_url=LLM["LLM_BASE_URL"],
+        llm_model="glm",
     )
-
-
-@pytest.mark.parametrize("env", [{}, {"AGENT_STUB": "false"}, {"AGENT_STUB": ""}])
-def test_canned_answers_are_never_a_fallback(env):
-    with pytest.raises(SettingsError, match="Nothing to answer with"):
-        Settings.from_env(env)
-
-
-LLM = {"LLM_BASE_URL": "https://llm.example.com/v1", "LLM_MODEL": "glm"}
 
 
 def test_a_language_model():
@@ -75,7 +62,7 @@ def test_the_defaults_send_as_little_as_possible():
 @pytest.mark.parametrize(
     "env, says",
     [
-        ({**LLM, **STUB}, "not both"),
+        ({}, "Nothing to answer with"),
         ({"LLM_MODEL": "glm"}, "Nothing to answer with"),
         ({"LLM_BASE_URL": "https://x/v1"}, "Nothing to answer with"),
         ({**LLM, "LLM_BASE_URL": "llm.example.com"}, "LLM_BASE_URL must be"),
@@ -181,7 +168,6 @@ def test_mcp_servers():
         ({**LLM, "AGENT_MCP_SERVERS": "s3cret"}, "must be a JSON list"),
         ({**LLM, "AGENT_MCP_SERVERS": '["s3cret"]'}, "must be a JSON list"),
         ({**LLM, "AGENT_MCP_SERVERS": '{"name": "s3cret"}'}, "must be a JSON list"),
-        ({**mcp({}), **STUB, "LLM_BASE_URL": "", "LLM_MODEL": ""}, "looks nothing up"),
         (mcp({}, AGENT_TOOL_RESULT_CHARS="10"), "AGENT_TOOL_RESULT_CHARS"),
     ],
 )

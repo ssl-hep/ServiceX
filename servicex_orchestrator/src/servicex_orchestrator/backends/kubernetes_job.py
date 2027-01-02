@@ -16,6 +16,7 @@ ported here because the orchestrator doesn't import the app. The differences:
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from typing import Any, Optional
@@ -367,11 +368,12 @@ def build_pilot_job(
     )
 
 
-def is_live(job: client.V1Job) -> bool:
-    """Not finished. A Job whose pod is still Pending is live."""
-    conditions = (job.status and job.status.conditions) or []
+def is_live(job: Mapping[str, Any]) -> bool:
+    """Not finished. A Job whose pod is still Pending is live. `job` is the API's JSON."""
+    conditions = job.get("status", {}).get("conditions") or []
     return not any(
-        c.type in TERMINAL_JOB_CONDITIONS and c.status == "True" for c in conditions
+        c["type"] in TERMINAL_JOB_CONDITIONS and c["status"] == "True"
+        for c in conditions
     )
 
 
@@ -397,13 +399,22 @@ class KubernetesJobBackend:
             cfg.cache_prefix, cfg.cache_vps
         )
 
+    async def check_access(self) -> None:
+        """Nothing to check: `load_kube_config` found the credentials."""
+
     async def count_live_pilots(self, request_id: str) -> int:
-        jobs = await asyncio.to_thread(
-            self.batch_api.list_namespaced_job,
+        jobs = await asyncio.to_thread(self._list_jobs, request_id)
+        return sum(1 for job in jobs if is_live(job))
+
+    def _list_jobs(self, request_id: str) -> list[dict[str, Any]]:
+        """The request's Jobs as plain JSON. The client would build an object for every
+        part of them, which holds the GIL for about 2 ms a Job, on every reconcile."""
+        response = self.batch_api.list_namespaced_job(
             self.cfg.namespace,
             label_selector=request_selector(request_id),
+            _preload_content=False,
         )
-        return sum(1 for job in jobs.items if is_live(job))
+        return json.loads(response.data)["items"]
 
     async def launch_pilots(self, spec: PoolSpec, count: int, generation: int) -> None:
         # One lookup per launch; it may fetch the VPS liveness feed.

@@ -32,10 +32,12 @@ from temporalio.worker import Worker
 
 from pg_seed import ADMIN_URL, ORCHESTRATOR_URL, Seeder, engine
 from processes import free_port, process, servicex_app, wait_for_log, wait_for_port
+from servicex_orchestrator.activities import build_db_activities
 from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.models import LookupInput, TransformRequestInput
 from servicex_orchestrator.worker import build_worker
 from servicex_orchestrator.workflows import TransformRequestWorkflow
+from stubs import StubPoolBackend
 
 APP_DIR = os.environ.get("E2E_APP_DIR")
 AGENT_DIR = os.environ.get("E2E_AGENT_DIR")
@@ -156,7 +158,6 @@ def running_agent(temporal, llm, log, **settings):
         # Whatever the developer's shell has set
         "MLFLOW_TRACKING_URI": "",
         "AGENT_MCP_SERVERS": "",
-        "AGENT_STUB": "",
         "AGENT_LLM_SEND": "minimal",
         **settings,
     }
@@ -217,7 +218,10 @@ async def orchestrator(temporal):
         log_level="INFO",
     )
     async with (
-        build_worker(temporal.client, settings, database),
+        # The lookup fails, so there is nothing for its pilots to transform
+        build_worker(
+            temporal.client, settings, build_db_activities(database), StubPoolBackend()
+        ),
         Worker(
             temporal.client,
             task_queue=did_finder_task_queue("rucio"),

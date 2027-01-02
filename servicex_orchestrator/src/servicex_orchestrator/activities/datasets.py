@@ -59,6 +59,14 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _missing(dataset_id: int) -> ApplicationError:
+    return ApplicationError(
+        f"Dataset {dataset_id} does not exist",
+        type=DATASET_MISSING,
+        non_retryable=True,
+    )
+
+
 def _file_count(dataset_id: int):
     return (
         select(func.count())
@@ -96,11 +104,7 @@ class DatasetActivities:
         async with self.engine.connect() as conn:
             row = (await conn.execute(statement)).one_or_none()
         if row is None:
-            raise ApplicationError(
-                f"Dataset {dataset_id} does not exist",
-                type=DATASET_MISSING,
-                non_retryable=True,
-            )
+            raise _missing(dataset_id)
         if row.stale:
             # The app picked this row at submit, before it was marked stale (deleted).
             # Its files are kept, and the lookup is keyed on the row id, so this
@@ -157,10 +161,7 @@ class DatasetActivities:
         async with self.engine.begin() as conn:
             result = await conn.execute(statement)
         activity.logger.info(
-            "Dataset %s marked looking (%d row)",
-            dataset_id,
-            result.rowcount,
-            extra={"dataset_id": dataset_id},
+            "Dataset %s marked looking (%d row)", dataset_id, result.rowcount
         )
 
     @activity.defn
@@ -188,20 +189,14 @@ class DatasetActivities:
         )
         async with self.engine.begin() as conn:
             row = (await conn.execute(statement)).one_or_none()
-        extra = {"dataset_id": dataset_id}
         if row is None:
-            raise ApplicationError(
-                f"Dataset {dataset_id} does not exist",
-                type=DATASET_MISSING,
-                non_retryable=True,
-            )
+            raise _missing(dataset_id)
         activity.logger.info(
             "Dataset %s complete: %d files, %d bytes, %d events",
             dataset_id,
             row.n_files,
             row.size,
             row.events,
-            extra=extra,
         )
         if (row.n_files, row.size, row.events) != (
             summary.n_files,
@@ -219,14 +214,12 @@ class DatasetActivities:
                 row.n_files,
                 row.size,
                 row.events,
-                extra=extra,
             )
 
     @activity.defn
     async def mark_dataset_failed(self, input: MarkDatasetFailedInput) -> None:
         """Record a failed lookup and why. The full message also goes to the dataset's
         log records."""
-        extra = {"dataset_id": input.dataset_id}
         if input.status not in LOOKUP_FAILURE_STATUSES:
             raise ApplicationError(
                 f"Not a dataset failure status: {input.status!r}",
@@ -245,10 +238,7 @@ class DatasetActivities:
         async with self.engine.begin() as conn:
             await conn.execute(statement)
         activity.logger.error(
-            "Dataset lookup failed (%s): %s",
-            input.status,
-            input.message,
-            extra=extra,
+            "Dataset lookup failed (%s): %s", input.status, input.message
         )
 
     def all(self) -> list:

@@ -18,7 +18,6 @@ from servicex_agent.config import Settings, SettingsError
 from servicex_agent.contract import TASK_QUEUE
 from servicex_agent.llm import build_plugin
 from servicex_agent.prompt import Preparation
-from servicex_agent.stub import StubAgent
 from servicex_agent.tracing import Tracing, start_tracing
 from servicex_agent.workflow import AgentTurnWorkflow
 
@@ -73,7 +72,6 @@ def build_worker(client: Client, settings: Settings) -> Worker:
         workflows=[AgentTurnWorkflow],
         activities=[
             Preparation(settings).prepare_turn,
-            StubAgent(settings).answer,
             Tracing().record_trace,
         ],
         activity_executor=ThreadPoolExecutor(8),
@@ -107,29 +105,24 @@ async def serve(settings: Settings) -> None:
 
     async with build_worker(client, settings):
         logger.info("Polling %r at %s", TASK_QUEUE, settings.temporal_address)
-        if settings.stub:
-            logger.warning(
-                "Answers are canned: AGENT_STUB is on, no language model is used"
-            )
-        else:
+        logger.info(
+            "Asking %s at %s, sending the %s facts",
+            settings.llm_model,
+            settings.llm_base_url,
+            settings.llm_send,
+        )
+        logger.info(
+            "Prompt and traces: %s", settings.mlflow_tracking_uri or "no MLflow"
+        )
+        for server in settings.mcp_servers:
             logger.info(
-                "Asking %s at %s, sending the %s facts",
-                settings.llm_model,
-                settings.llm_base_url,
-                settings.llm_send,
+                "Looking things up with %s at %s: %s",
+                server.name,
+                server.host,
+                ", ".join(server.allowed_tools),
             )
-            logger.info(
-                "Prompt and traces: %s", settings.mlflow_tracking_uri or "no MLflow"
-            )
-            for server in settings.mcp_servers:
-                logger.info(
-                    "Looking things up with %s at %s: %s",
-                    server.name,
-                    server.host,
-                    ", ".join(server.allowed_tools),
-                )
-            if not settings.mcp_servers:
-                logger.info("No MCP servers, so nothing can be looked up")
+        if not settings.mcp_servers:
+            logger.info("No MCP servers, so nothing can be looked up")
         await stopping
         logger.info("Shutdown requested, finishing the open turns")
 

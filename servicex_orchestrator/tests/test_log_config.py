@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import logging
 import socketserver
@@ -11,22 +12,19 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from fakes import FakeDatabase
-from servicex_orchestrator.activities import (
-    PoolActivities,
-    StubActivities,
-    StubPoolBackend,
-    ping,
-)
-from servicex_orchestrator.config import did_finder_task_queue
+from servicex_orchestrator.config import Settings, did_finder_task_queue
 from servicex_orchestrator.log_config import (
     COMPONENT,
     RequestContextFilter,
     VectorFormatter,
     configure_logging,
+    dataset_id_from_workflow_id,
     request_id_from_workflow_id,
 )
 from servicex_orchestrator.models import TransformRequestInput, TransformRequestTuning
-from servicex_orchestrator.workflows import WORKFLOWS, TransformRequestWorkflow
+from servicex_orchestrator.worker import build_worker
+from servicex_orchestrator.workflows import TransformRequestWorkflow
+from stubs import StubActivities, StubPoolBackend
 
 REQUEST_ID = "e13936e7-8a21-433e-8ff3-03c034335528"
 
@@ -45,6 +43,19 @@ REQUEST_ID = "e13936e7-8a21-433e-8ff3-03c034335528"
 )
 def test_request_id_from_workflow_id(workflow_id, expected):
     assert request_id_from_workflow_id(workflow_id) == expected
+
+
+@pytest.mark.parametrize(
+    "workflow_id, expected",
+    [
+        ("dataset-42", 42),
+        ("dataset-03abbf65", None),
+        (f"transform-{REQUEST_ID}", None),
+        (None, None),
+    ],
+)
+def test_dataset_id_from_workflow_id(workflow_id, expected):
+    assert dataset_id_from_workflow_id(workflow_id) == expected
 
 
 def _record(**extra) -> logging.LogRecord:
@@ -212,20 +223,14 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
     root.setLevel(logging.INFO)
 
     request_id = str(uuid.uuid4())
-    stubs = StubActivities(stub_files=7, stub_delay=0)
-    task_queue = f"test-{uuid.uuid4()}"
+    stubs = StubActivities(stub_files=7)
+    settings = dataclasses.replace(
+        Settings.from_env({}), task_queue=f"test-{uuid.uuid4()}"
+    )
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with (
-            Worker(
-                env.client,
-                task_queue=task_queue,
-                workflows=WORKFLOWS,
-                activities=[
-                    ping,
-                    *FakeDatabase().all(),
-                    *stubs.all(),
-                    *PoolActivities(StubPoolBackend(stubs)).all(),
-                ],
+            build_worker(
+                env.client, settings, FakeDatabase().all(), StubPoolBackend(stubs)
             ),
             Worker(
                 env.client,
@@ -252,7 +257,7 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
                     ),
                 ),
                 id=f"transform-{request_id}",
-                task_queue=task_queue,
+                task_queue=settings.task_queue,
             )
 
     ours = [
@@ -268,8 +273,8 @@ async def test_every_request_record_carries_its_request_id(restore_logging):
     # The shared lookup is keyed on the dataset, like the DID finders' logs.
     assert lookup
     assert {r.request_id for r in lookup} == {None}
-    assert {r.dataset_id for r in lookup if r.getMessage().startswith("STUB")} == {42}
+    assert {r.dataset_id for r in lookup} == {42}
     messages = [r.getMessage() for r in request]
-    assert any(m.startswith("STUB cleanup_request") for m in messages)
+    assert any(m.startswith("Cleaning up after request") for m in messages)
     assert any(m.startswith("STUB transform_file") for m in messages)
-    assert any(m.startswith("STUB launch_pilots") for m in messages)
+    assert any(m.startswith("Launching") for m in messages)

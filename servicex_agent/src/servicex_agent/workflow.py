@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
@@ -51,16 +52,11 @@ with workflow.unsafe.imports_passed_through():
         TurnSetup,
     )
     from servicex_agent.question import build_input, build_question, has_lookups
-    from servicex_agent.stub import Answer, AnswerInput, StubAgent
     from servicex_agent.tracing import TraceRecord, Tracing, trace_id
 
 # Reads and writes on the orchestrator. Retried without end: the app gives the workflow 15
 # minutes in all, and an answer is worth waiting that long to save.
 ORCHESTRATOR_TIMEOUT = timedelta(seconds=30)
-# The answer has to leave time to save it, or to save that there is none.
-ANSWER_TIMEOUT = timedelta(minutes=12)
-# One try of the stub
-STUB_ATTEMPT_TIMEOUT = timedelta(minutes=4)
 
 # Without tools, the first call should be the answer. A model that calls a tool anyway is
 # told that there is none, and may try again.
@@ -72,6 +68,14 @@ WRAP_UP = (
     "You can't take any more steps. Answer now, in words, from what you already know, and "
     "say what you could not check."
 )
+
+
+@dataclass
+class Answer:
+    content: str
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    items: list[Any] | None = None
+    prompt_version: str | None = None
 
 
 @workflow.defn
@@ -183,15 +187,12 @@ class AgentTurnWorkflow:
     ) -> TurnReply:
         """An answer, or else a reply that says why there is none. Whatever goes wrong,
         the user hears of it."""
-        clock: asyncio.Timeout | None = None
+        clock = asyncio.timeout(setup.limits.seconds)
         try:
-            if setup.stub:
-                answer = await self._canned(input, context)
-            else:
-                async with asyncio.timeout(setup.limits.seconds) as clock:
-                    answer = await self._ask(input, context, setup)
+            async with clock:
+                answer = await self._ask(input, context, setup)
         except Exception as err:
-            if clock is not None and clock.expired():
+            if clock.expired():
                 # What comes out then is the LLM call's activity, cancelled
                 return self._failed(input, setup, failures.TIME_LIMIT, err)
             if is_cancelled_exception(err):
@@ -238,15 +239,6 @@ class AgentTurnWorkflow:
         if isinstance(err, ModelRefusalError):
             return failures.REFUSED
         return failure_kind(err)
-
-    async def _canned(self, input: AgentTurnInput, context: TurnContext) -> Answer:
-        return await workflow.execute_activity_method(
-            StubAgent.answer,
-            AnswerInput(context, input.attempt),
-            schedule_to_close_timeout=ANSWER_TIMEOUT,
-            start_to_close_timeout=STUB_ATTEMPT_TIMEOUT,
-            retry_policy=RetryPolicy(maximum_attempts=3),
-        )
 
     async def _ask(
         self, input: AgentTurnInput, context: TurnContext, setup: TurnSetup

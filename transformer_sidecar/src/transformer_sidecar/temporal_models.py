@@ -86,9 +86,6 @@ class FileResult:
 
 def output_object_name(file_key: str, result_format: str) -> str:
     """The output object's name, from the file's identity rather than the replica that
-    was read (plan §6.2), so every attempt on any replica writes the same object.
-
-    Same rule as `output_object_name` in the orchestrator's `activities/stubs.py`.
-    """
+    was read (plan §6.2), so every attempt on any replica writes the same object."""
     suffix = ".parquet" if result_format == "parquet" else ".root"
     return hashlib.sha256(file_key.encode()).hexdigest()[:40] + suffix

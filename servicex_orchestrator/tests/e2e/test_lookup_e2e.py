@@ -1,7 +1,7 @@
 """Dataset lookups end to end on a real Postgres: the real app's PUT files endpoint,
 the real orchestrator worker and the real DIDFinderWorker (with a fake catalog,
-fake_finder.py). Transforms are still stubs; claiming files, recording their results
-and finishing the request are real.
+fake_finder.py). Transforms are the stubs of tests/stubs.py; claiming files, recording
+their results and finishing the request are real.
 
 Run it with scripts/lookup-e2e-test.sh, which sets up the database and the env:
 CONTRACT_ADMIN_URL, CONTRACT_ORCHESTRATOR_URL, E2E_APP_DIR (servicex_app) and
@@ -18,7 +18,7 @@ from temporalio.testing import WorkflowEnvironment
 
 from pg_seed import ADMIN_URL, ORCHESTRATOR_URL, Seeder, engine
 from processes import native, process, servicex_app, wait_for_log
-from servicex_orchestrator.activities.stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS
+from servicex_orchestrator.activities import build_db_activities
 from servicex_orchestrator.config import Settings
 from servicex_orchestrator.models import (
     REQUEST_COMPLETE,
@@ -27,6 +27,7 @@ from servicex_orchestrator.models import (
 )
 from servicex_orchestrator.worker import build_worker
 from servicex_orchestrator.workflows import TransformRequestWorkflow
+from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubPoolBackend
 
 APP_DIR = os.environ.get("E2E_APP_DIR")
 LIB_DIR = os.environ.get("DID_FINDER_LIB_DIR")
@@ -87,9 +88,10 @@ async def task_queue(temporal):
         temporal_namespace=temporal.client.namespace,
         task_queue=f"e2e-{uuid.uuid4()}",
         log_level="INFO",
-        stub_activity_delay_seconds=0.0,
     )
-    async with build_worker(temporal.client, settings, orchestrator):
+    async with build_worker(
+        temporal.client, settings, build_db_activities(orchestrator), StubPoolBackend()
+    ):
         yield settings.task_queue
     await orchestrator.dispose()
 

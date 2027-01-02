@@ -170,19 +170,6 @@ async def test_full_sends_the_rest(env, tmp_path):
         assert planted in str(llm.requests) and planted not in log.read_text()
 
 
-async def test_the_stub_contacts_nobody(env, tmp_path):
-    orchestrator = FakeOrchestrator(CONTEXT)
-    stub = {"AGENT_STUB": "true", "AGENT_STUB_DELAY_SECONDS": "0"}
-    async with (
-        orchestrator_worker(env, orchestrator),
-        agent_process(env, tmp_path, **stub) as (log, hosts),
-    ):
-        assert (await start_turn(env))[0] == TURN_READY
-    assert hosts.read_text() == ""
-    assert "Answers are canned" in log.read_text()
-    assert CHAT not in log.read_text()
-
-
 @pytest.mark.parametrize("env_, says", [({}, "Nothing to answer with")])
 def test_it_does_not_start_without_a_way_to_answer(env_, says):
     done = subprocess.run(

@@ -1,10 +1,7 @@
 import asyncio
-import contextlib
 import logging
 import signal
-from collections.abc import AsyncIterator
 from datetime import timedelta
-from typing import Optional
 
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 from temporalio.client import Client
@@ -14,15 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from servicex_orchestrator import db
 from servicex_orchestrator.activities import (
-    StubPoolBackend,
-    build_activities,
+    PoolActivities,
     build_backend,
-    build_stubs,
+    build_db_activities,
+    ping,
+    start_dataset_lookup,
 )
-from servicex_orchestrator.backends.base import WorkerBackend
-from servicex_orchestrator.backends.condor_client import CondorError
-from servicex_orchestrator.backends.htcondor import HTCondorBackend
-from servicex_orchestrator.config import Settings, did_finder_task_queue
+from servicex_orchestrator.backends.base import BackendUnavailable, WorkerBackend
+from servicex_orchestrator.config import Settings
 from servicex_orchestrator.log_config import configure_logging
 from servicex_orchestrator.workflows import WORKFLOWS
 
@@ -75,71 +71,23 @@ GRACEFUL_SHUTDOWN = timedelta(seconds=20)
 def build_worker(
     client: Client,
     settings: Settings,
-    engine: Optional[AsyncEngine] = None,
-    *,
-    db_activities: Optional[list] = None,
-    backend: Optional[WorkerBackend] = None,
+    db_activities: list,
+    backend: WorkerBackend,
 ) -> Worker:
-    """The orchestrator's own worker. `db_activities` replaces the activities built
-    on `engine` (tests pass in-memory fakes); one of the two is needed. The pool
-    activities run on `backend`, or the one the settings name."""
+    """The orchestrator's own worker. `db_activities` are those of
+    `build_db_activities`, or in tests their in-memory fakes."""
     return Worker(
         client,
         task_queue=settings.task_queue,
         workflows=WORKFLOWS,
-        activities=build_activities(
-            settings, engine, db_activities=db_activities, backend=backend
-        ),
+        activities=[
+            ping,
+            *db_activities,
+            start_dataset_lookup,
+            *PoolActivities(backend, settings.max_total_workers).all(),
+        ],
         graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
     )
-
-
-def build_stub_did_finder_worker(
-    client: Client, settings: Settings, scheme: str
-) -> Worker:
-    """Serves the stub `lookup_dataset` where no real DID finder for `scheme` runs."""
-    return Worker(
-        client,
-        task_queue=did_finder_task_queue(scheme),
-        activities=build_stubs(settings).did_finder(),
-        graceful_shutdown_timeout=GRACEFUL_SHUTDOWN,
-    )
-
-
-def build_workers(
-    client: Client,
-    settings: Settings,
-    engine: Optional[AsyncEngine] = None,
-    *,
-    db_activities: Optional[list] = None,
-    backend: Optional[WorkerBackend] = None,
-) -> list[Worker]:
-    """The orchestrator worker, then one stub DID finder per configured scheme."""
-    return [
-        build_worker(
-            client, settings, engine, db_activities=db_activities, backend=backend
-        ),
-        *(
-            build_stub_did_finder_worker(client, settings, scheme)
-            for scheme in settings.stub_did_finder_schemes
-        ),
-    ]
-
-
-@contextlib.asynccontextmanager
-async def running(workers: list[Worker]) -> AsyncIterator[list[Worker]]:
-    """Run the workers for the duration of the block, then shut them down together.
-
-    If any worker fails fatally, the block is canceled and that error is raised.
-    """
-    async with contextlib.AsyncExitStack() as stack:
-        for worker in workers:
-            await stack.enter_async_context(worker)
-        try:
-            yield workers
-        finally:
-            # Drain in parallel; the exit stack's own shutdowns then return at once.
-            await asyncio.gather(*(worker.shutdown() for worker in workers))
 
 
 async def open_database(settings: Settings) -> AsyncEngine:
@@ -149,10 +97,6 @@ async def open_database(settings: Settings) -> AsyncEngine:
     pod restarts with backoff, and on a fresh install the check passes once the app
     has migrated the database and created our role.
     """
-    if not settings.database_url:
-        raise db.DatabaseUnavailable(
-            "DATABASE_URL is not set; the orchestrator needs the ServiceX Postgres"
-        )
     engine = db.create_engine(settings)
     try:
         revision = await db.startup_check(engine)
@@ -196,13 +140,11 @@ async def _run(settings: Settings, engine: AsyncEngine) -> None:
     client = connecting.result()
 
     backend = build_backend(settings)
-    if isinstance(backend, HTCondorBackend):
-        await backend.check_access()
-        logger.info("Launching pilots on HTCondor schedd %s", backend.cfg.schedd)
-    workers = build_workers(client, settings, engine, backend=backend)
+    await backend.check_access()
+    worker = build_worker(client, settings, build_db_activities(engine), backend)
     logger.info(
-        "Polling task queues %s in namespace %r at %s",
-        ", ".join(repr(worker.task_queue) for worker in workers),
+        "Polling task queue %r in namespace %r at %s",
+        worker.task_queue,
         settings.temporal_namespace,
         settings.temporal_address,
     )
@@ -211,19 +153,9 @@ async def _run(settings: Settings, engine: AsyncEngine) -> None:
             "At most %d transformer pilots across all requests",
             settings.max_total_workers,
         )
-    if settings.stub_did_finder_schemes:
-        logger.warning(
-            "Serving STUB dataset lookups for DID schemes %s",
-            ", ".join(settings.stub_did_finder_schemes),
-        )
-    try:
-        async with running(workers):
-            await stop.wait()
-            logger.info("Shutdown requested, draining in-flight tasks")
-    finally:
-        if isinstance(backend, StubPoolBackend):
-            # Its in-process stub pilots
-            await backend.close()
+    async with worker:
+        await stop.wait()
+        logger.info("Shutdown requested, draining in-flight tasks")
 
 
 def main() -> None:
@@ -245,8 +177,8 @@ def main() -> None:
     except (db.DatabaseUnavailable, db.SchemaMismatch) as err:
         logger.critical("Orchestrator database check failed: %s", err)
         raise SystemExit(1) from None
-    except CondorError as err:
-        logger.critical("Orchestrator HTCondor check failed: %s", err)
+    except BackendUnavailable as err:
+        logger.critical("Orchestrator worker backend check failed: %s", err)
         raise SystemExit(1) from None
     finally:
         if vector:

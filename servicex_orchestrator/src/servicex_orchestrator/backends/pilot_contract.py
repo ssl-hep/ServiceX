@@ -16,8 +16,12 @@ both containers, HTCondor to the sidecar only.
 """
 
 import os
-from typing import Optional, Protocol
+from typing import Optional
 
+from servicex_orchestrator.backends.pilot_settings import (
+    ObjectStoreConfig,
+    PilotSettings,
+)
 from servicex_orchestrator.config import transform_task_queue
 from servicex_orchestrator.models import PoolSpec
 
@@ -34,27 +38,7 @@ SIDECAR_SOCKET = "sidecar.sock"
 SHUTDOWN_MARGIN_SECONDS = 30
 
 
-class ObjectStore(Protocol):
-    url: str
-    encrypt: Optional[bool]
-    access_key: str
-    secret_key: str
-
-
-class PilotConfig(Protocol):
-    """What the contract needs of a backend's settings."""
-
-    temporal_address: str
-    temporal_namespace: str
-    output_dir: str
-    instance_name: str
-    log_level: str
-    idle_timeout_seconds: int
-    max_lifetime_seconds: Optional[int]
-    termination_grace_period_seconds: int
-
-
-def shared_env(cfg: PilotConfig) -> dict[str, str]:
+def shared_env(cfg: PilotSettings) -> dict[str, str]:
     """Environment of both the sidecar and the science container. The backend adds
     POD_NAME and HOST_NAME, which only it knows."""
     return {
@@ -68,7 +52,9 @@ def cache_env(cache_prefix: Optional[str]) -> dict[str, str]:
     return {"CACHE_PREFIX": cache_prefix} if cache_prefix else {}
 
 
-def object_store_env(spec: PoolSpec, store: Optional[ObjectStore]) -> dict[str, str]:
+def object_store_env(
+    spec: PoolSpec, store: Optional[ObjectStoreConfig]
+) -> dict[str, str]:
     """The object store and its credentials; empty for the volume destination."""
     if spec.result_destination != OBJECT_STORE_DEST or not store:
         return {}
@@ -83,7 +69,7 @@ def object_store_env(spec: PoolSpec, store: Optional[ObjectStore]) -> dict[str, 
 
 
 def graceful_shutdown_seconds(
-    cfg: PilotConfig, margin: int = SHUTDOWN_MARGIN_SECONDS
+    cfg: PilotSettings, margin: int = SHUTDOWN_MARGIN_SECONDS
 ) -> int:
     """How long the file in hand gets to finish after SIGTERM."""
     return max(cfg.termination_grace_period_seconds - margin, 0)
@@ -91,7 +77,7 @@ def graceful_shutdown_seconds(
 
 def pilot_env(
     spec: PoolSpec,
-    cfg: PilotConfig,
+    cfg: PilotSettings,
     *,
     tls: bool,
     tls_ca_key: Optional[str],
@@ -133,10 +119,9 @@ def science_command(spec: PoolSpec, output_dir: str, x509: bool) -> str:
     command = " "
     if x509:
         # Wait for the sidecar to publish the proxy exporter, then keep it running
+        exporter = f"{output_dir}/scripts/proxy-exporter.sh"
         command += (
-            "until [ -f /servicex/output/scripts/proxy-exporter.sh ];"
-            "do sleep 5;done &&"
-            " /servicex/output/scripts/proxy-exporter.sh & sleep 5 && "
+            f"until [ -f {exporter} ];do sleep 5;done && {exporter} & sleep 5 && "
         )
     watch_path = os.path.join(output_dir, spec.request_id)
     socket_path = os.path.join(output_dir, SIDECAR_SOCKET)

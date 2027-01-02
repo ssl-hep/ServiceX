@@ -57,10 +57,6 @@ class McpServer:
         return urlsplit(self.url).hostname or ""
 
 
-def _flag(value: str | None) -> bool:
-    return (value or "").strip().lower() in ("1", "true", "yes")
-
-
 def _check_url(name: str, url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -173,24 +169,15 @@ class Settings:
     # For the traces: which agent wrote this
     agent_version: str = ""
 
-    # Canned answers from stub.py, for tests and for work on the page. Never a fallback:
-    # without it, and without a language model, the worker doesn't start.
-    stub: bool = False
-    # How long the stub thinks before it answers
-    stub_delay_seconds: float = 2.0
-    # The stub fails this many attempts at each diagnosis before it answers, to try out
-    # the page's error and its Retry button
-    stub_fail_attempts: int = 0
-
     @property
     def mlflow(self) -> bool:
         return bool(self.mlflow_tracking_uri)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
-        def number(name: str, default, type_=int):
+        def number(name: str, default: int) -> int:
             try:
-                return type_(env.get(name) or default)
+                return int(env.get(name) or default)
             except ValueError:
                 raise SettingsError(f"{name} must be a number") from None
 
@@ -219,33 +206,15 @@ class Settings:
             prompt_name=env.get("AGENT_PROMPT_NAME") or cls.prompt_name,
             prompt_alias=env.get("AGENT_PROMPT_ALIAS") or cls.prompt_alias,
             agent_version=env.get("AGENT_VERSION") or "",
-            stub=_flag(env.get("AGENT_STUB")),
-            stub_delay_seconds=number(
-                "AGENT_STUB_DELAY_SECONDS", cls.stub_delay_seconds, float
-            ),
-            stub_fail_attempts=number(
-                "AGENT_STUB_FAIL_ATTEMPTS", cls.stub_fail_attempts
-            ),
         )
         settings.check()
         return settings
 
     def check(self) -> None:
         """Raise SettingsError if the worker can't work with these."""
-        if self.stub:
-            if self.llm_base_url or self.llm_model:
-                raise SettingsError(
-                    "Set either LLM_BASE_URL and LLM_MODEL, or AGENT_STUB, not both"
-                )
-            if self.mcp_servers:
-                raise SettingsError(
-                    "AGENT_STUB looks nothing up, so it can't have AGENT_MCP_SERVERS"
-                )
-            return
         if not self.llm_base_url or not self.llm_model:
             raise SettingsError(
-                "Nothing to answer with. Set LLM_BASE_URL and LLM_MODEL, or "
-                "AGENT_STUB=true for canned answers"
+                "Nothing to answer with. Set LLM_BASE_URL and LLM_MODEL"
             )
         _check_url("LLM_BASE_URL", self.llm_base_url)
         if not _is_visible_ascii(self.llm_api_key):

@@ -6,16 +6,14 @@ import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from servicex_orchestrator.activities import StubPoolBackend, build_backend
+from servicex_orchestrator.activities import build_backend
 from servicex_orchestrator.backends.kubernetes_job import (
     KubernetesJobBackend,
     build_pilot_job,
     is_live,
 )
-from servicex_orchestrator.backends.pod_config import (
-    DEFAULT_SIDECAR_COMMAND,
-    TransformerPodConfig,
-)
+from servicex_orchestrator.backends.pilot_settings import DEFAULT_SIDECAR_COMMAND
+from servicex_orchestrator.backends.pod_config import TransformerPodConfig
 from servicex_orchestrator.backends.xcache import (
     DEFAULT_LIVENESS_URL,
     CachePrefixSource,
@@ -458,16 +456,13 @@ def test_custom_sidecar_command():
 # ----- backend --------------------------------------------------------------------
 
 
-def _job_with(*conditions: tuple[str, str]) -> client.V1Job:
-    return client.V1Job(
-        status=client.V1JobStatus(
-            conditions=[client.V1JobCondition(type=t, status=s) for t, s in conditions]
-        )
-    )
+def _job_with(*conditions: tuple[str, str]) -> dict:
+    return {"status": {"conditions": [{"type": t, "status": s} for t, s in conditions]}}
 
 
 def test_is_live():
-    assert is_live(client.V1Job())
+    assert is_live({})
+    assert is_live({"status": {}})
     assert is_live(_job_with())
     assert is_live(_job_with(("Suspended", "True")))
     assert is_live(_job_with(("Complete", "False")))
@@ -489,9 +484,10 @@ class FakeBatch:
         self.created.append((namespace, body.metadata.name))
         self.bodies.append(body)
 
-    def list_namespaced_job(self, namespace, label_selector):
+    def list_namespaced_job(self, namespace, label_selector, _preload_content):
+        assert not _preload_content
         self.calls.append(("list", namespace, label_selector))
-        return SimpleNamespace(items=self.jobs)
+        return SimpleNamespace(data=json.dumps({"items": self.jobs}).encode())
 
     def delete_collection_namespaced_job(
         self, namespace, label_selector, propagation_policy
@@ -571,7 +567,7 @@ async def test_count_live_pilots_skips_finished_jobs():
             _job_with(),
             _job_with(("Complete", "True")),
             _job_with(("Failed", "True")),
-            client.V1Job(),
+            {"status": {}},
         ]
     )
     backend = KubernetesJobBackend(_config(), batch)
@@ -627,16 +623,12 @@ def _settings(**changes) -> Settings:
 
 
 def test_worker_backend_settings():
-    assert Settings.from_env({}).worker_backend == "stub"
+    assert Settings.from_env({}).worker_backend == "kubernetes"
     settings = Settings.from_env(
-        {"WORKER_BACKEND": " Kubernetes ", "TRANSFORMER_CONFIG_FILE": "/etc/t.json"}
+        {"WORKER_BACKEND": " HTCondor ", "TRANSFORMER_CONFIG_FILE": "/etc/t.json"}
     )
-    assert settings.worker_backend == "kubernetes"
+    assert settings.worker_backend == "htcondor"
     assert settings.transformer_config_file == "/etc/t.json"
-
-
-def test_build_backend_stub():
-    assert isinstance(build_backend(_settings()), StubPoolBackend)
 
 
 def test_build_backend_kubernetes(tmp_path, monkeypatch):
@@ -659,4 +651,4 @@ def test_build_backend_rejects_bad_settings():
     with pytest.raises(ValueError, match="TRANSFORMER_CONFIG_FILE"):
         build_backend(_settings(worker_backend="kubernetes"))
     with pytest.raises(ValueError, match="Unknown WORKER_BACKEND"):
-        build_backend(_settings(worker_backend="condor"))
+        build_backend(_settings(worker_backend="stub"))

@@ -56,9 +56,6 @@ class DatasetLookupWorkflow:
 
     @workflow.init
     def __init__(self, input: LookupInput) -> None:
-        # Shared by many requests, so logs are keyed on the dataset, like the DID
-        # finders' own logs.
-        self._log_extra = {"dataset_id": input.dataset_id}
         # A dict, not a set: iteration order must not depend on string hashing,
         # or a replay on another worker could signal in a different order.
         self._subscribers: dict[str, None] = {}
@@ -70,9 +67,7 @@ class DatasetLookupWorkflow:
         if subscriber_workflow_id in self._subscribers:
             return
         self._subscribers[subscriber_workflow_id] = None
-        workflow.logger.info(
-            "Subscriber %s joined", subscriber_workflow_id, extra=self._log_extra
-        )
+        workflow.logger.info("Subscriber %s joined", subscriber_workflow_id)
         # A late subscriber catches up straight away.
         if self._status is not None:
             await self._notify(
@@ -112,15 +107,12 @@ class DatasetLookupWorkflow:
             kind, message = error_type(err)
             if kind != DATASET_MISSING:
                 raise
-            workflow.logger.error(
-                "Dataset row is gone: %s", message, extra=self._log_extra
-            )
+            workflow.logger.error("Dataset row is gone: %s", message)
             return LOOKUP_INTERNAL_FAILURE
         if info.lookup_status == LOOKUP_COMPLETE:
             workflow.logger.info(
                 "Dataset already complete with %d files; no lookup needed",
                 info.n_files_known,
-                extra=self._log_extra,
             )
             self._hwm = max(self._hwm, info.max_file_id)
             return LOOKUP_COMPLETE
@@ -148,7 +140,6 @@ class DatasetLookupWorkflow:
                 input.did,
                 kind,
                 message,
-                extra=self._log_extra,
             )
             await orchestrator_activity(
                 "mark_dataset_failed",

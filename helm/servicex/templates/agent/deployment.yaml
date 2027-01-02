@@ -122,12 +122,4 @@ spec:
           - name: AGENT_SECONDS_PER_TURN
             value: {{ .secondsPerTurn | int64 | quote }}
           {{- end }}
-          {{- if .Values.agent.stub.enabled }}
-          - name: AGENT_STUB
-            value: "true"
-          - name: AGENT_STUB_DELAY_SECONDS
-            value: {{ .Values.agent.stub.delaySeconds | quote }}
-          - name: AGENT_STUB_FAIL_ATTEMPTS
-            value: {{ .Values.agent.stub.failAttempts | quote }}
-          {{- end }}
 {{- end }}

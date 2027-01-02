@@ -17,7 +17,7 @@ from pathlib import Path
 
 from minio import Minio
 from temporalio import workflow
-from temporalio.client import Client, WorkflowFailureError
+from temporalio.client import Client
 from temporalio.common import RetryPolicy
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
@@ -408,7 +408,7 @@ async def main() -> int:
         try:
             async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
                 await test(client)
-        except (Exception, WorkflowFailureError):
+        except Exception:
             failures += 1
             text = io.StringIO()
             traceback.print_exc(file=text)

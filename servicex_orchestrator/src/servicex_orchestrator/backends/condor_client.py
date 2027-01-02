@@ -19,6 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
+from servicex_orchestrator.backends.base import BackendUnavailable
+
 # Under the 30 s the workflows allow count_live_pilots and delete_pool
 CALL_TIMEOUT_SECONDS = 20.0
 # Spools the input files too, perhaps over a WAN. The launch as a whole has its own
@@ -33,7 +35,7 @@ MAX_SUBMITS = 2
 CHILD_ENV = ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "HOME", "LANG", "TZ")
 
 
-class CondorError(RuntimeError):
+class CondorError(BackendUnavailable):
     """The schedd refused a call, or didn't answer in time."""
 
 

@@ -32,7 +32,7 @@ servicex-orchestrator = "servicex_orchestrator.worker:main"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-# Shared test helpers (fakes.py, pg_seed.py, processes.py), importable from every test directory
+# Shared test helpers (fakes.py, stubs.py, ...), importable from every test directory
 pythonpath = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
 markers = [

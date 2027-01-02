@@ -4,23 +4,14 @@ settings again when it starts.
 */ -}}
 {{- if .Values.agent.enabled }}
 {{- $llm := .Values.agent.llm }}
-{{- if .Values.agent.stub.enabled }}
-{{- if or $llm.baseUrl $llm.model }}
-{{- fail "agent: set agent.llm, or agent.stub.enabled for canned answers, not both" }}
-{{- end }}
-{{- if .Values.agent.mcpServers }}
-{{- fail "agent.stub.enabled looks nothing up, so it can't have agent.mcpServers" }}
-{{- end }}
-{{- else }}
 {{- if not (and $llm.baseUrl $llm.model) }}
-{{- fail "agent.enabled needs a language model: set agent.llm.baseUrl and agent.llm.model, or agent.stub.enabled=true for canned answers" }}
+{{- fail "agent.enabled needs a language model: set agent.llm.baseUrl and agent.llm.model" }}
 {{- end }}
 {{- if not (regexMatch "^https?://[^/@]+(/[^@]*)?$" $llm.baseUrl) }}
 {{- fail "agent.llm.baseUrl must be a http or https URL without a login. Put the key in agent.llm.existingSecret" }}
 {{- end }}
 {{- if not (has $llm.send (list "minimal" "full")) }}
 {{- fail "agent.llm.send must be minimal or full" }}
-{{- end }}
 {{- end }}
 {{- with .Values.agent.mlflow }}
 {{- if .trackingUri }}

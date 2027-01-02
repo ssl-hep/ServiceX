@@ -17,13 +17,7 @@ from temporalio.worker import (
 )
 
 from fakes import FakeDatabase
-from servicex_orchestrator.activities import (
-    PoolActivities,
-    StubActivities,
-    StubPoolBackend,
-    ping,
-)
-from servicex_orchestrator.activities.stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS
+from servicex_orchestrator.activities import PoolActivities, ping, start_dataset_lookup
 from servicex_orchestrator.config import did_finder_task_queue
 from servicex_orchestrator.models import (
     DATASET_NOT_FOUND,
@@ -51,6 +45,7 @@ from servicex_orchestrator.workflows import (
     PoolManagerWorkflow,
     TransformRequestWorkflow,
 )
+from stubs import STUB_FILE_BYTES, STUB_FILE_EVENTS, StubActivities, StubPoolBackend
 
 
 class RecordingPool(PoolActivities):
@@ -88,7 +83,7 @@ class RecordingStubs(StubActivities):
         self.pool = RecordingPool(self.calls, self)
 
     def all(self) -> list:
-        return [*self.db.all(), *super().all(), *self.pool.all()]
+        return [*self.db.all(), start_dataset_lookup, *self.pool.all()]
 
     @activity.defn
     async def lookup_dataset(self, input: LookupInput) -> LookupSummary:
@@ -124,7 +119,7 @@ async def local_env():
 
 
 @contextlib.asynccontextmanager
-async def _workers(env, stubs: StubActivities, did_schemes=("rucio",), interceptors=()):
+async def _workers(env, stubs: RecordingStubs, did_schemes=("rucio",), interceptors=()):
     """The orchestrator worker plus a stub DID finder per scheme; yields its queue.
 
     Each test gets its own server, so the fixed `did-finder-<scheme>` queues are

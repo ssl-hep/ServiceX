@@ -70,8 +70,7 @@ class FileBatchWorkflow:
                 "transform_file",
                 TransformFileInput(spec=spec, file=file),
                 result_type=FileResult,
-                # The request's pilots poll this queue: the transformer sidecar
-                # (pilot.py) in a Job, or the stub backend's in-process stub pilot.
+                # The request's pilots (the transformer sidecar's pilot.py) poll it
                 task_queue=transform_task_queue(spec.request_id),
                 # No schedule_to_start: files wait legitimately while the pool grows.
                 start_to_close_timeout=TRANSFORM_FILE_TIMEOUT,

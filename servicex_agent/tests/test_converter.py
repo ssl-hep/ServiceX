@@ -17,7 +17,7 @@ from servicex_agent.contract import (
 from servicex_agent.llm import build_plugin
 
 DEFAULT = DataConverter.default
-AGENT = build_plugin(Settings(stub=True)).data_converter(None)
+AGENT = build_plugin(Settings()).data_converter(None)
 
 # What a snapshot and an agent's items can hold: every JSON type, and text that needs
 # escaping

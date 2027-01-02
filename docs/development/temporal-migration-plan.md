@@ -13,6 +13,7 @@ Temporal is the only orchestration path. The sections below are the original des
 | Max workers | Caps set in the cluster's Helm values: per request (`transformer.maxWorkers`) and, optionally, across all requests (`transformer.maxTotalWorkers`, handed out oldest request first by `WorkerBudgetWorkflow`). The user's `workers` argument is no longer used to size the pool |
 | Worker lifecycle | Workers run as Kubernetes Jobs: pilots that exit when idle, not a Deployment |
 | Output object names | Change them as needed. Names are derived from the input file's identity, not the replica |
+| Errors in the query | The first one ends the whole request as `fatal`. The code generator's own script says which errors those are (§7) |
 | LLM diagnosis of failures | Runs after the request has failed, when the user asks for it, and never changes the outcome. First for dataset lookups (§8) |
 
 ## 1. Goals
@@ -86,9 +87,9 @@ plus the activities that touch Postgres, Kubernetes and MinIO. The Flask app onl
 cancels, signals and queries workflows; it no longer drives any work itself.
 
 > Implemented so far: `servicex_orchestrator/` is its own Poetry project (it doesn't import
-> `servicex_app`) with all four workflows below. Every side-effect activity is a logging
-> stub. The app starts `TransformRequestWorkflow` by name with a JSON input when
-> `ORCHESTRATOR = 'temporal'` (`servicex_app/temporal_adaptor.py`).
+> `servicex_app`) with all four workflows below and their activities. The app starts
+> `TransformRequestWorkflow` by name with a JSON input when `ORCHESTRATOR = 'temporal'`
+> (`servicex_app/temporal_adaptor.py`).
 
 ### Task queues
 
@@ -193,11 +194,11 @@ and history warnings around 10k events / 10 MB, with a hard cap of 50k events / 
 ### 4.4 `PoolManagerWorkflow` (child; id `pool-<request_id>`)
 
 > Status: `KubernetesJobBackend` is implemented (`servicex_orchestrator/backends/`),
-> along with a real `cleanup_request`, behind `WORKER_BACKEND=kubernetes`
+> along with `cleanup_request`, and is the default `WORKER_BACKEND`
 > (`orchestrator.workerBackend`). It defines the pilot's environment contract (see the
 > orchestrator README), which the sidecar's `pilot.py` implements (§5.2).
-> `FileBatchWorkflow` schedules `transform_file` on `transform-<request_id>`; with the
-> default `stub` backend an in-process stub pilot serves that queue.
+> `FileBatchWorkflow` schedules `transform_file` on `transform-<request_id>`, which the
+> request's pilots serve. In the tests, a pilot in the same process does (`tests/stubs.py`).
 
 Workers are **pilots**. Each one is a single-pod Kubernetes Job. It polls
 `transform-<request_id>`, processes files one at a time, and exits 0 once the queue has
@@ -853,9 +854,9 @@ HTCondor jobs need the same setting.
 
 > Status: implemented in `transformer_sidecar/pilot.py`, with the plain-Python core in
 > `file_transformer.py` and the Celery task left in place for the cutover. Not done yet:
-> `TransformCodeError` (the science container's `failure.` doesn't tell a code error from
-> a data error, so every all-replicas failure is `FileFailed`), and the optional
-> `WORKER_MAX_FILES`.
+> the optional `WORKER_MAX_FILES`, and the error classification below. The science
+> container's `failure.` doesn't say what went wrong, so when every replica fails the pilot
+> raises `FileFailed`, even if they were only unreachable. §7.1 has the design.
 
 The sidecar's Celery task becomes a Temporal activity with the same body (replica
 prioritization, science-container socket handshake, stats parsing, format conversion,
@@ -872,13 +873,14 @@ upload). The changes:
   workers will be able to reach. The internal `file-complete` endpoint is deleted along
   with Celery.
 - Failed transforms report through Temporal too: the `ApplicationError` details carry the
-  stats (`error_info`, `log_body`), and the batch workflow records them.
+  stats (`error_info`, `log_body`). The batch workflow doesn't read them yet: it keeps only
+  the error's type and message (§7.3).
 - Error classification:
   | Situation | Raise | Effect |
   |---|---|---|
-  | Replica unreachable, xrootd timeout, MinIO 5xx, socket hiccup | retryable `ApplicationError("TransientIO")` | Temporal retries with backoff, possibly on another worker |
+  | Every replica unreachable or timed out, MinIO 5xx, socket hiccup | retryable `ApplicationError("TransientIO")` | Temporal retries with backoff, possibly on another worker |
   | Every replica tried and the science container reports a data error | non-retryable `ApplicationError("FileFailed", details=stats)` | file recorded as `failure`, no retry |
-  | Science container reports a code/compile error | non-retryable `ApplicationError("TransformCodeError")` | file `failure`; the parent may fail fast (§7) |
+  | Science container reports an error in the query, on any replica | non-retryable `ApplicationError("TransformCodeError", details=error)` | file `failure`, no other replica is tried, and the whole request ends (§7) |
   | Worker dies | (heartbeat timeout) | retried |
 - Retry policy: initial 15 s, backoff 2.0, max interval 5 min, **max attempts 5**
   (configurable). If retries run out on a retryable error, the batch workflow catches
@@ -943,15 +945,141 @@ replicas.
 
 ## 7. Request-level failure policy
 
-- **Fail fast.** If the first N files (e.g. 3) all fail with `TransformCodeError`, or the
-  failure ratio passes a threshold, the request workflow cancels outstanding batches and
-  ends `fatal`. This replaces burning hours of compute on a bad query.
+> Status: the fail-fast is designed below and not started. The rest is implemented.
+
+- **Fail fast.** The first `TransformCodeError` ends the request: the workflow cancels the
+  outstanding batches and ends `fatal`. This replaces burning hours of compute on a bad
+  query.
 - **Partial success.** Otherwise the request ends `complete` with `files_failed > 0`, as
   today.
 - Dataset errors make the request `bad_dataset`. Infrastructure failure past every retry
   makes it `fatal`, with the cause stored on the request.
 - After a request ends `bad_dataset`, the user can ask an LLM agent for the cause and
-  discuss it (§8). It never changes how the request ends.
+  discuss it (§8). It never changes how the request ends. §8.11 adds errors in the query.
+
+**Decided: one error is enough.** There is no threshold, and it doesn't matter whether other
+files have already succeeded. The alternative was to wait until a second file reports the same
+error, and to let the request go on if any file had succeeded.
+
+The price: files in one dataset can differ, so a single file without a branch ends a request
+that would have worked for the others. Two things limit that. Only errors on a short list count
+(§7.1). And raw uproot skips a missing tree unless the query sets `fail_on_missing_trees`, so
+there only a missing branch is an error.
+
+### 7.1 Tell the errors apart
+
+Only the code generator knows what an error means, so its transform script decides. When it
+fails, it writes a small JSON file next to the output it was asked for,
+`<output>.error.json`:
+
+```json
+{
+  "category": "query",
+  "type": "KeyInFileError",
+  "message": "not found: 'el_ptt'",
+  "missing": "el_ptt",
+  "available": ["el_pt", "el_eta"]
+}
+```
+
+- **No science image has to be rebuilt.** `transform_single_file.py` and `.sh` are templates
+  that ship with the generated code. `watch.sh` and the socket protocol don't change either.
+- **Without the file, or with one that can't be read, nothing changes.** So older code
+  generators keep working.
+- The sidecar deletes the file before each run, and limits how much of it it reads. A user's
+  own Python code runs in the same container and could write anything there.
+- `missing` and `available` are optional. `available` holds the closest names only, since a
+  file can have thousands of branches.
+
+What the sidecar does with it:
+
+| Category | Meaning | Replicas | Raises |
+|---|---|---|---|
+| `query` | No file and no retry will help | Stops at once: the other replicas are copies | `TransformCodeError` |
+| `io` | The replica couldn't be read | Tries the next one | `TransientIO` if every replica ended this way, so Temporal retries the file |
+| none | Anything else | Tries the next one | `FileFailed`, as today |
+
+**`query` is a short list.** A wrong entry ends good requests, and a missing one only costs
+what it costs today. So an error is on the list only if it can't be about one file's data or
+about the network:
+
+| Code generator | `query` | Not classified |
+|---|---|---|
+| FuncADL uproot, raw uproot, Python | By exception class: `SyntaxError`, `ImportError`, `NameError`, `uproot.KeyInFileError`, `awkward`'s `FieldNotFoundError` | Plain `KeyError`, `TypeError`, `ValueError` and the rest, which can depend on the data |
+| FuncADL xAOD | The compile step failed, and its log has a compiler `error:` line. A full disk or a missing CVMFS also fails that step | Everything in the run step |
+| TopCPToolkit | Nothing yet. It runs `runTop_el.py` as a subprocess, so it needs patterns for its log. Collect real failures first | Everything |
+
+- `KeyInFileError` already has the missing key and the keys that do exist.
+- The Python scripts import the generated code at the top of the file, outside their `try`.
+  That has to move inside, or a syntax error is never classified.
+- `io` needs the same care: a list of the timeouts and connection errors of XRootD and
+  HTTP, taken from real logs.
+
+### 7.2 End the request
+
+- **The batch signals the request workflow as soon as it sees the first `TransformCodeError`,**
+  with the error's details. `BatchResult.code_errors` is not enough: a batch returns only when
+  all of its files are done, and a batch has 500 files.
+- The first error wins. The request workflow keeps it in its state, dispatches nothing more,
+  cancels its batches, and then ends as usual: `finalize_request`, stop the pool,
+  `cleanup_request`.
+- **The status is `fatal`, not a new one.** Clients already know it. A new column says why
+  (§7.3).
+- **Outputs that are already in the object store stay,** as after any other end. Files that
+  never ran get no `transform_result` row, so `files-remaining` stays above zero.
+- **`finalize_request` must not lower the counters.** The workflow's own totals move only when a
+  batch ends, while `record_file_result` counts in the database file by file. A request that
+  stops in the middle of its first batch would be finalized with 0 files completed. Keep the
+  higher value, as `record_request_progress` does.
+- Requests that are running during the upgrade need `workflow.patched()`.
+
+### 7.3 Keep the error
+
+**The error travels through Temporal, not through the logs.** Vector holds a traceback back for
+3 seconds to keep it in one piece, and stopping the pool ends the pods. So the log of the very
+error that ended the request may never arrive.
+
+One migration adds two columns to `requests`, both written by the orchestrator:
+
+| Column | Holds |
+|---|---|
+| `failure_type`, `VARCHAR(32)` | `query_error`. Null for any other end, for now |
+| `failure_details`, `JSON` | The fields of §7.1, the file and replica, the code generator's image, how many files had succeeded, and the end of the science log |
+
+`failure_description` gets one line for people, such as "Error in the query: `el_ptt` not found.
+Available: `el_pt`, `el_eta`". The request page already shows it, and the request's JSON has it as
+`failure-info`. The Python client (3.4.0) doesn't read that (§8.6), so its users only see `Fatal`
+until a release does.
+
+How many files had succeeded matters for the advice. With none, the name is probably misspelled.
+With 40, the files differ.
+
+### 7.4 Found on the way
+
+- **Canceling a batch records failures that never happened.** `FileBatchWorkflow` catches
+  `ActivityError`, and a canceled activity raises one too. In a test against a local Temporal
+  server, a batch of 40 files was canceled after 2 were done: the other 38 were recorded as
+  `failure`, with the error type `CancelledError`. Users' cancels have this today, and the
+  fail-fast would too. Fix it first: let cancellation through, and record nothing.
+- **xAOD compile errors are hidden.** The ATLAS `runner.sh` creates `rel/` before it builds, and
+  `transform_single_file.sh` skips the build if `rel/` exists. So when the build fails, the next
+  replica skips it and fails on a missing `setup.sh`, and that is the error we report. The
+  script has to delete `rel/` when the build fails. This is from reading both scripts; it hasn't
+  been run. The CMS runner builds in `analysis/`, so look at what a pilot's second file does
+  there.
+- **`UprootStats` doesn't know `KeyInFileError`,** and reports "Unable to determine error cause"
+  for it. The Python and FuncADL uproot transformers use it.
+
+### 7.5 Order of work
+
+1. The cancel fix (§7.4). It stands on its own.
+2. The error file in the uproot and Python scripts, and the sidecar's side of it. Useful without
+   the rest: no pointless replicas, retries when every replica was unreachable, and a real error
+   message.
+3. The columns, and the error on the request page.
+4. The signal and the fail-fast.
+5. The xAOD script. TopCPToolkit once there are logs to learn from.
+6. The diagnosis (§8.11).
 
 ## 8. Agent-assisted diagnosis
 
@@ -1595,11 +1723,10 @@ of our tables, and we build no page for reviewing what the agent did.
   `agent.mlflow` and `agent.limits`; see
   [the reference](../deployment/reference.md). Keys come only from existing Secrets. With the
   agent off, the chart renders exactly what it did before.
-- **Canned answers are an explicit setting,** `agent.stub.enabled`, for tests and for work on
-  the page, which then says so. With neither an LLM nor the stub, or with both, the chart
-  refuses to render and the worker refuses to start.
+- **There are no canned answers.** Without an LLM the chart refuses to render and the worker
+  refuses to start. The tests use a scripted LLM (`servicex_agent/tests/scripted_llm.py`).
 - `agent.mcpServers` is a list of `name`, `url`, `existingSecret` and `allowedTools`. The app gets
-  only each server's name and host, for the page. The stub can't have any.
+  only each server's name and host, for the page.
 - Lookups needed no migration: `tools` and `items` are JSON.
 
 ### 8.10 Order of work
@@ -1634,14 +1761,34 @@ Left for later, not designed here:
 - **Other lookup failures.** A Rucio dataset with files that have no replicas raises
   `LookupFailed`, which is retried for about 40 minutes and then ends the request
   `fatal`. It is a natural third case, along with `BadDID`.
-- **Compile and transform-code errors.** They need the `TransformCodeError` trap (§5.2)
-  and fail-fast (§7). The same workflow and chat apply, with the generated code and the
-  failed files' logs as context.
 - **History across resubmissions.** Dropped: a fix usually changes the dataset name, so
   linking two requests means guessing. The user can tell the chat what they already tried.
 - **Actions,** such as retrying a lookup or requesting a replica from tape. The earlier
   plan had the workflow wait for a `resolve` update from the agent or an operator.
   Dropped for now: the request always ends in failure.
+
+### 8.11 Second case: an error in the query
+
+> Status: designed, not started. It needs §7.1 to §7.3.
+
+The same button, workflow and chat. What differs:
+
+- **When it is offered.** `is_diagnosable` is also true for a `fatal` request whose
+  `failure_type` is `query_error`. Unlike a bad dataset, the request itself says why it failed,
+  so no later lookup can change that. The other `fatal` requests still get no button.
+- **What the agent is told.** `issue` is `query_error`, and the snapshot adds `failure_details`.
+  It needs no generated code, which `cleanup_request` has deleted by then: the query is what the
+  user can change, and a compiler's message quotes the line it is about.
+- **Its own prompt,** picked by `issue`. The one for lookups must not be used here: it orders a
+  call to `rucio_get_did` first. This one should name the part of the query to change, prefer a
+  name from `available`, and use the number of files that succeeded to tell a wrong name from
+  files that differ.
+- **It works without tools.** The evidence is in the snapshot.
+- **It is of little use without the query.** With `agent.llm.send: minimal`, the default, neither
+  the selection nor the logs are sent. The agent can then still compare `missing` with
+  `available`, but it can't point to the place. Whether to change the default is open (§13).
+- **Evaluation cases** (§8.8) before the button is switched on: a misspelled branch, a branch
+  that only some files lack, a syntax error, a missing import and an xAOD compile error.
 
 ## 9. Infrastructure
 
@@ -1704,7 +1851,9 @@ Left for later, not designed here:
   duplicate files); the pool manager under a full cluster (pending pilots counted, no
   Job pile-up); `launch_pilots` retried (no extra Jobs); a worker killed mid-file
   (heartbeat timeout → retry → one output object, one result row); every replica bad (file `failure`, request still completes);
-  fail-fast; cancel during lookup and during transforms (cleanup runs); continue-as-new
+  every replica unreachable (the file is retried); one query error in the middle of a batch
+  (request `fatal` with the error's details and the right counts, no other replica tried,
+  canceled files not recorded); an error file that is missing or malformed (as today); cancel during lookup and during transforms (cleanup runs); continue-as-new
   boundaries; agent diagnosis turned off, failing or timing out (the request ends as it
   would without it); an agent turn that hits its limits; the MCP gateway down (the turn
   still answers); MLflow down (the turn still answers, with the built-in prompt); two
@@ -1742,8 +1891,9 @@ output naming (see *Decisions so far* at the top).
    so pilots never need the object store for code, (c) spooled sandbox files, with pilot
    lifetime capped by the proxy's. For (b), does every site have an RWX storage class,
    and is the transformer namespace always the release namespace?
-6. **Retry budget and fail-fast.** Max attempts per file (I suggest 5)? Fail-fast
-   thresholds (the first N files all hit code errors, or failure ratio > X%)?
+6. **Retry budget and fail-fast.** *Mostly resolved:* 5 attempts per file, and the first query
+   error ends the request (§7). Still open: should a request also end when too many files fail
+   for other reasons (failure ratio > X%)?
 7. **`file_key` for each finder.** Rucio `scope:name` is clear. What is the stable
    identity for CERN Open Data, xrootd glob and atlasopenmagic results?
 8. **Pilot tuning.** Defaults for `WORKER_IDLE_TIMEOUT` (2 min?) and whether to cap
@@ -1759,7 +1909,8 @@ output naming (see *Decisions so far* at the top).
 12. **Sending data to an external LLM.** Sites choose the endpoint (§8.5). Do ATLAS and
     CMS allow the selection query, dataset names and logs to go to a commercial one? That
     decides whether `agent.llm.send` defaults to `full` or `minimal`. Until then it is
-    `minimal`: for a wrong name, the selection and the logs say little.
+    `minimal`: for a wrong name, the selection and the logs say little. For an error in the
+   query they say the most (§8.11), so the answer matters more there.
 13. **Who can read a chat.** I assumed the submitter and admins. Should a user be able to
     share one, for example with a colleague or the support channel?
 14. **How long to keep diagnoses.** *Resolved:* in Postgres they are purged with the
