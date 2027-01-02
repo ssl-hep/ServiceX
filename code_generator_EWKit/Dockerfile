@@ -1,0 +1,26 @@
+FROM python:3.11
+
+RUN useradd -ms /bin/bash -g 0 servicex && chmod 0750 /home/servicex
+
+WORKDIR /home/servicex
+
+ENV  POETRY_VERSION=2.1.1
+RUN pip install poetry==$POETRY_VERSION
+
+COPY pyproject.toml pyproject.toml
+COPY poetry.lock poetry.lock
+
+RUN poetry config virtualenvs.create false && \
+    poetry install --no-root --no-interaction --no-ansi
+
+RUN pip install gunicorn
+
+COPY boot.sh ./
+COPY transformer_capabilities.json ./
+COPY ewkit_code_generator/ ./ewkit_code_generator
+RUN chmod +x boot.sh && chown servicex .
+
+USER servicex
+
+EXPOSE 5000
+ENTRYPOINT ["./boot.sh"]

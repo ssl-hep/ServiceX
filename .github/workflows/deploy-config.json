@@ -70,6 +70,11 @@
     "test_required": true
   },
   {
+    "dir_name": "code_generator_EWKit",
+    "image_name": "servicex_code_gen_ewkit",
+    "test_required": true
+  },
+  {
     "dir_name": "servicex_orchestrator",
     "image_name": "servicex-orchestrator",
     "test_required": true

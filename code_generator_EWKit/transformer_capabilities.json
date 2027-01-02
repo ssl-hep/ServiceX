@@ -1,0 +1,9 @@
+{
+  "name": "EWKit transformer",
+  "description": "Runs EWKit, which makes ntuples from DAODs with the ATLAS CP Algorithms",
+  "limitations": "The config and its base config are sent with the request. Anything else an analysis needs has to be in the science image.",
+  "file-formats": ["root-file"],
+  "stats-parser": "TopCPStats",
+  "language": "python",
+  "command": "/generated/transform_single_file.py"
+}
